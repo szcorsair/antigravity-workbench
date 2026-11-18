@@ -1,0 +1,13 @@
+{
+  "name": "antigravity-workbench",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A macOS build tool combining Chinese localization and workflow enhancements for Antigravity",
+  "engines": {
+    "node": ">=18.18"
+  },
+  "scripts": {
+    "build": "node cli.js build",
+    "test": "node --test test/*.test.cjs"
+  }
+}

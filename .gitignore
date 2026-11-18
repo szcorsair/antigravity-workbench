@@ -1,0 +1,6 @@
+/.upstreams/
+/agy-kit/
+/dist/
+*.app/
+.workbench-*/
+.DS_Store
