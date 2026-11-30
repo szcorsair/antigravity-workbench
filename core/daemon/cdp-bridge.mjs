@@ -1,0 +1,1647 @@
+/**
+ * core/daemon/cdp-bridge.mjs — CDP Target Discovery, Host Fingerprint Gate,
+ * Swarm & Sidecar/Sub-WebView Relay, UnifiedTelemetrySnapshot Push & Log Hygiene
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import { execFile } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import {
+  isAllowedOrigin as sharedIsAllowedOrigin,
+  isLoopbackWsUrl,
+  readPortFromFile,
+  fetchTargetsFromPort,
+  isConfirmedDaemonPid,
+  isPidAlive,
+  findRunningDaemonPids,
+  getDaemonPidCandidateDirs,
+  terminateDaemonPids
+} from '../shared.mjs';
+import { ROOT_DIR } from './paths.mjs';
+import { createCdpRelaunchController } from './cdp-relaunch.mjs';
+
+export const ALLOWED_EXTERNAL_LINKS = Object.freeze({
+  github: 'https://github.com/nkjDSLcvanv/antigravity-codex-theme',
+  feedback: 'https://x.com/shehxuhxjx66088/status/2124698149742883293?a=EQtEZD2AMCGaj9bBRIo&s=20'
+});
+
+export function openAllowlistedExternalLink(key, { execFileFn = execFile, platform = process.platform } = {}) {
+  const url = Object.prototype.hasOwnProperty.call(ALLOWED_EXTERNAL_LINKS, key)
+    ? ALLOWED_EXTERNAL_LINKS[key]
+    : '';
+  if (!url) return { ok: false, url: '' };
+  try {
+    if (platform === 'darwin') {
+      execFileFn('open', [url], { timeout: 5000 }, () => {});
+    } else if (platform === 'win32') {
+      execFileFn('rundll32.exe', ['url.dll,FileProtocolHandler', url], { timeout: 5000, windowsHide: true }, () => {});
+    } else {
+      execFileFn('xdg-open', [url], { timeout: 5000 }, () => {});
+    }
+    return { ok: true, url };
+  } catch {
+    return { ok: false, url };
+  }
+}
+
+const __bridgeDir = path.dirname(fileURLToPath(import.meta.url));
+let getLsLogSig = () => '';
+let getDbSignature = () => null;
+let buildQuotaOnlySnapshot = (quota) => ({
+  cid: '',
+  cascadeId: '',
+  hasData: false,
+  sig: 'quota-only',
+  updatedAtMs: Date.now(),
+  quota: quota || { source: 'unavailable', lsVersion: null, fetchedAtMs: null, activePoolKey: null, error: null, pools: { gemini: null, claude: null, argon: null } },
+  turns: []
+});
+let createUnavailableQuota = () => ({
+  source: 'unavailable',
+  lsVersion: null,
+  fetchedAtMs: null,
+  activePoolKey: null,
+  error: null,
+  pools: { gemini: null, claude: null, argon: null }
+});
+let createSshRemoteController = () => ({
+  getRemoteMetricsSource: () => null,
+  syncState: () => {},
+  stop: () => {}
+});
+
+if (fs.existsSync(path.join(__bridgeDir, 'ls-log.mjs'))) {
+  try {
+    const lsMod = await import('./ls-log.mjs');
+    if (typeof lsMod.getLsLogSig === 'function') getLsLogSig = lsMod.getLsLogSig;
+  } catch {}
+}
+if (fs.existsSync(path.join(__bridgeDir, 'sqlite-metrics.mjs'))) {
+  try {
+    const sqMod = await import('./sqlite-metrics.mjs');
+    if (typeof sqMod.getDbSignature === 'function') getDbSignature = sqMod.getDbSignature;
+  } catch {}
+}
+if (fs.existsSync(path.join(__bridgeDir, 'telemetry-renderer.mjs'))) {
+  try {
+    const trMod = await import('./telemetry-renderer.mjs');
+    if (typeof trMod.buildQuotaOnlySnapshot === 'function') buildQuotaOnlySnapshot = trMod.buildQuotaOnlySnapshot;
+  } catch {}
+}
+if (fs.existsSync(path.join(__bridgeDir, 'quota-client.mjs'))) {
+  try {
+    const qMod = await import('./quota-client.mjs');
+    if (typeof qMod.createUnavailableQuota === 'function') createUnavailableQuota = qMod.createUnavailableQuota;
+  } catch {}
+}
+if (fs.existsSync(path.join(__bridgeDir, 'ssh-remote.mjs'))) {
+  try {
+    const sshMod = await import('./ssh-remote.mjs');
+    if (typeof sshMod.createSshRemoteController === 'function') {
+      createSshRemoteController = sshMod.createSshRemoteController;
+    }
+  } catch {}
+}
+
+function getTargetOriginKey(urlStr) {
+  try {
+    const u = new URL(String(urlStr || ''));
+    return `${u.protocol}//${u.host}`;
+  } catch {
+    return String(urlStr || '').slice(0, 64);
+  }
+}
+
+function isLoopbackHttpUrl(urlStr) {
+  try {
+    const u = new URL(String(urlStr || ''));
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+    return u.hostname === '127.0.0.1' || u.hostname === 'localhost' || u.hostname === '[::1]';
+  } catch {
+    return false;
+  }
+}
+
+function escapeJsonForEval(obj) {
+  return JSON.stringify(obj)
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+}
+
+function hasAnyTelemetrySurface(activeConfig) {
+  const m = activeConfig?.modules;
+  if (!activeConfig?.enabled || !m?.metrics) return false;
+  return Boolean(m.topbarCapsules !== false || m.bottomStatusBar !== false || m.turnMetrics !== false);
+}
+
+function buildPublicSettingsConfig(activeConfig) {
+  return {
+    enabled: activeConfig.enabled,
+    telemetryLayout: activeConfig.telemetryLayout,
+    telemetrySpeedView: activeConfig.telemetrySpeedView,
+    telemetryQuotaDisplay: activeConfig.telemetryQuotaDisplay,
+    promptSuggestionModel: activeConfig.promptSuggestionModel,
+    sshHosts: Array.isArray(activeConfig.sshHosts) ? activeConfig.sshHosts : [],
+    modules: Object.assign({}, activeConfig.modules)
+  };
+}
+
+export const SKIPPED_TARGET_BACKOFF_MS = Object.freeze([4000, 10000, 25000]);
+export const SKIPPED_TARGET_MAX_RETRIES = SKIPPED_TARGET_BACKOFF_MS.length;
+
+export function getNextSkippedTargetEntry(prevEntry, { origin, nowMs = Date.now(), timedOut = false } = {}) {
+  const sameOrigin = Boolean(prevEntry && prevEntry.origin === origin);
+  if (timedOut) {
+    const prevTimeouts = sameOrigin ? Number(prevEntry.timeoutCount || 0) : 0;
+    const delayMs = prevTimeouts < 3 ? 3000 : 12000;
+    return {
+      origin,
+      atMs: nowMs,
+      nextRetryAtMs: nowMs + delayMs,
+      attempts: sameOrigin ? Number(prevEntry.attempts || 0) : 0,
+      timeoutCount: prevTimeouts + 1,
+      exhausted: false
+    };
+  }
+  const attempts = (sameOrigin ? Number(prevEntry.attempts || 0) : 0) + 1;
+  if (attempts > SKIPPED_TARGET_MAX_RETRIES) {
+    return {
+      origin,
+      atMs: nowMs,
+      nextRetryAtMs: Number.POSITIVE_INFINITY,
+      attempts,
+      timeoutCount: 0,
+      exhausted: true
+    };
+  }
+  return {
+    origin,
+    atMs: nowMs,
+    nextRetryAtMs: nowMs + SKIPPED_TARGET_BACKOFF_MS[attempts - 1],
+    attempts,
+    timeoutCount: 0,
+    exhausted: false
+  };
+}
+
+export function isSkippedTargetCoolingDown(entry, currentOrigin, nowMs = Date.now()) {
+  if (!entry || entry.origin !== currentOrigin) return false;
+  if (entry.exhausted) return true;
+  return nowMs < Number(entry.nextRetryAtMs || 0);
+}
+
+/**
+ * Pure classifier for CDP target injection mode:
+ * - 'page'            : main workbench page (requires host fingerprint verification)
+ * - 'swarm-iframe'    : plugin://swarm--* iframe (full bundle + theme relay)
+ * - 'sidecar-subtarget': non-Swarm plugin:// iframe, vscode-webview:// iframe/webview,
+ *                        or loopback http(s) iframe/webview attached under a confirmed host
+ * - null              : ignored target
+ */
+export function classifyCdpTarget(target, allowedOrigins) {
+  if (!target || !target.id) return null;
+  const type = String(target.type || '');
+  const url = String(target.url || '');
+  if (!isLoopbackWsUrl(target.webSocketDebuggerUrl)) return null;
+  if (url.startsWith('devtools://')) return null;
+  if (String(target.title || '').includes('Launchpad')) return null;
+  if (!sharedIsAllowedOrigin(url, allowedOrigins)) return null;
+
+  if (type === 'page') return 'page';
+  if (type === 'iframe' && url.startsWith('plugin://swarm--')) return 'swarm-iframe';
+  if (type === 'iframe' && url.startsWith('plugin://')) return 'sidecar-subtarget';
+  if (type === 'iframe' && (url.startsWith('vscode-webview://') || isLoopbackHttpUrl(url))) {
+    return target.parentId ? 'sidecar-subtarget' : null;
+  }
+  if (type === 'webview') {
+    return target.parentId ? 'sidecar-subtarget' : null;
+  }
+  return null;
+}
+
+export function shouldTriggerImmediateTargetDiscovery(msg, attachedTargetIds = null, options = {}) {
+  if (!msg || typeof msg !== 'object') return false;
+  const method = msg.method;
+  const hasAttached = (id) =>
+    Boolean(id && typeof attachedTargetIds?.has === 'function' && attachedTargetIds.has(id));
+
+  if (method === 'Target.targetCreated' || method === 'Target.targetInfoChanged') {
+    const info = msg.params?.targetInfo;
+    if (!info || typeof info !== 'object') return false;
+    const targetId = String(info.targetId || '');
+    if (!targetId || hasAttached(targetId)) return false;
+    const type = String(info.type || '');
+    const url = String(info.url || '');
+    const title = String(info.title || '');
+    if (type === 'iframe') {
+      return url.startsWith('plugin://');
+    }
+    if (type === 'page') {
+      if (!url || url.startsWith('devtools://') || title.includes('Launchpad')) return false;
+      if (!sharedIsAllowedOrigin(url, options?.allowedOrigins)) return false;
+      const skippedEntry = options?.skippedTargets?.get?.(targetId);
+      if (skippedEntry && isSkippedTargetCoolingDown(skippedEntry, getTargetOriginKey(url), options?.nowMs)) {
+        return false;
+      }
+      return true;
+    }
+    return false;
+  }
+
+  if (method === 'Page.frameNavigated') {
+    const frame = msg.params?.frame;
+    if (!frame || !frame.parentId) return false;
+    const frameUrl = String(frame.url || '');
+    if (!frameUrl.startsWith('plugin://')) return false;
+    const frameId = String(frame.id || '');
+    if (frameId && hasAttached(frameId)) return false;
+    return true;
+  }
+
+  if (method === 'Page.frameAttached') {
+    if (!msg.params?.parentFrameId) return false;
+    const frameId = String(msg.params?.frameId || '');
+    if (frameId && hasAttached(frameId)) return false;
+    return true;
+  }
+
+  return false;
+}
+
+const DAEMON_EXTRA_PATTERNS = [
+  'antigravity-workbench-daemon.mjs',
+  'workbench-theme',
+  'theme-patch',
+  'antigravity-font-daemon.mjs',
+  'antigravity-codex-daemon.mjs'
+];
+const DAEMON_PID_PREFIXES = ['ag-workbench-daemon-', 'ag-theme-daemon-', 'ag-codex-daemon-'];
+
+export function acquireDaemonPidLock(cliChannel = null, runOnce = false, onShutdown = null, options = {}) {
+  const {
+    platform = process.platform,
+    pidDir = os.tmpdir(),
+    pidDirs = null,
+    selfPid = process.pid,
+    registerSignals = true,
+    findRunningDaemonPidsImpl = findRunningDaemonPids,
+    isConfirmedDaemonPidImpl = isConfirmedDaemonPid,
+    terminateDaemonPidsImpl = terminateDaemonPids,
+    isPidAliveImpl = isPidAlive
+  } = options || {};
+
+  if (runOnce) {
+    return {
+      pidFile: null,
+      ownerPid: selfPid,
+      isOwner: () => true,
+      getOwnerPid: () => selfPid,
+      release: () => {}
+    };
+  }
+
+  const pidKey = String(cliChannel || 'default').replace(/[^a-zA-Z0-9_-]/g, '');
+  const pidFile = path.join(pidDir, `ag-workbench-daemon-${pidKey}.pid`);
+  const scanDirs = Array.isArray(pidDirs)
+    ? pidDirs
+    : getDaemonPidCandidateDirs({ platform, tmpDir: pidDir });
+
+  try {
+    const oldPids = new Set();
+
+    for (const dir of scanDirs) {
+      try {
+        if (!dir || !fs.existsSync(dir)) continue;
+        for (const f of fs.readdirSync(dir)) {
+          if (!f.endsWith('.pid')) continue;
+          const matchesTargetFile = cliChannel
+            ? f === `ag-workbench-daemon-${pidKey}.pid` ||
+              f === `ag-codex-daemon-${pidKey}.pid` ||
+              f.startsWith('ag-theme-daemon-')
+            : DAEMON_PID_PREFIXES.some((prefix) => f.startsWith(prefix));
+          if (!matchesTargetFile) continue;
+          const candidatePath = path.join(dir, f);
+          const lst = fs.lstatSync(candidatePath, { throwIfNoEntry: false });
+          if (!lst || lst.isSymbolicLink() || !lst.isFile()) continue;
+          const oldPid = parseInt(fs.readFileSync(candidatePath, 'utf8').trim(), 10);
+          if (
+            Number.isInteger(oldPid) &&
+            oldPid > 0 &&
+            oldPid !== selfPid &&
+            isConfirmedDaemonPidImpl(oldPid, DAEMON_EXTRA_PATTERNS, {
+              platform,
+              excludePids: [selfPid],
+              isAliveImpl: isPidAliveImpl
+            })
+          ) {
+            oldPids.add(oldPid);
+          }
+        }
+      } catch {}
+    }
+
+    if (!cliChannel) {
+      try {
+        for (const pid of findRunningDaemonPidsImpl({
+          platform,
+          excludePids: [selfPid],
+          extraPatterns: DAEMON_EXTRA_PATTERNS
+        })) {
+          if (Number.isInteger(pid) && pid > 0 && pid !== selfPid) {
+            oldPids.add(pid);
+          }
+        }
+      } catch {}
+    }
+
+    if (oldPids.size > 0) {
+      const termRes = terminateDaemonPidsImpl([...oldPids], {
+        platform,
+        excludePids: [selfPid],
+        isAliveImpl: isPidAliveImpl
+      });
+      if (termRes?.stopped?.length > 0) {
+        console.log(`[Daemon] Stopped previous daemon instance(s): ${termRes.stopped.join(', ')}`);
+      }
+      if (termRes?.stillAlive?.length > 0) {
+        console.warn(`[Daemon] Previous daemon PID(s) still alive after termination: ${termRes.stillAlive.join(', ')}`);
+      }
+    }
+
+    fs.mkdirSync(path.dirname(pidFile), { recursive: true });
+    const existingLst = fs.lstatSync(pidFile, { throwIfNoEntry: false });
+    if (existingLst && existingLst.isSymbolicLink()) {
+      fs.unlinkSync(pidFile);
+    }
+    fs.writeFileSync(pidFile, String(selfPid), { encoding: 'utf8', mode: 0o600 });
+  } catch {}
+
+  let shutdownRan = false;
+  const runShutdown = () => {
+    if (!shutdownRan) {
+      shutdownRan = true;
+      if (typeof onShutdown === 'function') {
+        try {
+          onShutdown();
+        } catch {}
+      }
+    }
+    try {
+      if (fs.existsSync(pidFile) && fs.readFileSync(pidFile, 'utf8').trim() === String(selfPid)) {
+        fs.unlinkSync(pidFile);
+      }
+    } catch {}
+  };
+
+  if (registerSignals) {
+    process.on('exit', runShutdown);
+    process.on('SIGINT', () => {
+      runShutdown();
+      process.exit(0);
+    });
+    process.on('SIGTERM', () => {
+      runShutdown();
+      process.exit(0);
+    });
+  }
+
+  const getOwnerPid = () => {
+    try {
+      if (!fs.existsSync(pidFile)) return selfPid;
+      const parsed = parseInt(fs.readFileSync(pidFile, 'utf8').trim(), 10);
+      return Number.isInteger(parsed) && parsed > 0 ? parsed : selfPid;
+    } catch {
+      return selfPid;
+    }
+  };
+
+  const isOwner = () => {
+    const holderPid = getOwnerPid();
+    if (holderPid === selfPid) return true;
+    if (isPidAliveImpl(holderPid)) return false;
+    try {
+      fs.writeFileSync(pidFile, String(selfPid), { encoding: 'utf8', mode: 0o600 });
+    } catch {}
+    return true;
+  };
+
+  return { pidFile, ownerPid: selfPid, isOwner, getOwnerPid, release: runShutdown };
+}
+
+export function trimLogFileIfOversized(filePath, maxBytes = 256 * 1024, keepBytes = 64 * 1024) {
+  try {
+    const lst = fs.lstatSync(filePath, { throwIfNoEntry: false });
+    if (!lst || lst.isSymbolicLink() || !lst.isFile() || lst.size <= maxBytes) return false;
+    const readLen = Math.min(keepBytes, lst.size);
+    const fd = fs.openSync(filePath, 'r');
+    let tail;
+    try {
+      const buf = Buffer.allocUnsafe(readLen);
+      fs.readSync(fd, buf, 0, readLen, lst.size - readLen);
+      const nlIdx = buf.indexOf(0x0a);
+      tail = nlIdx !== -1 && nlIdx + 1 < buf.length ? buf.subarray(nlIdx + 1) : buf;
+    } finally {
+      fs.closeSync(fd);
+    }
+    const header = Buffer.from(`[Daemon] Log trimmed at ${new Date().toISOString()} (kept ${tail.length}B)\n`, 'utf8');
+    fs.writeFileSync(filePath, Buffer.concat([header, tail]), { mode: 0o600 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function trimDaemonLogsIfNeeded(runOnce = false) {
+  if (runOnce || process.platform !== 'darwin') return;
+  const logsDir = path.join(ROOT_DIR, 'logs');
+  trimLogFileIfOversized(path.join(logsDir, 'daemon.log'));
+  trimLogFileIfOversized(path.join(logsDir, 'daemon.err'));
+}
+
+export function createCdpManager({
+  bundleCtrl,
+  metricsReader,
+  quotaClient = null,
+  promptSuggester = null,
+  hasSqlite,
+  runOnce = false,
+  safeMode = false,
+  pidLock = null,
+  getPidLock = null,
+  onSuperseded = null,
+  onFastWatch = null
+}) {
+  const attachedTargets = new Map();
+  const fallbackBackoffUntil = new Map();
+  const skippedNonHostTargets = new Map();
+  const targetMetaMap = new Map();
+  const targetThemeModes = new Map();
+  const cdpRelaunchCtrl = createCdpRelaunchController();
+  const sshRemoteCtrl = createSshRemoteController();
+  let isSyncing = false;
+  let superseded = false;
+  let syncTickCount = 0;
+  let lastTargetDiscoveryMs = 0;
+  let hadAttachedTarget = false;
+  let fastWatchUntilMs = 0;
+  let immediateDiscoveryTimer = null;
+  let pendingImmediateDiscovery = false;
+  let lastFrameAttachedDiscoveryMs = 0;
+  let closed = false;
+  const loggedSwarmAttachedOrigins = new Set();
+  const loggedSwarmInjectVersions = new Map();
+  const TARGET_DISCOVERY_INTERVAL_MS = 12500;
+  const FAST_WATCH_INTERVAL_MS = 650;
+  const NORMAL_SYNC_INTERVAL_MS = 2500;
+  const FRAME_ATTACHED_COOLDOWN_MS = 500;
+
+  function clearImmediateDiscoveryTimer() {
+    if (immediateDiscoveryTimer) {
+      clearTimeout(immediateDiscoveryTimer);
+      immediateDiscoveryTimer = null;
+    }
+  }
+
+  function scheduleImmediateTargetDiscovery(delayMs = 60) {
+    if (runOnce || superseded || closed) return;
+    lastTargetDiscoveryMs = 0;
+    if (isSyncing) {
+      pendingImmediateDiscovery = true;
+      return;
+    }
+    if (immediateDiscoveryTimer) return;
+    const waitMs = Number.isFinite(delayMs) && delayMs >= 0 ? delayMs : 60;
+    immediateDiscoveryTimer = setTimeout(() => {
+      immediateDiscoveryTimer = null;
+      if (runOnce || superseded || closed) return;
+      if (isSyncing) {
+        pendingImmediateDiscovery = true;
+        return;
+      }
+      void sync().catch(() => {});
+    }, waitMs);
+    immediateDiscoveryTimer.unref?.();
+  }
+
+  function triggerFastWatch(durationMs = 30000) {
+    fastWatchUntilMs = Math.max(fastWatchUntilMs, Date.now() + durationMs);
+    if (typeof onFastWatch === 'function') {
+      try {
+        onFastWatch(FAST_WATCH_INTERVAL_MS);
+      } catch {}
+    }
+  }
+
+  function checkLockOwnership() {
+    if (superseded) return false;
+    const activeLock = typeof getPidLock === 'function' ? getPidLock() : pidLock;
+    if (runOnce || !activeLock || typeof activeLock.isOwner !== 'function') return true;
+    if (activeLock.isOwner()) return true;
+    superseded = true;
+    const newerPid = typeof activeLock.getOwnerPid === 'function' ? activeLock.getOwnerPid() : null;
+    console.log(
+      `[Daemon] Superseded by newer daemon${newerPid ? ` (PID ${newerPid})` : ''}; shutting down cleanly.`
+    );
+    closeAll();
+    if (typeof onSuperseded === 'function') {
+      onSuperseded(newerPid);
+    } else {
+      process.exit(0);
+    }
+    return false;
+  }
+
+  function findConfirmedHostAncestor(targetId) {
+    let curId = targetId;
+    for (let depth = 0; depth < 6 && curId; depth += 1) {
+      const meta = targetMetaMap.get(curId);
+      const pid = meta?.parentId || null;
+      if (!pid) break;
+      const parentEntry = attachedTargets.get(pid);
+      if (parentEntry && parentEntry.hostConfirmed && !parentEntry.isSwarmIframe && !parentEntry.isSidecarSubtarget) {
+        return parentEntry;
+      }
+      curId = pid;
+    }
+    return null;
+  }
+
+  async function verifyLoopbackSidecarIframe(target) {
+    const parentHost = findConfirmedHostAncestor(target.id);
+    if (!parentHost || typeof parentHost.send !== 'function') return false;
+    const urlStr = String(target.url || '');
+    const probe = await parentHost.send('Runtime.evaluate', {
+      expression: `(() => {
+        const expected = ${JSON.stringify(urlStr)};
+        const iframes = document.querySelectorAll('iframe[data-testid="sidecar-iframe"]');
+        for (let i = 0; i < iframes.length; i++) {
+          const src = String(iframes[i].src || iframes[i].getAttribute('src') || '');
+          if (src && (src === expected || expected.startsWith(src.split('#')[0]) || src.startsWith(expected.split('#')[0]))) {
+            return true;
+          }
+        }
+        return false;
+      })()`,
+      returnByValue: true
+    });
+    return probe?.result?.result?.value === true;
+  }
+
+  function resolveParentThemeMode(targetId, channel) {
+    let curId = targetId;
+    for (let depth = 0; depth < 6 && curId; depth += 1) {
+      const meta = targetMetaMap.get(curId);
+      const pid = meta?.parentId || null;
+      if (pid && targetThemeModes.has(pid)) {
+        return targetThemeModes.get(pid);
+      }
+      curId = pid;
+    }
+    for (const [id, mode] of targetThemeModes.entries()) {
+      const meta = targetMetaMap.get(id);
+      if (!channel || !meta?.channel || meta.channel === channel) {
+        return mode;
+      }
+    }
+    return '';
+  }
+
+  async function relayThemeModeToChildIframes(parentId, channel, mode) {
+    if (mode !== 'dark' && mode !== 'light') return;
+    for (const [id, entry] of attachedTargets.entries()) {
+      if (!entry.isSwarmIframe || !entry.hostConfirmed) continue;
+      if (channel && entry.endpoint?.channel && entry.endpoint.channel !== channel) continue;
+      if (parentId && entry.parentId && entry.parentId !== parentId) {
+        const resolved = resolveParentThemeMode(id, entry.endpoint?.channel);
+        if (resolved && resolved !== mode) continue;
+      }
+      try {
+        await entry.send('Runtime.evaluate', {
+          expression: `window.__ag_host_theme_mode = ${JSON.stringify(mode)}; if (typeof window.__ag_set_host_theme_mode === 'function') window.__ag_set_host_theme_mode(${JSON.stringify(mode)});`,
+          returnByValue: false
+        });
+        if (entry.updateNewDocScript) {
+          await entry.updateNewDocScript();
+        }
+      } catch {}
+    }
+  }
+
+  async function resolveCurrentQuota({ force = false, activeModel = '' } = {}) {
+    if (!quotaClient) return createUnavailableQuota();
+    try {
+      return await quotaClient.refreshQuota({ force, activeModel });
+    } catch {
+      return typeof quotaClient.getCachedQuota === 'function'
+        ? quotaClient.getCachedQuota(activeModel)
+        : createUnavailableQuota();
+    }
+  }
+
+  function attachTarget(target, endpoint, targetKind = 'page') {
+    const wsUrl = target.webSocketDebuggerUrl;
+    if (!isLoopbackWsUrl(wsUrl)) return Promise.resolve(false);
+    const isSwarmIframe = targetKind === 'swarm-iframe';
+    const isSidecarSubtarget = targetKind === 'sidecar-subtarget';
+    const isSubtarget = isSwarmIframe || isSidecarSubtarget;
+
+    return new Promise((resolveAttach) => {
+      let settled = false;
+      const finishAttach = (ok) => {
+        if (!settled) {
+          settled = true;
+          resolveAttach(ok);
+        }
+      };
+      const attachTimeout = setTimeout(() => finishAttach(false), 3000);
+
+      try {
+        const ws = new WebSocket(wsUrl);
+        let msgId = 1;
+        let activeCascadeIds = [];
+        const pushedSessions = new Map();
+        let lastQuotaOnlySig = '';
+        let evalScriptId = null;
+        let hostConfirmed = isSwarmIframe;
+        let currentTargetUrl = target.url || '';
+        let mainFrameId = null;
+        const defaultContextFrameMap = new Map();
+        const mainFrameContextIds = new Set();
+        const pendingCallbacks = new Map();
+
+        const parseCascadeIdList = (raw) => {
+          const out = [];
+          const pushId = (val) => {
+            const s = String(val || '').trim();
+            if (/^[0-9a-f-]{36}$/i.test(s) && !out.includes(s)) out.push(s);
+          };
+          if (Array.isArray(raw)) {
+            for (const item of raw) pushId(item);
+            return out.slice(0, 6);
+          }
+          const str = String(raw || '').trim();
+          if (!str) return out;
+          if (str.startsWith('[')) {
+            try {
+              const parsed = JSON.parse(str);
+              if (Array.isArray(parsed)) {
+                for (const item of parsed) pushId(item);
+                return out.slice(0, 6);
+              }
+            } catch {}
+          }
+          for (const part of str.split(/[,\s]+/)) pushId(part);
+          return out.slice(0, 6);
+        };
+
+        const send = (method, params = {}) =>
+          new Promise((resolve) => {
+            if (ws.readyState !== WebSocket.OPEN) return resolve(null);
+            const id = msgId++;
+            const timer = setTimeout(() => {
+              pendingCallbacks.delete(id);
+              resolve(null);
+            }, 2500);
+            pendingCallbacks.set(id, (msg) => {
+              clearTimeout(timer);
+              resolve(msg);
+            });
+            ws.send(JSON.stringify({ id, method, params }));
+          });
+
+        const buildEffectiveScript = () => {
+          const { cachedInjectScript, cachedSidecarI18nScript } = bundleCtrl.getState();
+          if (isSidecarSubtarget) return cachedSidecarI18nScript || '';
+          if (!isSwarmIframe) return cachedInjectScript;
+          const inheritedMode = resolveParentThemeMode(target.id, endpoint.channel);
+          const preamble = inheritedMode ? `window.__ag_host_theme_mode = ${JSON.stringify(inheritedMode)};\n` : '';
+          return `${preamble}${cachedInjectScript}`;
+        };
+
+        const verifyHostTarget = async () => {
+          if (isSwarmIframe) return { isHost: true, timedOut: false };
+          if (isSidecarSubtarget) {
+            const urlStr = String(currentTargetUrl || '');
+            if (urlStr.startsWith('plugin://')) {
+              return { isHost: true, timedOut: false };
+            }
+            if (target.type === 'webview' || urlStr.startsWith('vscode-webview://')) {
+              const parentHost = findConfirmedHostAncestor(target.id);
+              return { isHost: Boolean(parentHost), timedOut: false };
+            }
+            if (target.type === 'iframe' && isLoopbackHttpUrl(urlStr)) {
+              const matched = await verifyLoopbackSidecarIframe({ id: target.id, url: urlStr });
+              return { isHost: matched, timedOut: false };
+            }
+            return { isHost: false, timedOut: false };
+          }
+          const probe = await send('Runtime.evaluate', {
+            expression: `(() => {
+              const loc = window.location;
+              if (loc && loc.protocol === 'vscode-file:') return true;
+              const hasNativeBridge = Boolean(
+                window.electronNative && (
+                  typeof window.electronNative.setTitleBarOverlay === 'function' ||
+                  typeof window.electronNative.getZoomLevel === 'function'
+                )
+              );
+              return hasNativeBridge;
+            })()`,
+            returnByValue: true
+          });
+          if (!probe) return { isHost: false, timedOut: true };
+          return { isHost: probe?.result?.result?.value === true, timedOut: false };
+        };
+
+        const updateNewDocScript = async () => {
+          if (!hostConfirmed) return;
+          const { activeConfig } = bundleCtrl.getState();
+          if (evalScriptId) {
+            await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: evalScriptId });
+            evalScriptId = null;
+          }
+          const shouldRegister = isSidecarSubtarget
+            ? Boolean(activeConfig.enabled && activeConfig.modules?.i18n)
+            : Boolean(activeConfig.enabled);
+          if (shouldRegister) {
+            const script = buildEffectiveScript();
+            if (script) {
+              const addRes = await send('Page.addScriptToEvaluateOnNewDocument', { source: script });
+              if (addRes?.result?.identifier) {
+                evalScriptId = addRes.result.identifier;
+              }
+            }
+          }
+        };
+
+        const inject = async () => {
+          if (!hostConfirmed || !checkLockOwnership()) return false;
+          const { cachedPatchVersion } = bundleCtrl.getState();
+          const script = buildEffectiveScript();
+          if (!script) return false;
+          const res = await send('Runtime.evaluate', {
+            expression: script,
+            returnByValue: true
+          });
+          if (res?.error) {
+            console.error(`[Daemon] Injection error on ${target.id}:`, res.error.message || res.error);
+            return false;
+          }
+          if (res?.result?.exceptionDetails) {
+            console.error(
+              `[Daemon] Injection failed on ${target.id}:`,
+              res.result.exceptionDetails.exception?.description || res.result.exceptionDetails.text
+            );
+            return false;
+          }
+          const kindLabel = isSidecarSubtarget ? 'sidecar subtarget (i18n)' : isSwarmIframe ? 'swarm iframe' : 'target';
+          if (isSwarmIframe) {
+            const swarmOriginKey = getTargetOriginKey(currentTargetUrl) || 'plugin://swarm';
+            if (loggedSwarmInjectVersions.get(swarmOriginKey) !== cachedPatchVersion) {
+              loggedSwarmInjectVersions.set(swarmOriginKey, cachedPatchVersion);
+              console.log(`[Daemon] Injected (${cachedPatchVersion}) into ${kindLabel} ${target.id} [${endpoint.channel}]`);
+            }
+          } else {
+            console.log(`[Daemon] Injected (${cachedPatchVersion}) into ${kindLabel} ${target.id} [${endpoint.channel}]`);
+          }
+          return true;
+        };
+
+        const pushSnapshotToPage = async (snapshot) => {
+          if (ws.readyState !== WebSocket.OPEN) return;
+          const json = escapeJsonForEval(snapshot);
+          await send('Runtime.evaluate', {
+            expression: `(window.__ag_last_daemon_hb = Date.now(), window.__ag_latest_telemetry_snapshot = ${json}, window.__ag_render_metrics && window.__ag_render_metrics(window.__ag_latest_telemetry_snapshot))`,
+            returnByValue: false
+          });
+        };
+
+        const syncMetricsForSession = async (force = false, { forceQuota = false } = {}) => {
+          if (isSubtarget || !hostConfirmed) return;
+          const { activeConfig } = bundleCtrl.getState();
+          if (!hasAnyTelemetrySurface(activeConfig)) return;
+
+          if (activeCascadeIds.length === 0 || force) {
+            const evalRes = await send('Runtime.evaluate', {
+              expression: `(function(){
+                if (typeof window.__ag_get_watched_cascade_ids === 'function') {
+                  const list = window.__ag_get_watched_cascade_ids();
+                  if (Array.isArray(list)) return list;
+                }
+                const out = [];
+                const add = (id) => {
+                  const s = String(id || '').trim();
+                  if (/^[0-9a-f-]{36}$/i.test(s) && !out.includes(s)) out.push(s);
+                };
+                if (window.__ag_watched_cascade_id) add(window.__ag_watched_cascade_id);
+                document.querySelectorAll('[data-testid="conversation-view"]').forEach((el) => {
+                  add(el.getAttribute('data-cascade-id') || el.getAttribute('data-quotable-pane-cascade-id'));
+                });
+                const m = window.location.pathname.match(/\\/c\\/([0-9a-f-]{36})/i);
+                if (m) {
+                  add(m[1]);
+                } else if (!document.querySelector('[data-testid="home-greeting"], [data-testid="home-splash-content"]')) {
+                  const el = document.querySelector('[data-testid=conversation-row-sidebar][data-selected=true]');
+                  if (el) add(el.getAttribute('data-cascade-id'));
+                }
+                document.querySelectorAll('[data-testid="side-question-tab-conversation"][data-cascade-id]').forEach((el) => {
+                  if (!el.querySelector('[data-testid="side-question-tab-empty"]')) {
+                    add(el.getAttribute('data-cascade-id'));
+                  }
+                });
+                return out;
+              })()`,
+              returnByValue: true
+            });
+            const detected = parseCascadeIdList(evalRes?.result?.result?.value);
+            activeCascadeIds = detected;
+            for (const existingCid of [...pushedSessions.keys()]) {
+              if (!activeCascadeIds.includes(existingCid)) {
+                pushedSessions.delete(existingCid);
+              }
+            }
+          }
+
+          const baseQuota = await resolveCurrentQuota({ force: forceQuota });
+          const quotaSig = `${baseQuota.source}:${baseQuota.fetchedAtMs || 0}:${baseQuota.pools?.gemini?.['5h']?.remainingPct ?? ''}:${baseQuota.pools?.claude?.['5h']?.remainingPct ?? ''}`;
+
+          if (activeCascadeIds.length === 0 || !hasSqlite()) {
+            const quotaOnlySig = `quota-only@${quotaSig}`;
+            if (force || forceQuota || quotaOnlySig !== lastQuotaOnlySig) {
+              lastQuotaOnlySig = quotaOnlySig;
+              await pushSnapshotToPage(buildQuotaOnlySnapshot(baseQuota));
+            }
+            return;
+          }
+
+          lastQuotaOnlySig = '';
+          for (const cid of activeCascadeIds) {
+            const prev = pushedSessions.get(cid) || { hash: '', pendingActive: false, model: '' };
+            let rawSig = getDbSignature(cid, endpoint.conversationsDir);
+            let remoteSource = null;
+            if (!rawSig && activeConfig.modules?.sshRemote === true) {
+              remoteSource = sshRemoteCtrl.getRemoteMetricsSource(cid, {
+                sshHosts: activeConfig.sshHosts,
+                force
+              });
+              if (remoteSource?.sig && typeof remoteSource.openDb === 'function') {
+                rawSig = remoteSource.sig;
+              }
+            }
+            rawSig = rawSig || 'empty';
+            const isRemote = Boolean(remoteSource?.sig && typeof remoteSource.openDb === 'function');
+            const lsSig = prev.pendingActive && !isRemote ? getLsLogSig(endpoint.lsLogFile) : '';
+
+            // Local conversations may enrich context composition with authoritative LS 8-category tokenGroups.
+            let hostContext = null;
+            if (!isRemote && rawSig !== 'empty' && quotaClient && typeof quotaClient.fetchHostContextComposition === 'function') {
+              hostContext = await quotaClient
+                .fetchHostContextComposition(cid, { sig: rawSig, force: forceQuota })
+                .catch(() => null);
+            }
+            const hostCtxSig = hostContext
+              ? `${hostContext.usedTokens}:${hostContext.maxTokens}:${hostContext.groups.length}`
+              : 'fallback';
+            const sessionKey = `${cid}@${rawSig}|lim:${activeConfig.manualContextLimit || 0}:${activeConfig.fallbackContextLimit || 256000}|hc:${hostCtxSig}|q:${quotaSig}${lsSig ? `|ls:${lsSig}` : ''}`;
+            if (!force && !forceQuota && sessionKey === prev.hash) continue;
+
+            const scopedQuota =
+              quotaClient && typeof quotaClient.getCachedQuota === 'function' && prev.model
+                ? quotaClient.getCachedQuota(prev.model)
+                : baseQuota;
+
+            const payload = metricsReader.parseConversationMetrics(
+              cid,
+              endpoint.conversationsDir,
+              isRemote
+                ? {
+                    cacheKey: `ssh://${remoteSource.host || 'remote'}/${cid}`,
+                    rawDbSig: remoteSource.sig,
+                    openDb: remoteSource.openDb,
+                    lsLogFile: '',
+                    lsSig: '',
+                    hostContext: null,
+                    quota: scopedQuota
+                  }
+                : {
+                    lsLogFile: endpoint.lsLogFile,
+                    lsSig,
+                    hostContext,
+                    quota: scopedQuota
+                  }
+            );
+            if (!payload || payload.transientError) {
+              if (force && payload?.cachedPayload) {
+                await pushSnapshotToPage(payload.cachedPayload);
+              }
+              continue;
+            }
+
+            // Ensure activePoolKey reflects the latest resolved model from this conversation.
+            const activeModel = payload.session?.model || '';
+            if (activeModel && quotaClient && typeof quotaClient.getCachedQuota === 'function') {
+              const refreshedQuota = quotaClient.getCachedQuota(activeModel);
+              payload.quota = refreshedQuota;
+            }
+
+            const nextPendingActive = Boolean(
+              payload.session?.compacting ||
+                payload.status?.pendingRetrying ||
+                (payload.status?.pendingKind && payload.status.pendingKind !== 'idle')
+            );
+            await pushSnapshotToPage(payload);
+            pushedSessions.set(cid, { hash: sessionKey, pendingActive: nextPendingActive, model: activeModel });
+          }
+        };
+
+        const checkAndInject = async () => {
+          if (!hostConfirmed || !checkLockOwnership()) return;
+          try {
+            const { activeConfig, cachedPatchVersion } = bundleCtrl.getState();
+            if (isSidecarSubtarget) {
+              const expectedVer =
+                activeConfig.enabled && activeConfig.modules?.i18n
+                  ? cachedPatchVersion
+                  : `${cachedPatchVersion}-off`;
+              const checkRes = await send('Runtime.evaluate', {
+                expression: `window.__ag_i18n_patch_version === ${JSON.stringify(expectedVer)}`,
+                returnByValue: true
+              });
+              if (checkRes?.result?.result?.value !== true) {
+                await inject();
+              }
+              return;
+            }
+            const checkRes = await send('Runtime.evaluate', {
+              expression:
+                '((window.__ag_last_daemon_hb = Date.now()), window.__ag_refresh_wait_ui && window.__ag_refresh_wait_ui(), window.__ag_patch_version === ' +
+                JSON.stringify(cachedPatchVersion) +
+                ' && (' +
+                JSON.stringify(!activeConfig.enabled) +
+                ' || (window.__ag_body_ready === true && !!document.getElementById("ag-codex-theme"))))',
+              returnByValue: true
+            });
+            if (checkRes?.result?.result?.value !== true) {
+              await inject();
+              await syncMetricsForSession(true);
+            }
+          } catch {}
+        };
+
+        let initialAttachDone = false;
+        let navDebounceTimer = null;
+
+        ws.addEventListener('open', async () => {
+          await send('Page.enable');
+          const ftRes = await send('Page.getFrameTree');
+          mainFrameId = ftRes?.result?.frameTree?.frame?.id || target.id;
+          await send('Runtime.enable');
+          for (const [ctxId, fId] of defaultContextFrameMap.entries()) {
+            if (fId === mainFrameId) mainFrameContextIds.add(ctxId);
+          }
+
+          const { isHost, timedOut } = await verifyHostTarget();
+          if (!isHost) {
+            const origin = getTargetOriginKey(currentTargetUrl);
+            skippedNonHostTargets.set(
+              target.id,
+              getNextSkippedTargetEntry(skippedNonHostTargets.get(target.id), {
+                origin,
+                nowMs: Date.now(),
+                timedOut
+              })
+            );
+            try {
+              ws.close();
+            } catch {}
+            clearTimeout(attachTimeout);
+            finishAttach(false);
+            return;
+          }
+          skippedNonHostTargets.delete(target.id);
+          hostConfirmed = true;
+          const entryRef = attachedTargets.get(target.id);
+          if (entryRef) entryRef.hostConfirmed = true;
+          hadAttachedTarget = true;
+          fastWatchUntilMs = 0;
+          if (!isSubtarget && typeof cdpRelaunchCtrl.markCdpAttached === 'function') {
+            cdpRelaunchCtrl.markCdpAttached(endpoint.channel);
+          }
+
+          const kindLabel = isSidecarSubtarget ? 'sidecar subtarget' : isSwarmIframe ? 'swarm iframe' : 'target';
+          if (isSwarmIframe) {
+            const swarmOriginKey = getTargetOriginKey(currentTargetUrl) || 'plugin://swarm';
+            if (!loggedSwarmAttachedOrigins.has(swarmOriginKey)) {
+              loggedSwarmAttachedOrigins.add(swarmOriginKey);
+              console.log(
+                `[Daemon] Attached ${kindLabel}: ${target.id} (${target.title || 'Untitled'}) [${endpoint.channel}]`
+              );
+            }
+          } else {
+            console.log(
+              `[Daemon] Attached ${kindLabel}: ${target.id} (${target.title || 'Untitled'}) [${endpoint.channel}]`
+            );
+          }
+          // Privileged bindings are ONLY registered on confirmed top-level host pages, never on subtargets/iframes.
+          if (!isSubtarget) {
+            await send('Target.setDiscoverTargets', { discover: true }).catch(() => {});
+            await send('Runtime.addBinding', { name: '__agRequestMetrics' });
+            await send('Runtime.addBinding', { name: '__agRequestQuotaRefresh' });
+            await send('Runtime.addBinding', { name: '__agSyncHostThemeMode' });
+            await send('Runtime.addBinding', { name: '__agRequestPromptSuggestion' });
+            await send('Runtime.addBinding', { name: '__agGetSettingsState' });
+            await send('Runtime.addBinding', { name: '__agUpdateSettings' });
+            await send('Runtime.addBinding', { name: '__agOpenExternalUrl' });
+          }
+          await updateNewDocScript();
+          const ok = await inject();
+          if (!isSubtarget) {
+            const modeRes = await send('Runtime.evaluate', {
+              expression: `document.documentElement ? (document.documentElement.getAttribute('data-ag-theme-mode') || '') : ''`,
+              returnByValue: true
+            });
+            const resolvedMode = String(modeRes?.result?.result?.value || '').trim();
+            if (resolvedMode === 'dark' || resolvedMode === 'light') {
+              targetThemeModes.set(target.id, resolvedMode);
+            }
+            await syncMetricsForSession(true);
+          }
+          initialAttachDone = true;
+          clearTimeout(attachTimeout);
+          finishAttach(ok);
+        });
+
+        ws.addEventListener('message', (event) => {
+          try {
+            const msg = JSON.parse(String(event.data));
+            if (msg.id && pendingCallbacks.has(msg.id)) {
+              const cb = pendingCallbacks.get(msg.id);
+              pendingCallbacks.delete(msg.id);
+              cb(msg);
+              return;
+            }
+            if (msg.method === 'Runtime.executionContextCreated') {
+              const ctx = msg.params?.context;
+              if (ctx && typeof ctx.id === 'number' && ctx.auxData?.isDefault === true) {
+                const frameId = String(ctx.auxData.frameId || '');
+                defaultContextFrameMap.set(ctx.id, frameId);
+                if (mainFrameId && frameId === mainFrameId) {
+                  mainFrameContextIds.add(ctx.id);
+                }
+              }
+              return;
+            }
+            if (msg.method === 'Runtime.executionContextDestroyed') {
+              const ctxId = msg.params?.executionContextId;
+              if (typeof ctxId === 'number') {
+                defaultContextFrameMap.delete(ctxId);
+                mainFrameContextIds.delete(ctxId);
+              }
+              return;
+            }
+            if (msg.method === 'Runtime.executionContextsCleared') {
+              defaultContextFrameMap.clear();
+              mainFrameContextIds.clear();
+              return;
+            }
+            if (msg.method === 'Runtime.bindingCalled') {
+              const callerCtxId = msg.params?.executionContextId;
+              if (
+                isSubtarget ||
+                !hostConfirmed ||
+                typeof callerCtxId !== 'number' ||
+                (mainFrameContextIds.size > 0 && !mainFrameContextIds.has(callerCtxId))
+              ) {
+                return;
+              }
+            }
+            if (msg.method === 'Runtime.bindingCalled' && msg.params?.name === '__agRequestMetrics') {
+              const nextIds = parseCascadeIdList(msg.params.payload);
+              activeCascadeIds = nextIds;
+              for (const existingCid of [...pushedSessions.keys()]) {
+                if (!activeCascadeIds.includes(existingCid)) {
+                  pushedSessions.delete(existingCid);
+                }
+              }
+              for (const cid of activeCascadeIds) {
+                const prev = pushedSessions.get(cid);
+                if (prev) pushedSessions.set(cid, { hash: '', pendingActive: prev.pendingActive, model: prev.model });
+              }
+              syncMetricsForSession(true);
+              return;
+            }
+            if (msg.method === 'Runtime.bindingCalled' && msg.params?.name === '__agRequestQuotaRefresh') {
+              void syncMetricsForSession(true, { forceQuota: true });
+              return;
+            }
+            if (msg.method === 'Runtime.bindingCalled' && msg.params?.name === '__agSyncHostThemeMode') {
+              const nextMode = String(msg.params.payload || '').trim();
+              if (nextMode === 'dark' || nextMode === 'light') {
+                const prevMode = targetThemeModes.get(target.id);
+                targetThemeModes.set(target.id, nextMode);
+                if (prevMode !== nextMode) {
+                  relayThemeModeToChildIframes(target.id, endpoint.channel, nextMode);
+                }
+              }
+              return;
+            }
+            if (msg.method === 'Runtime.bindingCalled' && msg.params?.name === '__agRequestPromptSuggestion') {
+              if (isSubtarget || !hostConfirmed) return;
+              let req = {};
+              try {
+                req = msg.params.payload ? JSON.parse(String(msg.params.payload)) : {};
+              } catch {}
+              const reqId = String(req?.reqId || '');
+              const replyPromptSuggestion = async (outObj) => {
+                if (ws.readyState !== WebSocket.OPEN) return;
+                const payloadJson = escapeJsonForEval(outObj);
+                try {
+                  await send('Runtime.evaluate', {
+                    expression: `if (typeof window.__ag_on_prompt_suggestion === 'function') { window.__ag_on_prompt_suggestion(${JSON.stringify(reqId)}, ${payloadJson}); }`,
+                    returnByValue: false
+                  });
+                } catch {}
+              };
+              const { activeConfig } = bundleCtrl.getState();
+              if (!promptSuggester || !activeConfig.enabled || !activeConfig.modules.promptSuggestions) {
+                if (reqId) {
+                  void replyPromptSuggestion({ ok: false, completed: false, suggestion: '' });
+                }
+                return;
+              }
+              const fingerprint = String(req?.fingerprint || '').trim();
+              const conversationId = String(req?.conversationId || '').trim().slice(0, 128);
+              const scopeId = conversationId || (target && target.id ? `target:${target.id}` : '');
+              const lastUser = String(req?.lastUser || '').trim().slice(-600);
+              const lastAssistant = String(req?.lastAssistant || '').trim().slice(-1400);
+              void (async () => {
+                let out;
+                try {
+                  if (typeof promptSuggester.suggestWithMeta === 'function') {
+                    const res = await promptSuggester.suggestWithMeta({
+                      fingerprint,
+                      conversationId,
+                      scopeId,
+                      lastUser,
+                      lastAssistant
+                    });
+                    out = {
+                      ok: true,
+                      completed: Boolean(res?.completed),
+                      suggestion: String(res?.suggestion || '')
+                    };
+                  } else {
+                    const suggestion = await promptSuggester.suggest({
+                      fingerprint,
+                      conversationId,
+                      scopeId,
+                      lastUser,
+                      lastAssistant
+                    });
+                    out = { ok: true, completed: true, suggestion: String(suggestion || '') };
+                  }
+                } catch (err) {
+                  out = {
+                    ok: false,
+                    completed: false,
+                    suggestion: '',
+                    error: err?.message || String(err || 'prompt suggestion failed')
+                  };
+                }
+                await replyPromptSuggestion(out);
+              })();
+              return;
+            }
+            if (msg.method === 'Runtime.bindingCalled' && msg.params?.name === '__agOpenExternalUrl') {
+              if (isSubtarget || !hostConfirmed) return;
+              let req = {};
+              try {
+                req = msg.params.payload ? JSON.parse(String(msg.params.payload)) : {};
+              } catch {}
+              const key = String(req?.key || '').trim();
+              if (key) openAllowlistedExternalLink(key);
+              return;
+            }
+            if (msg.method === 'Runtime.bindingCalled' && msg.params?.name === '__agGetSettingsState') {
+              if (isSubtarget || !hostConfirmed) return;
+              let req = {};
+              try {
+                req = msg.params.payload ? JSON.parse(String(msg.params.payload)) : {};
+              } catch {}
+              const reqId = String(req?.reqId || '');
+              const includeModels = req?.includeModels !== false;
+              const refreshModels = Boolean(req?.refreshModels);
+              const forceReload = Boolean(req?.forceReload);
+              void (async () => {
+                if (forceReload) {
+                  try {
+                    bundleCtrl.rebuildBundleIfNeeded(true);
+                  } catch {}
+                  if (promptSuggester && typeof promptSuggester.syncState === 'function') {
+                    try {
+                      promptSuggester.syncState();
+                    } catch {}
+                  }
+                  if (sshRemoteCtrl && typeof sshRemoteCtrl.syncState === 'function') {
+                    try {
+                      const stCfg = bundleCtrl.getState().activeConfig;
+                      sshRemoteCtrl.syncState({
+                        enabled: Boolean(stCfg.enabled && stCfg.modules?.sshRemote),
+                        sshHosts: stCfg.sshHosts
+                      });
+                    } catch {}
+                  }
+                  for (const entry of attachedTargets.values()) {
+                    if (!entry.hostConfirmed) continue;
+                    try {
+                      if (entry.updateNewDocScript) await entry.updateNewDocScript();
+                      if (entry.inject) await entry.inject();
+                      if (entry.syncMetricsForSession) await entry.syncMetricsForSession(true, { forceQuota: true });
+                    } catch {}
+                  }
+                }
+                const { activeConfig, cachedPatchVersion } = bundleCtrl.getState();
+                const agyStatus =
+                  promptSuggester && typeof promptSuggester.getStatus === 'function'
+                    ? promptSuggester.getStatus()
+                    : { available: false, running: false, starting: false, ready: false, warmed: false, activeModel: '' };
+                let modelsInfo = null;
+                if (includeModels && promptSuggester && typeof promptSuggester.listModels === 'function') {
+                  try {
+                    modelsInfo = await promptSuggester.listModels({ force: refreshModels });
+                  } catch {}
+                }
+                const out = {
+                  ok: true,
+                  version: cachedPatchVersion,
+                  config: buildPublicSettingsConfig(activeConfig),
+                  agyStatus,
+                  modelsInfo
+                };
+                if (ws.readyState === WebSocket.OPEN) {
+                  const payloadJson = escapeJsonForEval(out);
+                  try {
+                    await send('Runtime.evaluate', {
+                      expression: `if (typeof window.__ag_on_settings_state === 'function') { window.__ag_on_settings_state(${JSON.stringify(reqId)}, ${payloadJson}); }`,
+                      returnByValue: false
+                    });
+                  } catch {}
+                }
+              })();
+              return;
+            }
+            if (msg.method === 'Runtime.bindingCalled' && msg.params?.name === '__agUpdateSettings') {
+              if (isSubtarget || !hostConfirmed) return;
+              let req = {};
+              try {
+                req = msg.params.payload ? JSON.parse(String(msg.params.payload)) : {};
+              } catch {}
+              const reqId = String(req?.reqId || '');
+              const patch = req?.patch && typeof req.patch === 'object' ? req.patch : {};
+              void (async () => {
+                const writeRes =
+                  typeof bundleCtrl.updateUserConfig === 'function'
+                    ? bundleCtrl.updateUserConfig(patch)
+                    : { ok: false, error: 'updateUserConfig unavailable' };
+                if (writeRes.ok) {
+                  if (promptSuggester && typeof promptSuggester.syncState === 'function') {
+                    promptSuggester.syncState();
+                  }
+                  const { activeConfig } = bundleCtrl.getState();
+                  if (sshRemoteCtrl && typeof sshRemoteCtrl.syncState === 'function') {
+                    sshRemoteCtrl.syncState({
+                      enabled: Boolean(activeConfig.enabled && activeConfig.modules?.sshRemote),
+                      sshHosts: activeConfig.sshHosts
+                    });
+                  }
+                  if (!activeConfig.enabled) {
+                    targetThemeModes.clear();
+                  }
+                  for (const entry of attachedTargets.values()) {
+                    if (!entry.hostConfirmed) continue;
+                    try {
+                      if (entry.updateNewDocScript) await entry.updateNewDocScript();
+                      if (entry.inject) await entry.inject();
+                      if (entry.syncMetricsForSession) await entry.syncMetricsForSession(true);
+                    } catch {}
+                  }
+                }
+                const { activeConfig, cachedPatchVersion } = bundleCtrl.getState();
+                const agyStatus =
+                  promptSuggester && typeof promptSuggester.getStatus === 'function'
+                    ? promptSuggester.getStatus()
+                    : { available: false, running: false, starting: false, ready: false, warmed: false, activeModel: '' };
+                const out = {
+                  ok: Boolean(writeRes.ok),
+                  error: writeRes.error || '',
+                  version: cachedPatchVersion,
+                  config: buildPublicSettingsConfig(activeConfig),
+                  agyStatus
+                };
+                if (ws.readyState === WebSocket.OPEN) {
+                  const payloadJson = escapeJsonForEval(out);
+                  try {
+                    await send('Runtime.evaluate', {
+                      expression: `if (typeof window.__ag_on_settings_state === 'function') { window.__ag_on_settings_state(${JSON.stringify(reqId)}, ${payloadJson}); }`,
+                      returnByValue: false
+                    });
+                  } catch {}
+                }
+              })();
+              return;
+            }
+            if (!initialAttachDone) return;
+            if (!isSubtarget && hostConfirmed) {
+              const { activeConfig } = bundleCtrl.getState();
+              if (
+                shouldTriggerImmediateTargetDiscovery(msg, attachedTargets, {
+                  allowedOrigins: activeConfig.allowedOrigins,
+                  skippedTargets: skippedNonHostTargets
+                })
+              ) {
+                if (msg.method === 'Page.frameAttached') {
+                  const nowMs = Date.now();
+                  if (nowMs - lastFrameAttachedDiscoveryMs >= FRAME_ATTACHED_COOLDOWN_MS) {
+                    lastFrameAttachedDiscoveryMs = nowMs;
+                    scheduleImmediateTargetDiscovery(60);
+                  }
+                } else {
+                  scheduleImmediateTargetDiscovery(60);
+                }
+                return;
+              }
+            }
+            if (
+              msg.method === 'Page.frameNavigated' ||
+              msg.method === 'Page.loadEventFired' ||
+              msg.method === 'Page.domContentEventFired'
+            ) {
+              if (!msg.params?.frame || !msg.params.frame.parentId) {
+                if (msg.params?.frame?.id) {
+                  mainFrameId = msg.params.frame.id;
+                  mainFrameContextIds.clear();
+                  for (const [ctxId, fId] of defaultContextFrameMap.entries()) {
+                    if (fId === mainFrameId) mainFrameContextIds.add(ctxId);
+                  }
+                }
+                if (navDebounceTimer) clearTimeout(navDebounceTimer);
+                navDebounceTimer = setTimeout(() => {
+                  navDebounceTimer = null;
+                  checkAndInject();
+                }, 120);
+              }
+            }
+          } catch {}
+        });
+
+        const closeHandler = () => {
+          clearTimeout(attachTimeout);
+          if (navDebounceTimer) {
+            clearTimeout(navDebounceTimer);
+            navDebounceTimer = null;
+          }
+          for (const [, cb] of pendingCallbacks) cb(null);
+          pendingCallbacks.clear();
+          const wasAttached = attachedTargets.delete(target.id);
+          targetThemeModes.delete(target.id);
+          if (wasAttached && hadAttachedTarget && attachedTargets.size === 0 && !runOnce && !superseded) {
+            triggerFastWatch(30000);
+          }
+          finishAttach(false);
+        };
+        ws.addEventListener('close', closeHandler);
+        ws.addEventListener('error', closeHandler);
+
+        attachedTargets.set(target.id, {
+          ws,
+          send,
+          updateNewDocScript,
+          inject,
+          checkAndInject,
+          syncMetricsForSession,
+          endpoint,
+          isSwarmIframe,
+          isSidecarSubtarget,
+          parentId: target.parentId || null,
+          hostConfirmed,
+          updateTargetUrl: (u) => {
+            if (u) currentTargetUrl = u;
+          }
+        });
+      } catch {
+        clearTimeout(attachTimeout);
+        finishAttach(false);
+      }
+    });
+  }
+
+  async function sync() {
+    if (isSyncing) return;
+    if (!checkLockOwnership()) return;
+    closed = false;
+    isSyncing = true;
+    syncTickCount = (syncTickCount + 1) % 6000;
+    try {
+      if (syncTickCount % 24 === 1) trimDaemonLogsIfNeeded(runOnce);
+      const bundleChanged = bundleCtrl.rebuildBundleIfNeeded();
+      if (promptSuggester && typeof promptSuggester.syncState === 'function') {
+        promptSuggester.syncState();
+      }
+      const { activeConfig } = bundleCtrl.getState();
+      if (sshRemoteCtrl && typeof sshRemoteCtrl.syncState === 'function') {
+        sshRemoteCtrl.syncState({
+          enabled: Boolean(activeConfig.enabled && activeConfig.modules?.sshRemote),
+          sshHosts: activeConfig.sshHosts
+        });
+      }
+      if (!activeConfig.enabled) {
+        targetThemeModes.clear();
+      }
+      const shouldHeartbeatCheck = bundleChanged || syncTickCount % 6 === 1;
+      const nowMs = Date.now();
+      const shouldDiscoverTargets =
+        runOnce ||
+        bundleChanged ||
+        attachedTargets.size === 0 ||
+        nowMs - lastTargetDiscoveryMs >= TARGET_DISCOVERY_INTERVAL_MS;
+
+      if (!shouldDiscoverTargets) {
+        for (const entry of attachedTargets.values()) {
+          if (!entry.hostConfirmed) continue;
+          if (shouldHeartbeatCheck && entry.checkAndInject) await entry.checkAndInject();
+          if (entry.syncMetricsForSession) await entry.syncMetricsForSession(false);
+        }
+        return;
+      }
+
+      lastTargetDiscoveryMs = nowMs;
+      clearImmediateDiscoveryTimer();
+      pendingImmediateDiscovery = false;
+      const activeTargetIds = new Set();
+      const seenRawTargetIds = new Set();
+      const reachableChannels = new Set();
+      const pendingPages = [];
+      const pendingSubtargets = [];
+      const probedPorts = new Set();
+
+      for (const endpoint of activeConfig.endpoints) {
+        const port = readPortFromFile(endpoint.portFile);
+        let targets = [];
+        if (port && !probedPorts.has(port)) {
+          probedPorts.add(port);
+          targets = await fetchTargetsFromPort(port);
+        }
+        if (
+          targets.length === 0 &&
+          endpoint.channelInstalled !== false &&
+          endpoint.fallbackPort &&
+          !probedPorts.has(endpoint.fallbackPort) &&
+          (runOnce || nowMs >= (fallbackBackoffUntil.get(endpoint.fallbackPort) || 0))
+        ) {
+          probedPorts.add(endpoint.fallbackPort);
+          targets = await fetchTargetsFromPort(endpoint.fallbackPort);
+          if (targets.length === 0) {
+            fallbackBackoffUntil.set(endpoint.fallbackPort, nowMs + 10000);
+          } else {
+            fallbackBackoffUntil.delete(endpoint.fallbackPort);
+          }
+        }
+        if (targets.length === 0) continue;
+        reachableChannels.add(endpoint.channel);
+
+        for (const t of targets) {
+          if (!t?.id) continue;
+          seenRawTargetIds.add(t.id);
+          targetMetaMap.set(t.id, { type: t.type, parentId: t.parentId || null, channel: endpoint.channel });
+          const skipped = skippedNonHostTargets.get(t.id);
+          if (
+            skipped &&
+            (!sharedIsAllowedOrigin(t.url, activeConfig.allowedOrigins) ||
+              getTargetOriginKey(t.url) !== skipped.origin)
+          ) {
+            skippedNonHostTargets.delete(t.id);
+          }
+        }
+
+        for (const t of targets) {
+          const kind = classifyCdpTarget(t, activeConfig.allowedOrigins);
+          if (!kind) continue;
+          if (isSkippedTargetCoolingDown(skippedNonHostTargets.get(t.id), getTargetOriginKey(t.url), nowMs)) {
+            continue;
+          }
+          // Non-Swarm sidecar subtargets only need attachment when i18n is enabled or an already-attached subtarget needs cleanup.
+          if (kind === 'sidecar-subtarget' && !attachedTargets.has(t.id) && !(activeConfig.enabled && activeConfig.modules?.i18n)) {
+            continue;
+          }
+          activeTargetIds.add(t.id);
+          if (kind === 'page') {
+            pendingPages.push({ page: t, endpoint, kind });
+          } else {
+            pendingSubtargets.push({ page: t, endpoint, kind });
+          }
+        }
+      }
+
+      const syncTargetBatch = async (items) => {
+        const attachPromises = [];
+        for (const { page, endpoint, kind } of items) {
+          if (!attachedTargets.has(page.id)) {
+            attachPromises.push(attachTarget(page, endpoint, kind));
+          } else {
+            const entry = attachedTargets.get(page.id);
+            entry.endpoint = endpoint;
+            entry.parentId = page.parentId || entry.parentId || null;
+            entry.updateTargetUrl?.(page.url);
+            if (entry.hostConfirmed) {
+              if (bundleChanged && entry.updateNewDocScript) {
+                await entry.updateNewDocScript();
+              }
+              if (shouldHeartbeatCheck && entry.checkAndInject) await entry.checkAndInject();
+              if (entry.syncMetricsForSession) await entry.syncMetricsForSession(bundleChanged);
+            }
+          }
+        }
+        if (attachPromises.length > 0) {
+          await Promise.allSettled(attachPromises);
+        }
+      };
+
+      // Attach confirmed host pages first so child sidecar/webview parent checks resolve on the same tick.
+      await syncTargetBatch(pendingPages);
+      await syncTargetBatch(pendingSubtargets);
+
+      for (const [id, entry] of attachedTargets.entries()) {
+        if (!activeTargetIds.has(id)) {
+          try {
+            entry.ws.close();
+          } catch {}
+          attachedTargets.delete(id);
+          targetThemeModes.delete(id);
+        }
+      }
+
+      if (pendingPages.length === 0 && attachedTargets.size === 0) {
+        const relaunched = cdpRelaunchCtrl.maybeAutoRelaunchColdStartWithoutCdp({
+          activeConfig,
+          safeMode,
+          runOnce,
+          rootDir: ROOT_DIR,
+          reachableChannels
+        });
+        if (relaunched) {
+          triggerFastWatch(20000);
+        }
+      }
+
+      if (seenRawTargetIds.size > 0) {
+        for (const id of skippedNonHostTargets.keys()) {
+          if (!seenRawTargetIds.has(id)) skippedNonHostTargets.delete(id);
+        }
+        for (const id of targetMetaMap.keys()) {
+          if (!seenRawTargetIds.has(id)) targetMetaMap.delete(id);
+        }
+      } else if (attachedTargets.size === 0) {
+        targetMetaMap.clear();
+      }
+    } finally {
+      isSyncing = false;
+      if (pendingImmediateDiscovery && !runOnce && !superseded && !closed) {
+        pendingImmediateDiscovery = false;
+        lastTargetDiscoveryMs = 0;
+        scheduleImmediateTargetDiscovery(30);
+      }
+    }
+  }
+
+  function closeAll() {
+    closed = true;
+    pendingImmediateDiscovery = false;
+    clearImmediateDiscoveryTimer();
+    if (promptSuggester && typeof promptSuggester.stop === 'function') {
+      promptSuggester.stop({ terminateAll: true });
+    }
+    if (sshRemoteCtrl && typeof sshRemoteCtrl.stop === 'function') {
+      sshRemoteCtrl.stop();
+    }
+    if (quotaClient && typeof quotaClient.stop === 'function') {
+      quotaClient.stop();
+    }
+    for (const [, entry] of attachedTargets.entries()) {
+      try {
+        entry.ws.close();
+      } catch {}
+    }
+    attachedTargets.clear();
+    targetThemeModes.clear();
+  }
+
+  function getNextSyncDelayMs() {
+    if (!runOnce && attachedTargets.size === 0 && Date.now() < fastWatchUntilMs) {
+      return FAST_WATCH_INTERVAL_MS;
+    }
+    return NORMAL_SYNC_INTERVAL_MS;
+  }
+
+  return { sync, closeAll, getNextSyncDelayMs };
+}

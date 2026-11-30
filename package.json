@@ -1,13 +1,31 @@
 {
-  "name": "antigravity-workbench",
-  "version": "0.1.0",
-  "private": true,
-  "description": "A macOS build tool combining Chinese localization and workflow enhancements for Antigravity",
+  "name": "antigravity-workbench-theme",
+  "version": "1.4.0",
+  "description": "CDP-based comprehensive Chinese UI localization (5,400+ entries), Codex light & dark theme, unified telemetry (topbar quota/speed capsules, fused 4-segment bottom bar, per-turn stats), and prompt suggestions for Antigravity.",
+  "type": "module",
+  "license": "MIT",
   "engines": {
-    "node": ">=18.18"
+    "node": ">=22.13.0"
   },
   "scripts": {
-    "build": "node cli.js build",
-    "test": "node --test test/*.test.cjs"
-  }
+    "check": "node -e \"import('node:fs').then(fs => { import('node:child_process').then(({execFileSync}) => { const walk = d => fs.existsSync(d) ? fs.readdirSync(d, {withFileTypes:true}).flatMap(e => e.isDirectory() ? walk(d+'/'+e.name) : (/\\.mjs$/.test(e.name) ? [d+'/'+e.name] : [])) : []; for (const f of ['install.mjs', ...walk('core'), ...walk('macos-app'), ...walk('tests')]) execFileSync(process.execPath, ['--check', f], {stdio:'inherit'}); const rt = fs.readdirSync('core/runtime').filter(n => n.endsWith('.js')).sort().map(n => fs.readFileSync('core/runtime/'+n, 'utf8')).join('\\n'); execFileSync(process.execPath, ['--input-type=commonjs', '--check'], {input: 'const __AG_BOOT_PAYLOAD__ = {};\\n' + rt, stdio:['pipe','inherit','inherit']}); }); })\"",
+    "test": "node --disable-warning=ExperimentalWarning --test tests/*.test.mjs",
+    "manifest": "node install.mjs build-manifest",
+    "status": "node --disable-warning=ExperimentalWarning install.mjs status",
+    "build:app": "node macos-app/build-app.mjs",
+    "install-theme": "node install.mjs install",
+    "relaunch": "node install.mjs relaunch",
+    "doctor": "node --disable-warning=ExperimentalWarning install.mjs doctor",
+    "verify": "node --disable-warning=ExperimentalWarning install.mjs verify",
+    "pack": "node install.mjs pack",
+    "pack:mac": "node macos-app/pack-release.mjs"
+  },
+  "keywords": [
+    "antigravity",
+    "codex-theme",
+    "theme",
+    "telemetry",
+    "cdp",
+    "localization"
+  ]
 }

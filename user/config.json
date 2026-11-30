@@ -1,0 +1,26 @@
+{
+  "enabled": true,
+  "channel": "auto",
+  "preset": "codex-pure-white",
+  "telemetryLayout": "compact",
+  "telemetrySpeedView": "waveform",
+  "telemetryQuotaDisplay": "both",
+  "contextLimit": "auto",
+  "modules": {
+    "theme": true,
+    "i18n": true,
+    "metrics": true,
+    "topbarCapsules": true,
+    "bottomStatusBar": true,
+    "turnMetrics": true,
+    "sshRemote": false,
+    "promptSuggestions": false,
+    "deadlockHealer": true,
+    "zoomShortcuts": true,
+    "cdpAutoRelaunch": true,
+    "customCss": true,
+    "customJs": false
+  },
+  "sshHosts": [],
+  "themeVars": {}
+}

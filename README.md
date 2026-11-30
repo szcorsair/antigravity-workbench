@@ -1,35 +1,81 @@
-# Antigravity Workbench
+# Antigravity Workbench Theme
 
-Antigravity Workbench 在 macOS 本机把 Antigravity 中文界面和 agy-kit 工作流增强构建到同一个应用副本中。当前构建目标为 **Antigravity 2.33.0**。
+免改官方应用包的 Antigravity 本地 CDP 增强套件（Node.js `>=22.13.0`，零第三方依赖）。围绕**单一数据源（`UnifiedTelemetrySnapshot`）**融合 Codex 昼夜主题、顶栏三胶囊、融合底栏四详卡、每轮对话尾标与全面中文 Web UI 汉化。
 
-- **中文界面**覆盖汉化源支持的应用菜单、设置、托盘、伴生面板及原生弹窗，可选简体或繁体词库。
-- **工作流增强**包含上下文和配额 HUD、Token 使用统计、最近任务、折叠项目状态及原地撤回编辑。增强设置入口在 Antigravity 设置中的 **AGY-KIT**。
-- 构建将两套功能写入同一个 ASAR，校验包内文件、JavaScript 语法和 macOS 签名，再输出应用副本。启动通过客户端窗口事件完成，无需开放调试端口。
+## 核心功能
 
-## 本机构建
+- **统一遥测数据层（Single Source of Truth）**：守护进程通过只读 SQLite/WAL（`core/daemon/protobuf.mjs` + `sqlite-metrics.mjs`）与只读本地回环 LS 接口（`core/daemon/quota-client.mjs`，兼容 `2.34.0+` `daemon/*.json` PID+端口双校验与 `<=2.33.x` 传统模式）产出唯一一份 `UnifiedTelemetrySnapshot` 并经 CDP 推给所有视图；对不支持项（如无独立 Argon 池或离线上下文构成）诚实降级，绝不估算造数。
+- **顶栏三胶囊**：挂载于标题栏右侧原生控件前，平铺展示 **Gemini 池额度**、**Claude 池额度** 与 **实时生成速度（`tok/s`）** 三个微边框胶囊及悬停/点击详卡，支持首页无会话显示与窄屏防遮挡折叠。
+- **输入框融合底栏与四张详卡**：保留 Codex 四态状态灯、昼夜纯白/炭灰配色、`/compact` 提示与宽屏内嵌 / 窄屏或详细模式底部虚线独立行自适应；内部提供 **速度**（波形⇄像素猫切换）、**Token 缓存**（显式缓存命中率胶囊）、**额度**（5h/周倒计时、燃烧率耗尽预测与双数字/自动/角标切换）、**上下文**（轮次/步数 5 分类抽屉、宿主 8 分类或 SQLite 降级构成、统一 `>=75%` 黄 / `>=90%` 红预警）4 段独立触发与详卡。
+- **每轮对话尾部统计小标（`.ag-turn-metrics`）**：在每条助手回复底部操作栏左侧展示当轮模型、解码速度、累计 Token、缓存命中率与步数，悬停查看当轮明细。
+- **全面中文界面汉化（`i18n`）**：合并 `5,400+` 分模块词条并内置纯 CDP 动态汉化引擎（正则模板、Shadow DOM 穿透、Tooltip/`aria-label` 属性翻译、Sidecar/Swarm 子目标同步、代码区与遥测数值隔离），支持 `user/i18n.override.json` 覆盖或随时一键切回英文（窗口内全量 Web UI 汉化，macOS 原生顶部系统菜单与托盘遵循零改包边界保持原样）。
+- **Codex 昼夜主题与嵌入式设置面板**：纯白浅色（`codex-pure-white`）与中性炭灰深色（`codex-dark`）自动跟随客户端外观切换；在「设置 → Codex 主题」可视化独立开关顶栏三胶囊、底栏状态栏、每轮尾标、底栏布局、默认速度视图、额度显示模式，以及可选的输入框下一句预测（`suggest`，默认关闭）与 SSH Remote 远端只读统计（默认关闭）。
 
-需要 macOS、Node.js 18.18+、Git，以及 Antigravity 2.33.0。官方客户端和带有同版本 `app.asar.bak` 的 qqxpee 汉化客户端均可作为输入。以下命令在本项目根目录运行。
+## 安全加固与边界说明
+
+1. **零改包与无远程自更新**：绝不修改/解包/重签名 `/Applications/Antigravity.app` 与 `~/.antigravity/argv.json`，绝不包含外部在线自更新下载执行链路。
+2. **CDP 桥接与源校验收口**：严格校验 `127.0.0.1` / `localhost` / `vscode-file://` / `vscode-webview://` / `plugin://` 回环与宿主源，特权绑定锁定顶层主 Frame `executionContextId`（Sidecar/子 WebView 仅注轻量化汉化脚本、不挂载任何特权绑定），`user/custom.js` 默认关闭且仅限顶层窗口运行。
+3. **本地 LS 凭据安全**：`quota-client.mjs` 仅以当前 UID 校验存活进程与本地回环监听端口，凭据仅驻留进程内存，绝不写日志、不落盘、不发往非回环地址。
+4. **固有前提**：运行期间客户端在本机 `127.0.0.1` 开放动态 CDP 调试端口（`--remote-debugging-port=0` + 用户私有 `DevToolsActivePort`），守护日志写入私有目录 `~/.gemini/antigravity/workbench-theme/logs/`（`0700`）。
+
+## 桌面状态与部署控制端（免终端 APP）
+
+构建并安装原生轻量级 `Antigravity 控制台.app`（纯状态巡检与部署壳层，不包含任何业务功能代码，后续在 `core/` 增改任何功能均无需重编 APP）：
 
 ```sh
-mkdir -p .upstreams
-git clone https://github.com/qqxpee/antigravity2-cn.git .upstreams/antigravity2-cn
-git -C .upstreams/antigravity2-cn checkout --detach 91529e3d6f31e854e4d85d478f108d7786a0343d
-git clone https://github.com/fxzer/agy-kit.git .upstreams/agy-kit
-git -C .upstreams/agy-kit checkout --detach 024e7ee2ac8606443f7f1382b17bba4aa4cf2154
-npm run build
+npm run build:app
 ```
 
-默认产物为 `dist/Antigravity Workbench.app`。可以通过 `--app`、`--output`、`--localization`、`--kit` 指定路径。加 `--tw` 可用繁体宿主词库，agy-kit 自带文案保留上游用词。已有输出时，可以用 `--output` 指向新文件名。
+生成产物默认安装至 `/Applications/Antigravity 控制台.app`（并在 `dist/` 保留副本）。日常无需打开终端，直接在启动台/聚焦搜索打开控制端即可：
+- **只读巡检**：查看客户端进程与 CDP 端口状态、`LaunchAgent` 守护进程、窗口实时注入状态，以及源码目录与运行目录的文件差异（检测到改动会自动列出待部署文件）。
+- **一键操作**：支持「快速部署更新」（热更新生效，无需重启客户端）、「以 CDP 启动/重启客户端」、「单次重推注入」、「回滚上一版」与「停用还原」。
+
+## 跨 Mac 一键安装（Apple Silicon，无需 Xcode / Git）
+
+在当前开发机打包包含预编译控制台的 Release 压缩包（传 `--with-local-user` 可附带本机 `~/.gemini/antigravity/workbench-theme/user/` 开关）：
 
 ```sh
-node cli.js build --tw --output "dist/Antigravity Workbench TW.app"
+npm run pack:mac
+# 或附带本机当前开关配置：
+npm run pack:mac -- --with-local-user
+```
+
+在另一台 M 系列芯片 Mac（已安装 Node.js `>=22.13.0` 与官方 `Antigravity.app`）从 GitHub Releases 下载并解压 `antigravity-workbench-macos-arm64-v*.zip` 后，在终端执行一行命令即可完成全部安装（固定源码目录、安装控制台并清除隔离属性、自动绑定路径、注册守护服务并以 CDP 启动客户端）：
+
+```sh
+bash ~/Downloads/antigravity-workbench-macos-arm64-v1.4.0/install-mac.sh
+```
+
+> 装完即可删除「下载」目录中的压缩包与解压文件夹；后续升级只需下载新版 Release 并重新执行同一条命令（默认保留目标机已修改的 `user/config.json`，如需覆盖可追加 `--sync-user`）。
+
+## 命令行参考
+
+```sh
+# 只读输出环境、守护服务、待部署差异与实时窗口状态 JSON
+node install.mjs status
+
+# 安装并同步最新源码至 ~/.gemini/antigravity/workbench-theme（热更新生效）
+node install.mjs install
+
+# 启动或重启官方 Antigravity 并附带 --remote-debugging-port=0 接入
+node install.mjs relaunch
+
+# 诊断本机环境与实时注入状态
+node install.mjs doctor
+node install.mjs verify
+
+# 停止守护进程、移除自启服务并恢复原生界面（保留 user/ 配置）
+node install.mjs uninstall
+
+# 本地开发语法检查与单元测试
+npm run check
 npm test
 ```
 
-先退出当前 Antigravity，再打开生成的应用。副本沿用 Antigravity 的应用标识和单实例行为，可以使用原有客户端账号和会话。切回原版时，退出副本，重新打开原来的 Antigravity 即可。官方客户端升级后，请确认新版本适配情况，再从对应应用重新构建。
+## 开源许可与致谢
 
-## 上游与本地数据
-
-汉化来自 [qqxpee/antigravity2-cn](https://github.com/qqxpee/antigravity2-cn)，增强功能来自 [fxzer/agy-kit](https://github.com/fxzer/agy-kit)（MIT）。上游源码、词库、客户端和构建产物由用户在本机准备或生成。本仓库只包含组合构建、窗口挂载和汉化兼容代码。
-
-用量统计读取 Antigravity 本机历史，增强开关和新采集的计数归档保存在 macOS 用户应用支持目录下的 `Antigravity Workbench` 中。统计服务在应用进程内运行，监听随机本机端口并校验请求令牌。
+本项目采用 [MIT License](LICENSE)，融合借鉴以下 MIT 开源项目并基于本地 CDP 路线统一重构：
+- [nkjDSLcvanv/antigravity-codex-theme](https://github.com/nkjDSLcvanv/antigravity-codex-theme)（MIT）— Codex 昼夜双主题、四态状态机、CDP 守护基座与嵌入式设置面板
+- [wycocoyu/agy-context-dashboard](https://github.com/wycocoyu/agy-context-dashboard)（MIT）— 融合底栏四详卡交互、本地 LS `2.34.0+` 凭据发现、燃烧率耗尽预测与上下文构成口径
+- [elviscjn-cjn/antigravity-context-viewer](https://github.com/elviscjn-cjn/antigravity-context-viewer)（MIT）— 标题栏顶栏三胶囊挂载防遮挡与视觉风格
+- [qqxpee/antigravity2-cn](https://github.com/qqxpee/antigravity2-cn)（MIT）— 5,129+ 分模块中文词典与前端动态汉化规则
