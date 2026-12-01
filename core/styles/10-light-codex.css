@@ -14,6 +14,7 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) {
   --muted-foreground: #676767 !important;
   --sidebar: #F9F9F9 !important;
   --shell: #F9F9F9 !important;
+  --shell-canvas: #F9F9F9 !important;
   --vscode-sideBar-background: #F9F9F9 !important;
   --sidebar-secondary: #EFEFEF !important;
   --sidebar-muted: #F4F4F4 !important;

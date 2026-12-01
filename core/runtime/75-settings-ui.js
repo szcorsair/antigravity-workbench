@@ -6,14 +6,14 @@
  */
   const AG_SETTINGS_FALLBACK_FAMILIES = [
     {
-      key: 'gemini-3.8-flash',
-      name: 'Gemini 3.8 Flash',
+      key: 'gemini-4-carbon',
+      name: 'Gemini 4 Carbon',
       recommended: true,
       defaultEffort: 'Low',
       efforts: [
-        { label: 'Low', id: 'gemini-3.8-flash-low' },
-        { label: 'Medium', id: 'gemini-3.8-flash-medium' },
-        { label: 'High', id: 'gemini-3.8-flash-high' }
+        { label: 'Low', id: 'gemini-4-carbon-low' },
+        { label: 'Medium', id: 'gemini-4-carbon-medium' },
+        { label: 'High', id: 'gemini-4-carbon-high' }
       ]
     },
     {
@@ -26,28 +26,6 @@
         { label: 'Medium', id: 'gemini-4-neon-medium' },
         { label: 'High', id: 'gemini-4-neon-high' },
         { label: 'Extra High', id: 'gemini-4-neon-xhigh' }
-      ]
-    },
-    {
-      key: 'gemini-4-carbon',
-      name: 'Gemini 4 Carbon',
-      recommended: false,
-      defaultEffort: 'Medium',
-      efforts: [
-        { label: 'Low', id: 'gemini-4-carbon-low' },
-        { label: 'Medium', id: 'gemini-4-carbon-medium' },
-        { label: 'High', id: 'gemini-4-carbon-high' }
-      ]
-    },
-    {
-      key: 'gemini-4-argon',
-      name: 'Gemini 4 Argon',
-      recommended: false,
-      defaultEffort: 'Medium',
-      efforts: [
-        { label: 'Low', id: 'gemini-4-argon-low' },
-        { label: 'Medium', id: 'gemini-4-argon-medium' },
-        { label: 'High', id: 'gemini-4-argon-high' }
       ]
     },
     {
@@ -83,13 +61,6 @@
         { label: 'Medium', id: 'claude-sonnet-5-5-medium' },
         { label: 'High', id: 'claude-sonnet-5-5-high' }
       ]
-    },
-    {
-      key: 'gpt-oss-120b',
-      name: 'GPT-OSS 120B (Medium)',
-      recommended: false,
-      singleId: 'gpt-oss-120b-medium',
-      efforts: []
     }
   ];
 
@@ -158,7 +129,7 @@
           telemetryLayout: bootUserCfg.telemetryLayout || boot.telemetryLayout || 'compact',
           telemetrySpeedView: bootUserCfg.telemetrySpeedView || boot.telemetrySpeedView || 'waveform',
           telemetryQuotaDisplay: bootUserCfg.telemetryQuotaDisplay || boot.telemetryQuotaDisplay || 'both',
-          promptSuggestionModel: bootUserCfg.promptSuggestionModel || 'gemini-3.8-flash-low',
+          promptSuggestionModel: bootUserCfg.promptSuggestionModel || 'gemini-4-carbon-low',
           sshHosts: Array.isArray(bootUserCfg.sshHosts) ? bootUserCfg.sshHosts.slice() : [],
           modules: Object.assign(
             { topbarCapsules: true, bottomStatusBar: true, turnMetrics: true },
@@ -251,9 +222,12 @@
             agyWarming: '预热中…',
             agyReady: 'agy 就绪',
             agyMissing: '未检测到 agy',
+            agyModelInvalid: '模型已下架',
             suggestModelLbl: '预测模型',
             suggestModelDescPre: '由 ',
-            suggestModelDescPost: ' 自动按模型与档位分组，推荐 Gemini 3.8 Flash Low',
+            suggestModelDescPost: ' 自动按模型与档位分组；若版本更新导致所选模型下架，将暂停并提示您手动重选',
+            suggestModelInvalidWarnPre: '当前模型「',
+            suggestModelInvalidWarnPost: '」在当前版本已下架或不可用，已暂停预测。请点击右侧手动重新选择。',
             refreshModelsTitle: '重新拉取 agy models',
             menuModelsHdr: '模型',
             recommendedBadge: '推荐',
@@ -337,9 +311,12 @@
           agyWarming: 'Warming up…',
           agyReady: 'agy Ready',
           agyMissing: 'agy not found',
+          agyModelInvalid: 'Model unavailable',
           suggestModelLbl: 'Suggestion Model',
           suggestModelDescPre: 'Grouped automatically from ',
-          suggestModelDescPost: '; Gemini 3.8 Flash Low recommended',
+          suggestModelDescPost: '; pauses and prompts you to switch manually if a model is retired',
+          suggestModelInvalidWarnPre: 'Model "',
+          suggestModelInvalidWarnPost: '" is unavailable or retired in this version. Suggestions are paused — select another model manually.',
           refreshModelsTitle: 'Refresh agy models',
           menuModelsHdr: 'Models',
           recommendedBadge: 'Rec',
@@ -389,19 +366,20 @@
         for (let i = 0; i < families.length; i++) {
           const fam = families[i];
           if (fam.singleId === modelId) {
-            return { family: fam, effortLabel: '' };
+            return { family: fam, effortLabel: '', found: true };
           }
           if (Array.isArray(fam.efforts)) {
             for (let j = 0; j < fam.efforts.length; j++) {
               if (fam.efforts[j].id === modelId) {
-                return { family: fam, effortLabel: fam.efforts[j].label };
+                return { family: fam, effortLabel: fam.efforts[j].label, found: true };
               }
             }
           }
         }
         return {
-          family: { key: '', name: modelId || 'Gemini 3.8 Flash', efforts: [] },
-          effortLabel: ''
+          family: { key: '', name: modelId || 'Gemini 4 Carbon', efforts: [] },
+          effortLabel: '',
+          found: false
         };
       }
 
@@ -508,8 +486,16 @@
         if (patch.telemetryQuotaDisplay) uiState.config.telemetryQuotaDisplay = patch.telemetryQuotaDisplay;
         if (patch.promptSuggestionModel) {
           uiState.config.promptSuggestionModel = patch.promptSuggestionModel;
+          const alertEl = document.getElementById('ag-prompt-model-alert');
+          if (alertEl) alertEl.remove();
           if (uiState.config.modules.promptSuggestions && uiState.agyStatus.available) {
-            uiState.agyStatus = Object.assign({}, uiState.agyStatus, { warmed: false, running: true });
+            uiState.agyStatus = Object.assign({}, uiState.agyStatus, {
+              warmed: false,
+              running: true,
+              modelInvalid: false,
+              invalidModel: '',
+              invalidModelReason: ''
+            });
           }
         }
         if (Array.isArray(patch.sshHosts)) {
@@ -538,6 +524,7 @@
           Boolean(activeDlg && activeDlg.isConnected) &&
           Boolean(uiState.config.modules.promptSuggestions) &&
           uiState.agyStatus.available !== false &&
+          !uiState.agyStatus.modelInvalid &&
           !uiState.agyStatus.warmed;
         if (!needPoll) return;
         statusPollTimer = setInterval(() => {
@@ -1030,12 +1017,19 @@
         const selInfo = findSelectedModelInfo(cfg.promptSuggestionModel);
         const savedActive = Boolean(window.__ag_settings_saved_until && Date.now() < window.__ag_settings_saved_until);
 
+        const modelMissingFromLiveList =
+          Boolean(window.__ag_settings_models_cache && window.__ag_settings_models_cache.length > 0) && !selInfo.found;
+        const isModelInvalid = Boolean(uiState.agyStatus.modelInvalid) || modelMissingFromLiveList;
+
         let workerStatus = 'idle';
         let workerLabel = s.agyIdle;
         if (psOn) {
           if (uiState.agyStatus.available === false) {
             workerStatus = 'missing';
             workerLabel = s.agyMissing;
+          } else if (isModelInvalid) {
+            workerStatus = 'invalid';
+            workerLabel = s.agyModelInvalid;
           } else if (uiState.agyStatus.warmed) {
             workerStatus = 'ready';
             workerLabel = s.agyReady;
@@ -1349,7 +1343,9 @@
           '</div>' +
           '</div>' +
           '<div class="ag-s-picker-controls">' +
-          '<button type="button" id="ag-s-model-trigger" class="ag-s-pill-trigger" aria-haspopup="menu" aria-expanded="false">' +
+          '<button type="button" id="ag-s-model-trigger" class="ag-s-pill-trigger" data-invalid="' +
+          (isModelInvalid ? '1' : '0') +
+          '" aria-haspopup="menu" aria-expanded="false">' +
           '<span class="ag-s-trigger-text">' +
           '<span>' +
           escHtml(selInfo.family.name) +
@@ -1367,6 +1363,15 @@
           '</button>' +
           '</div>' +
           '</div>' +
+          (psOn && isModelInvalid
+            ? '<div id="ag-s-model-invalid-warn" class="ag-s-model-warn" role="alert">' +
+              escHtml(s.suggestModelInvalidWarnPre) +
+              '<span class="ag-s-mono">' +
+              escHtml(cfg.promptSuggestionModel) +
+              '</span>' +
+              escHtml(s.suggestModelInvalidWarnPost) +
+              '</div>'
+            : '') +
           '</div>' +
           // SSH Remote
           '<div class="ag-s-row">' +
@@ -1776,6 +1781,24 @@
       }
       document.addEventListener('click', onDocClick, true);
 
+      window.__ag_open_codex_settings_tab = () => {
+        if (disposed) return;
+        window.__ag_settings_tab_open = true;
+        if (activeDlg && activeDlg.isConnected) {
+          activeDlg.setAttribute('data-ag-codex-settings-open', '1');
+          renderPane();
+          fetchSettingsState({ includeModels: true, refreshModels: false });
+          syncStatusPoller();
+          return;
+        }
+        const btn = document.querySelector('[data-testid="settings-button"]');
+        if (btn && typeof btn.click === 'function') btn.click();
+        scheduleScan(40);
+        setTimeout(() => {
+          if (!disposed) tryMountInSettingsModal();
+        }, 180);
+      };
+
       tryMountInSettingsModal();
 
       if (Array.isArray(window.__ag_cleanup_fns)) {
@@ -1799,6 +1822,7 @@
           // Preserve nav & pane nodes across hot-reloads only if modal is closed? Remove cleanly so new bundle re-mounts fresh with preserved __ag_settings_tab_open!
           cleanupCodexSettingsDom();
           try { delete window.__ag_on_settings_state; } catch { window.__ag_on_settings_state = null; }
+          try { delete window.__ag_open_codex_settings_tab; } catch { window.__ag_open_codex_settings_tab = null; }
         });
       }
     })();

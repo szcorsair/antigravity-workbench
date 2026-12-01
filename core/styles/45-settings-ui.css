@@ -507,8 +507,29 @@ html[data-ag-preset]:not([data-ag-theme-mode="dark"]):not(:has(> body.dark)) :is
   animation: agSettingsPulseDot 1.2s ease-in-out infinite;
 }
 
-#ag-settings-pane .ag-s-worker-pill[data-status="missing"] .ag-s-worker-dot {
+#ag-settings-pane .ag-s-worker-pill[data-status="missing"] .ag-s-worker-dot,
+#ag-settings-pane .ag-s-worker-pill[data-status="invalid"] .ag-s-worker-dot {
   background-color: var(--ag-s-err);
+}
+
+#ag-settings-pane .ag-s-worker-pill[data-status="invalid"] {
+  color: var(--ag-s-err);
+  border-color: color-mix(in srgb, var(--ag-s-err) 35%, transparent);
+}
+
+#ag-settings-pane .ag-s-pill-trigger[data-invalid="1"] {
+  border-color: color-mix(in srgb, var(--ag-s-err) 55%, transparent);
+}
+
+#ag-settings-pane .ag-s-model-warn {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--ag-s-err);
+  background: color-mix(in srgb, var(--ag-s-err) 8%, transparent);
+  border: 1px solid color-mix(in srgb, var(--ag-s-err) 26%, transparent);
 }
 
 @keyframes agSettingsPulseDot {

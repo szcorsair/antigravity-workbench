@@ -264,6 +264,70 @@ test('model switch serializes teardown before spawning new model and disabling d
   assert.equal(spawned.length, 2, 'disabling promptSuggestions during rotation must cancel pending spawn');
 });
 
+test('retired or invalid model pauses worker without crash loop, surfaces modelInvalid, and resumes after manual switch', async () => {
+  const spawned = [];
+  const cfg = {
+    enabled: true,
+    promptSuggestionModel: 'gemini-3.8-flash-high',
+    modules: { promptSuggestions: true }
+  };
+  const engine = createPromptSuggestionEngine({
+    getConfig: () => cfg,
+    resolveBin: () => '/usr/local/bin/agy',
+    spawnImpl: (bin, args) => {
+      const c = createMockChild(bin, args);
+      spawned.push(c);
+      return c;
+    },
+    crashBackoffBaseMs: 15,
+    restartGraceMs: 10
+  });
+
+  const req1 = engine.suggestWithMeta({
+    fingerprint: 'fp-retired-1',
+    conversationId: 'conv-retired',
+    lastUser: 'hello',
+    lastAssistant: 'world'
+  });
+  assert.equal(spawned.length, 1);
+  spawned[0].stderr.emit(
+    'data',
+    Buffer.from(
+      'error: invalid model selection (--model "gemini-3.8-flash-high" --effort "high"): --effort is not supported for model "gemini-3.8-flash-high"\n',
+      'utf8'
+    )
+  );
+  spawned[0].finishExit(1, null);
+
+  const res1 = await req1;
+  assert.equal(res1.completed, false);
+  assert.equal(res1.modelInvalid, true);
+  assert.equal(res1.invalidModel, 'gemini-3.8-flash-high');
+  assert.equal(engine.getStatus().modelInvalid, true);
+
+  await wait(40);
+  assert.equal(spawned.length, 1, 'retired model must not respawn in a crash loop');
+
+  const res2 = await engine.suggestWithMeta({
+    fingerprint: 'fp-retired-2',
+    conversationId: 'conv-retired',
+    lastUser: 'next',
+    lastAssistant: 'reply'
+  });
+  assert.equal(res2.modelInvalid, true);
+  assert.equal(spawned.length, 1, 'subsequent requests with same retired model must short-circuit without spawning');
+
+  // User manually selects a valid model -> clears invalid state and spawns normally
+  cfg.promptSuggestionModel = 'gemini-4-carbon-low';
+  engine.syncState();
+  assert.equal(engine.getStatus().modelInvalid, false);
+  assert.equal(spawned.length, 2);
+  assert.ok(spawned[1].args.includes('gemini-4-carbon-low'));
+
+  engine.stop();
+  spawned[1].finishExit(0, 'SIGTERM');
+});
+
 test('backend prompt instructions & per-turn payload enforce strict cross-session isolation (Issue #16)', async () => {
   assert.match(PROMPT_SUGGEST_SYSTEM_INSTRUCTION, /independent_dialogue_snapshot/);
   assert.match(PROMPT_SUGGEST_SYSTEM_INSTRUCTION, /彻底忽略.*之前/);

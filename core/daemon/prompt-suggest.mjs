@@ -38,16 +38,38 @@ const EFFORT_DISPLAY = Object.freeze({
   max: 'Max'
 });
 
+export const DEFAULT_PROMPT_SUGGESTION_MODEL = 'gemini-4-carbon-low';
+
+export const INVALID_MODEL_ERROR_RE =
+  /invalid model selection|--effort is not supported for model|unknown model|model\s+["'`]?[a-z0-9._:/-]+["'`]?\s+(?:not\s+found|is\s+not\s+(?:available|supported)|unavailable|deprecated)/i;
+
+export function isInvalidModelError(errText) {
+  return INVALID_MODEL_ERROR_RE.test(String(errText || ''));
+}
+
+export function isModelPresentInFamilies(modelId, families) {
+  const target = String(modelId || '').trim();
+  if (!target || !Array.isArray(families) || families.length === 0) return false;
+  for (const fam of families) {
+    if (!fam) continue;
+    if (fam.singleId === target) return true;
+    if (Array.isArray(fam.efforts) && fam.efforts.some((e) => e && e.id === target)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export const DEFAULT_MODEL_FAMILIES = Object.freeze([
   {
-    key: 'gemini-3.8-flash',
-    name: 'Gemini 3.8 Flash',
+    key: 'gemini-4-carbon',
+    name: 'Gemini 4 Carbon',
     recommended: true,
     defaultEffort: 'Low',
     efforts: [
-      { label: 'Low', id: 'gemini-3.8-flash-low' },
-      { label: 'Medium', id: 'gemini-3.8-flash-medium' },
-      { label: 'High', id: 'gemini-3.8-flash-high' }
+      { label: 'Low', id: 'gemini-4-carbon-low' },
+      { label: 'Medium', id: 'gemini-4-carbon-medium' },
+      { label: 'High', id: 'gemini-4-carbon-high' }
     ]
   },
   {
@@ -60,28 +82,6 @@ export const DEFAULT_MODEL_FAMILIES = Object.freeze([
       { label: 'Medium', id: 'gemini-4-neon-medium' },
       { label: 'High', id: 'gemini-4-neon-high' },
       { label: 'Extra High', id: 'gemini-4-neon-xhigh' }
-    ]
-  },
-  {
-    key: 'gemini-4-carbon',
-    name: 'Gemini 4 Carbon',
-    recommended: false,
-    defaultEffort: 'Medium',
-    efforts: [
-      { label: 'Low', id: 'gemini-4-carbon-low' },
-      { label: 'Medium', id: 'gemini-4-carbon-medium' },
-      { label: 'High', id: 'gemini-4-carbon-high' }
-    ]
-  },
-  {
-    key: 'gemini-4-argon',
-    name: 'Gemini 4 Argon',
-    recommended: false,
-    defaultEffort: 'Medium',
-    efforts: [
-      { label: 'Low', id: 'gemini-4-argon-low' },
-      { label: 'Medium', id: 'gemini-4-argon-medium' },
-      { label: 'High', id: 'gemini-4-argon-high' }
     ]
   },
   {
@@ -117,13 +117,6 @@ export const DEFAULT_MODEL_FAMILIES = Object.freeze([
       { label: 'Medium', id: 'claude-sonnet-5-5-medium' },
       { label: 'High', id: 'claude-sonnet-5-5-high' }
     ]
-  },
-  {
-    key: 'gpt-oss-120b',
-    name: 'GPT-OSS 120B (Medium)',
-    recommended: false,
-    singleId: 'gpt-oss-120b-medium',
-    efforts: []
   }
 ]);
 
@@ -222,6 +215,16 @@ export function parseAgyModelsOutput(rawOutput, { includeOrchestrator = false } 
         singleId: first.id,
         efforts: []
       });
+    }
+  }
+
+  if (!families.some((f) => f.recommended)) {
+    const carbon = families.find((f) => /gemini\s*4\s*carbon/i.test(f.name) || f.key === 'gemini-4-carbon');
+    if (carbon) {
+      carbon.recommended = true;
+      if (Array.isArray(carbon.efforts) && carbon.efforts.some((e) => /^low$/i.test(e.label))) {
+        carbon.defaultEffort = 'Low';
+      }
     }
   }
 
@@ -375,6 +378,8 @@ export function createPromptSuggestionEngine({
   let modelsCache = null;
   let modelsCacheAt = 0;
   let modelsInFlight = null;
+  let invalidModel = '';
+  let invalidModelReason = '';
   const stoppingProcs = new Set();
   const stoppingKillTimers = new Map();
   const queue = [];
@@ -395,7 +400,16 @@ export function createPromptSuggestionEngine({
   function getTargetModel() {
     const cfg = typeof getConfig === 'function' ? getConfig() : null;
     const m = cfg && typeof cfg.promptSuggestionModel === 'string' ? cfg.promptSuggestionModel.trim() : '';
-    return m && !m.startsWith('-') && /^[a-zA-Z0-9._:/-]+$/.test(m) ? m : 'gemini-3.8-flash-low';
+    return m && !m.startsWith('-') && /^[a-zA-Z0-9._:/-]+$/.test(m) ? m : DEFAULT_PROMPT_SUGGESTION_MODEL;
+  }
+
+  function clearInvalidModelState() {
+    invalidModel = '';
+    invalidModelReason = '';
+  }
+
+  function isCurrentModelInvalid(model = getTargetModel()) {
+    return Boolean(invalidModel && invalidModel === model);
   }
 
   function destroyChildStreams(child) {
@@ -416,10 +430,10 @@ export function createPromptSuggestionEngine({
     destroyChildStreams(child);
   }
 
-  function flushQueueUncompleted() {
+  function flushQueueUncompleted(extra = null) {
     while (queue.length > 0) {
       const dropped = queue.shift();
-      dropped.resolve({ completed: false, text: '' });
+      dropped.resolve(extra ? { completed: false, text: '', ...extra } : { completed: false, text: '' });
     }
   }
 
@@ -632,6 +646,17 @@ export function createPromptSuggestionEngine({
   function ensureStarted() {
     if (!isEnabled()) return false;
     const model = getTargetModel();
+    if (invalidModel && invalidModel !== model) {
+      clearInvalidModelState();
+    }
+    if (isCurrentModelInvalid(model)) {
+      flushQueueUncompleted({
+        modelInvalid: true,
+        invalidModel,
+        errorReason: invalidModelReason
+      });
+      return false;
+    }
     if (proc && !proc.killed && proc.exitCode === null) {
       if (activeModel === model) return true;
       // Model changed: retire old worker and wait for exit before spawning the replacement
@@ -737,22 +762,24 @@ export function createPromptSuggestionEngine({
           }
         } else if (evt.event === 'result') {
           const cur = pending && pending.owner === child ? pending : null;
+          const hasErr = Boolean(
+            evt.is_error ||
+            (evt.result && (evt.result.is_error || (evt.result.error && !evt.result.response)))
+          );
           if (cur) {
             pending = null;
             clearTimeout(cur.timer);
             if (!cur.settled) {
               cur.settled = true;
-              const hasErr = Boolean(
-                evt.is_error ||
-                (evt.result && (evt.result.is_error || (evt.result.error && !evt.result.response)))
-              );
               const raw = String((evt.result && evt.result.response) || cur.chunks.join('') || '').trim();
               cur.resolve({ completed: !hasErr, text: hasErr ? '' : raw });
             }
           }
           if (!warmed) {
-            warmed = true;
-            consecutiveFastExits = 0;
+            if (!hasErr) {
+              warmed = true;
+              consecutiveFastExits = 0;
+            }
           } else {
             turns += 1;
             consecutiveFastExits = 0;
@@ -774,22 +801,44 @@ export function createPromptSuggestionEngine({
       destroyChildStreams(child);
       if (proc !== child) return;
       const wasWarmed = warmed;
+      const exitedModel = activeModel;
       const uptimeMs = lastSpawnAt > 0 ? Date.now() - lastSpawnAt : 0;
       ready = false;
       warmed = false;
       proc = null;
+      const errHint = childStderrTail.replace(/\s+/g, ' ').trim();
+      const modelFailed = isInvalidModelError(errHint);
+      if (modelFailed) {
+        invalidModel = exitedModel;
+        invalidModelReason = errHint.slice(-200);
+        consecutiveFastExits = 0;
+        console.warn(
+          `[PromptSuggest] Model "${exitedModel}" is unavailable or deprecated. Worker paused until you select another model in Settings -> Codex Theme.${invalidModelReason ? ` (${invalidModelReason})` : ''}`
+        );
+      }
       if (pending && pending.owner === child) {
         const cur = pending;
         pending = null;
         clearTimeout(cur.timer);
         if (!cur.settled) {
           cur.settled = true;
-          cur.resolve({ completed: false, text: '' });
+          cur.resolve(
+            modelFailed
+              ? { completed: false, text: '', modelInvalid: true, invalidModel, errorReason: invalidModelReason }
+              : { completed: false, text: '' }
+          );
         }
+      }
+      if (modelFailed) {
+        flushQueueUncompleted({
+          modelInvalid: true,
+          invalidModel,
+          errorReason: invalidModelReason
+        });
+        return;
       }
       if (!wasWarmed || uptimeMs < 15000) {
         consecutiveFastExits += 1;
-        const errHint = childStderrTail.replace(/\s+/g, ' ').trim();
         if (errHint || (typeof code === 'number' && code !== 0)) {
           console.warn(
             `[PromptSuggest] Worker exited early (code=${code ?? 'null'}, signal=${signal || 'none'}, streak=${consecutiveFastExits})${errHint ? `: ${errHint.slice(-200)}` : ''}`
@@ -832,6 +881,19 @@ export function createPromptSuggestionEngine({
     if (!isEnabled() || !lastAssistant) {
       return { completed: false, suggestion: '' };
     }
+    const targetModel = getTargetModel();
+    if (invalidModel && invalidModel !== targetModel) {
+      clearInvalidModelState();
+    }
+    if (isCurrentModelInvalid(targetModel)) {
+      return {
+        completed: false,
+        suggestion: '',
+        modelInvalid: true,
+        invalidModel,
+        errorReason: invalidModelReason
+      };
+    }
     if (fingerprint && cache.has(fingerprint)) {
       return { completed: true, suggestion: cache.get(fingerprint) };
     }
@@ -847,7 +909,11 @@ export function createPromptSuggestionEngine({
 
     const outcome = await new Promise((resolve) => {
       if (!ensureStarted()) {
-        resolve({ completed: false, text: '' });
+        resolve(
+          isCurrentModelInvalid()
+            ? { completed: false, text: '', modelInvalid: true, invalidModel, errorReason: invalidModelReason }
+            : { completed: false, text: '' }
+        );
         return;
       }
       // Supersede older queued requests ONLY for the same conversation/scope so split-screen panes do not drop each other.
@@ -865,6 +931,16 @@ export function createPromptSuggestionEngine({
       queue.push({ scopeKey: effectiveScope, fingerprint, promptText, resolve });
       if (warmed) drain();
     });
+
+    if (outcome && outcome.modelInvalid) {
+      return {
+        completed: false,
+        suggestion: '',
+        modelInvalid: true,
+        invalidModel: outcome.invalidModel || invalidModel || targetModel,
+        errorReason: outcome.errorReason || invalidModelReason
+      };
+    }
 
     if (outcome && outcome.fromCache) {
       return {
@@ -932,6 +1008,15 @@ export function createPromptSuggestionEngine({
         if (parsed.length > 0) {
           modelsCache = parsed;
           modelsCacheAt = Date.now();
+          const curTarget = getTargetModel();
+          if (!isModelPresentInFamilies(curTarget, parsed)) {
+            invalidModel = curTarget;
+            if (!invalidModelReason) {
+              invalidModelReason = `Model "${curTarget}" is no longer listed in agy models`;
+            }
+          } else if (invalidModel === curTarget) {
+            clearInvalidModelState();
+          }
           return {
             available: true,
             fetched: true,
@@ -960,16 +1045,24 @@ export function createPromptSuggestionEngine({
     suggestWithMeta,
     stop,
     listModels,
-    getStatus: () => ({
-      available: Boolean(getAgyBin()),
-      running: Boolean(proc && !proc.killed && proc.exitCode === null),
-      starting: Boolean(starting || (stoppingProcs.size > 0 && pendingStart) || restartTimer),
-      stoppingCount: stoppingProcs.size,
-      ready,
-      warmed,
-      turns,
-      activeModel,
-      cacheSize: cache.size
-    })
+    getStatus: () => {
+      const targetModel = getTargetModel();
+      const isInvalid = isCurrentModelInvalid(targetModel);
+      return {
+        available: Boolean(getAgyBin()),
+        running: Boolean(proc && !proc.killed && proc.exitCode === null),
+        starting: Boolean(starting || (stoppingProcs.size > 0 && pendingStart) || restartTimer),
+        stoppingCount: stoppingProcs.size,
+        ready,
+        warmed,
+        turns,
+        activeModel,
+        targetModel,
+        modelInvalid: isInvalid,
+        invalidModel: isInvalid ? invalidModel : '',
+        invalidModelReason: isInvalid ? invalidModelReason : '',
+        cacheSize: cache.size
+      };
+    }
   };
 }

@@ -1189,7 +1189,10 @@ export function createCdpManager({
                     out = {
                       ok: true,
                       completed: Boolean(res?.completed),
-                      suggestion: String(res?.suggestion || '')
+                      suggestion: String(res?.suggestion || ''),
+                      modelInvalid: Boolean(res?.modelInvalid),
+                      invalidModel: String(res?.invalidModel || ''),
+                      errorReason: String(res?.errorReason || '')
                     };
                   } else {
                     const suggestion = await promptSuggester.suggest({
@@ -1262,16 +1265,16 @@ export function createCdpManager({
                   }
                 }
                 const { activeConfig, cachedPatchVersion } = bundleCtrl.getState();
-                const agyStatus =
-                  promptSuggester && typeof promptSuggester.getStatus === 'function'
-                    ? promptSuggester.getStatus()
-                    : { available: false, running: false, starting: false, ready: false, warmed: false, activeModel: '' };
                 let modelsInfo = null;
                 if (includeModels && promptSuggester && typeof promptSuggester.listModels === 'function') {
                   try {
                     modelsInfo = await promptSuggester.listModels({ force: refreshModels });
                   } catch {}
                 }
+                const agyStatus =
+                  promptSuggester && typeof promptSuggester.getStatus === 'function'
+                    ? promptSuggester.getStatus()
+                    : { available: false, running: false, starting: false, ready: false, warmed: false, activeModel: '', modelInvalid: false, invalidModel: '', invalidModelReason: '' };
                 const out = {
                   ok: true,
                   version: cachedPatchVersion,
@@ -1447,6 +1450,26 @@ export function createCdpManager({
       const bundleChanged = bundleCtrl.rebuildBundleIfNeeded();
       if (promptSuggester && typeof promptSuggester.syncState === 'function') {
         promptSuggester.syncState();
+      }
+      const promptStatus =
+        promptSuggester && typeof promptSuggester.getStatus === 'function' ? promptSuggester.getStatus() : null;
+      if (promptStatus && promptStatus.modelInvalid && promptStatus.invalidModel) {
+        const badModelJson = JSON.stringify(String(promptStatus.invalidModel));
+        for (const entry of attachedTargets.values()) {
+          if (!entry.hostConfirmed || !entry.send) continue;
+          if (entry.lastNotifiedInvalidModel === promptStatus.invalidModel) continue;
+          entry.lastNotifiedInvalidModel = promptStatus.invalidModel;
+          try {
+            void entry.send('Runtime.evaluate', {
+              expression: `if (typeof window.__ag_on_prompt_model_invalid === 'function') { window.__ag_on_prompt_model_invalid(${badModelJson}); }`,
+              returnByValue: false
+            });
+          } catch {}
+        }
+      } else {
+        for (const entry of attachedTargets.values()) {
+          if (entry.lastNotifiedInvalidModel) entry.lastNotifiedInvalidModel = '';
+        }
       }
       const { activeConfig } = bundleCtrl.getState();
       if (sshRemoteCtrl && typeof sshRemoteCtrl.syncState === 'function') {

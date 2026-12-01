@@ -10,11 +10,15 @@
       document.querySelectorAll('[data-ag-has-suggestion]').forEach((el) => {
         el.removeAttribute('data-ag-has-suggestion');
       });
+      const alertEl = document.getElementById('ag-prompt-model-alert');
+      if (alertEl) alertEl.remove();
     } catch {}
     try {
       delete window.__ag_on_prompt_suggestion;
+      delete window.__ag_on_prompt_model_invalid;
     } catch {
       window.__ag_on_prompt_suggestion = null;
+      window.__ag_on_prompt_model_invalid = null;
     }
   }
 
@@ -43,6 +47,74 @@
       const CASCADE_ID_RE = /^[0-9a-zA-Z_-]{8,128}$/;
 
       let disposed = false;
+      const MODEL_ALERT_ID = 'ag-prompt-model-alert';
+      let pausedInvalidModel = '';
+
+      function removeInvalidModelAlert() {
+        const el = document.getElementById(MODEL_ALERT_ID);
+        if (el) el.remove();
+      }
+
+      function showInvalidModelAlert(modelId) {
+        const badModel = String(modelId || '').trim();
+        if (!badModel || !document.body) return;
+        pausedInvalidModel = badModel;
+        if (window.__ag_dismissed_invalid_prompt_model === badModel) return;
+        let box = document.getElementById(MODEL_ALERT_ID);
+        if (box && box.getAttribute('data-model') === badModel) return;
+        if (box) box.remove();
+
+        const isZh = Boolean(MODULES && MODULES.i18n);
+        box = document.createElement('div');
+        box.id = MODEL_ALERT_ID;
+        box.className = 'ag-prompt-model-alert notranslate';
+        box.setAttribute('role', 'status');
+        box.setAttribute('data-model', badModel);
+
+        const title = document.createElement('div');
+        title.className = 'ag-prompt-model-alert-title';
+        title.textContent = isZh ? '提示词预测模型已下架' : 'Prompt suggestion model unavailable';
+
+        const desc = document.createElement('div');
+        desc.className = 'ag-prompt-model-alert-desc';
+        desc.textContent = isZh
+          ? `当前配置的模型「${badModel}」在新版本中已不可用，已暂停预测。请前往设置手动重新选择。`
+          : `Model "${badModel}" is no longer available in this version. Suggestions are paused until you select another model in Settings.`;
+
+        const actions = document.createElement('div');
+        actions.className = 'ag-prompt-model-alert-actions';
+
+        const openBtn = document.createElement('button');
+        openBtn.type = 'button';
+        openBtn.className = 'ag-prompt-model-alert-btn ag-prompt-model-alert-btn-primary';
+        openBtn.textContent = isZh ? '前往设置修改' : 'Open Settings';
+        openBtn.addEventListener('click', () => {
+          removeInvalidModelAlert();
+          if (typeof window.__ag_open_codex_settings_tab === 'function') {
+            window.__ag_open_codex_settings_tab();
+          } else {
+            window.__ag_settings_tab_open = true;
+            const btn = document.querySelector('[data-testid="settings-button"]');
+            if (btn && typeof btn.click === 'function') btn.click();
+          }
+        });
+
+        const dismissBtn = document.createElement('button');
+        dismissBtn.type = 'button';
+        dismissBtn.className = 'ag-prompt-model-alert-btn';
+        dismissBtn.textContent = isZh ? '稍后处理' : 'Dismiss';
+        dismissBtn.addEventListener('click', () => {
+          window.__ag_dismissed_invalid_prompt_model = badModel;
+          removeInvalidModelAlert();
+        });
+
+        actions.appendChild(openBtn);
+        actions.appendChild(dismissBtn);
+        box.appendChild(title);
+        box.appendChild(desc);
+        box.appendChild(actions);
+        document.body.appendChild(box);
+      }
       let reqSeq = 0;
       let isComposing = false;
       let isAccepting = false;
@@ -708,6 +780,11 @@
         }
       }
 
+      window.__ag_on_prompt_model_invalid = (modelId) => {
+        if (disposed) return;
+        showInvalidModelAlert(modelId || (boot && boot.userConfig && boot.userConfig.promptSuggestionModel) || '');
+      };
+
       window.__ag_on_prompt_suggestion = (reqId, payload) => {
         if (disposed || !reqId) return;
         const panes = discoverPanes();
@@ -742,6 +819,14 @@
         }
 
         matchedState.scopeKey = matchedPane.scopeKey;
+        if (payload && payload.modelInvalid) {
+          matchedState.currentFingerprint = '';
+          matchedState.currentSuggestion = '';
+          clearRetryState(matchedState);
+          showInvalidModelAlert(payload.invalidModel || (boot && boot.userConfig && boot.userConfig.promptSuggestionModel) || '');
+          syncOverlays(panes);
+          return;
+        }
         if (!payload || !payload.ok || payload.completed === false) {
           matchedState.currentFingerprint = '';
           matchedState.currentSuggestion = '';
@@ -750,6 +835,10 @@
           return;
         }
 
+        if (pausedInvalidModel) {
+          pausedInvalidModel = '';
+          removeInvalidModelAlert();
+        }
         clearRetryState(matchedState);
         matchedState.currentFingerprint = expectedFp;
         matchedState.currentSuggestion = payload.suggestion ? String(payload.suggestion).trim() : '';
@@ -758,6 +847,7 @@
 
       function requestSuggestion(pane, state, turn) {
         if (!pane || !state || !turn || !turn.fingerprint) return;
+        if (pausedInvalidModel) return;
         if (
           turn.fingerprint === state.currentFingerprint ||
           dismissedFingerprints.has(turn.fingerprint) ||

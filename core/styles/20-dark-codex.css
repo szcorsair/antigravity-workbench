@@ -18,6 +18,7 @@ html[data-ag-preset] body[data-agy-theme].dark {
   --editor-selection-background: rgba(44, 103, 197, 0.38) !important;
   --editor-comment-selection-background: rgba(44, 103, 197, 0.24) !important;
   --shell: #232323 !important;
+  --shell-canvas: #232323 !important;
   --sidebar: #232323 !important;
   --vscode-sideBar-background: #232323 !important;
   --sidebar-secondary: #353535 !important;
