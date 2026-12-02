@@ -48,6 +48,25 @@ bash ~/Downloads/antigravity-workbench-macos-arm64-v1.4.0/install-mac.sh
 
 > 装完即可删除「下载」目录中的压缩包与解压文件夹；后续升级只需下载新版 Release 并重新执行同一条命令（默认保留目标机已修改的 `user/config.json`，如需覆盖可追加 `--sync-user`）。
 
+## Windows 一键安装与原生桌面控制台（Windows 10/11 x64）
+
+Windows 版沿用同一套零改包本地 CDP 业务核心（`core/`、`user/`），附带零外部依赖的原生 Win32 控制端 `Antigravity 控制台.exe`（纯状态巡检与快速部署壳层，禁止内置业务代码）：
+
+在开发机打包包含预编译 `Antigravity 控制台.exe` 的 Windows 离线 Release 包（macOS 上需 `brew install mingw-w64`；传 `--with-local-user` 可附带本机配置）：
+
+```sh
+npm run build:win
+npm run pack:win
+# 或附带本机当前开关配置：
+npm run pack:win -- --with-local-user
+```
+
+在目标 Windows 10/11 (x64) 电脑（已安装 Node.js `>=22.13.0` 与官方 Antigravity 客户端）解压 `antigravity-workbench-windows-x64-v1.4.0.zip` 后，直接双击 **`一键安装.bat`**（或在 PowerShell 执行 `powershell -ExecutionPolicy Bypass -File .\install-win.ps1`）即可完成全部部署：
+- 同步源码至固定目录 `%USERPROFILE%\.gemini\antigravity\workbench-source`（装完可删除解压目录）
+- 安装 `Antigravity 控制台.exe` 至 `%LOCALAPPDATA%\Programs\Antigravity 控制台\` 并创建开始菜单与桌面快捷方式
+- 部署运行目录至 `%USERPROFILE%\.gemini\antigravity\workbench-theme`，修补 Antigravity `.lnk` 快捷方式附加 `--remote-debugging-port=0`，并通过 Task Scheduler XML 注册免电池限制、无 72 小时超时的后台自启守护服务
+- 自动以 CDP 模式重启 Antigravity 并打开桌面控制台（如正在进行 Agent 对话将自动保护并跳过强制重启）
+
 ## 命令行参考
 
 ```sh

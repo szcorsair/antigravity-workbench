@@ -10,7 +10,7 @@ import {
   fetchTargetsFromPort,
   extractJsoncNumberProperty
 } from '../shared.mjs';
-import { readHostVersionAndProcesses } from './cdp-launch.mjs';
+import { readHostVersionAndProcesses, findWindowsAntigravityExecutables } from './cdp-launch.mjs';
 
 export function resolveCdpStatus({ runningProcesses = [], channels = {}, portFileExists = false }) {
   if (runningProcesses.length > 0) {
@@ -52,7 +52,7 @@ export async function detectEnvironment(channel = 'auto') {
     } else if (process.platform === 'win32') {
       const appData = process.env.APPDATA || path.join(home, 'AppData/Roaming');
       portFile = path.join(appData, appDirName, 'DevToolsActivePort');
-      appPath = '';
+      appPath = findWindowsAntigravityExecutables({ channel: ch, home })[0] || '';
     } else {
       const xdg = process.env.XDG_CONFIG_HOME || path.join(home, '.config');
       portFile = path.join(xdg, appDirName, 'DevToolsActivePort');
@@ -114,7 +114,11 @@ export async function detectEnvironment(channel = 'auto') {
         ? 'STANDARD (>= 22.13.0, Codex Theme + i18n; node:sqlite unavailable)'
         : 'UNSUPPORTED (< 22.13.0, requires Node >= 22.13.0)',
     channel,
-    appExists: chInfo.appExists || insidersInfo.appExists || hostRuntime.runningProcesses.length > 0,
+    appExists:
+      chInfo.appExists ||
+      insidersInfo.appExists ||
+      Boolean(hostRuntime.detectedExe) ||
+      hostRuntime.runningProcesses.length > 0,
     appVersion: hostRuntime.appVersion,
     cdpStatus,
     launcherInstalled: hostRuntime.launcherInstalled,

@@ -453,7 +453,7 @@ export function trimLogFileIfOversized(filePath, maxBytes = 256 * 1024, keepByte
 }
 
 export function trimDaemonLogsIfNeeded(runOnce = false) {
-  if (runOnce || process.platform !== 'darwin') return;
+  if (runOnce || (process.platform !== 'darwin' && process.platform !== 'win32')) return;
   const logsDir = path.join(ROOT_DIR, 'logs');
   trimLogFileIfOversized(path.join(logsDir, 'daemon.log'));
   trimLogFileIfOversized(path.join(logsDir, 'daemon.err'));

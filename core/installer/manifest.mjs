@@ -218,11 +218,15 @@ export function buildDistZip(baseDir) {
     'SKILL.md',
     'README.md',
     'install.mjs',
+    'install-mac.sh',
+    'install-win.ps1',
+    '一键安装.bat',
     '.gitattributes',
     '.gitignore',
     'core',
     'user',
     'macos-app',
+    'windows-app',
     'assets',
     'tests'
   ].filter((item) => fs.existsSync(path.join(baseDir, item)));

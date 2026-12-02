@@ -5,12 +5,12 @@
   "fullMetricsNodeVersion": "22.13.0",
   "files": {
     "daemon.mjs": {
-      "sha256": "7dd9746670af34e8cf34890a5f131de78ea66e3225b5a0265539df4e64b423fe",
-      "bytes": 5676
+      "sha256": "e350e471a165c7e9937a1bdb923f05776ab31c4e8276ec85e0bafd1b38885035",
+      "bytes": 7194
     },
     "daemon/cdp-bridge.mjs": {
-      "sha256": "f65a334207c6ad7c1d860572964eee61d9846c4e28c5986dfdcca0e67fa287ee",
-      "bytes": 67080
+      "sha256": "c986e958940bf582abff1306cba2be4b1776b8f198181afc0cf8cf27d4bf0ebf",
+      "bytes": 67114
     },
     "daemon/cdp-relaunch.mjs": {
       "sha256": "8cc26a2c519a329245c2fa3744dbd99b0807c171196ae76c7f7cb349e9788b3b",
@@ -33,8 +33,8 @@
       "bytes": 8625
     },
     "daemon/quota-client.mjs": {
-      "sha256": "8f3b404312b6e5e929a8b641f2dd945a5878078bfc2e8adec17e8eef4460b3c0",
-      "bytes": 44974
+      "sha256": "41429cf7fb8c596c11c60cb8756a74d45ef9c105dedd0742290cb39642f244b4",
+      "bytes": 45640
     },
     "daemon/sqlite-metrics.mjs": {
       "sha256": "4c484bc403d3dfb6355c509a082f1b5956e3958efca2ac4d556ba4aa374b0d55",
@@ -53,24 +53,24 @@
       "bytes": 472422
     },
     "installer/cdp-launch.mjs": {
-      "sha256": "e494fc6974c753713d80f9adc6d14f57c8a982455a1194c79f0a7ec0e6774e5b",
-      "bytes": 29516
+      "sha256": "b1c10022f9d695128b795ae061a9e68fc884a787db9303f55acfc74f12545e12",
+      "bytes": 31367
     },
     "installer/env.mjs": {
-      "sha256": "b26df93f74f1f5dcf0c4a14f8f1c481a7fcec4590da64c099bd8709f77d0ae1f",
-      "bytes": 11199
+      "sha256": "55fdb936d496f460acb58b278c4524f3b5203049ee480ab47f0c55d80ad77076",
+      "bytes": 11357
     },
     "installer/features.mjs": {
       "sha256": "7e5cf26190db30cfdb0911bfa3955d2bb9a59ed92db21ce9e521893107b42496",
       "bytes": 6218
     },
     "installer/manifest.mjs": {
-      "sha256": "0432ecf63f459c142b8b2935ab24202c069c2fce7e2449cee9ce8fc91f441768",
-      "bytes": 8604
+      "sha256": "f16adf526e3098a8ffa91038f7616cd30eebf70add5cff38c8c80117b8a1c006",
+      "bytes": 8692
     },
     "installer/service.mjs": {
-      "sha256": "067132756a9209e1f1059bdb1603af823e98c226e197ef5a094ad3665343dc5d",
-      "bytes": 21009
+      "sha256": "c82651724f7f7d44848977ea46c6c72bcd420d94316e97c9923d1b2e2e91f688",
+      "bytes": 26440
     },
     "runtime/00-head.js": {
       "sha256": "fb95ae54eea444e3c822f96ca8d35ae9ea2345cd6406379ec2f84f0adf847f88",
@@ -129,8 +129,8 @@
       "bytes": 8032
     },
     "styles/30-telemetry.css": {
-      "sha256": "f42da4786e6e98af81584bdc862b54a7087afe0e1991e774610b7e578f12049d",
-      "bytes": 45952
+      "sha256": "e39e80f540e9f9b0b8939858c7f93f4c0512d6bcb42dcd76d59ef4e4b4709bfe",
+      "bytes": 46116
     },
     "styles/40-prompt-suggestions.css": {
       "sha256": "c47184dc6d9011cfd4b051d64b3976b165b2380a83b1be4c8052dcf381f7471b",

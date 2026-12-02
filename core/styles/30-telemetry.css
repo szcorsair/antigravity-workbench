@@ -35,7 +35,7 @@
   -webkit-app-region: no-drag;
   user-select: none;
   z-index: 20;
-  font-family: var(--font-sans, Inter, -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif) !important;
+  font-family: var(--font-sans, Inter, -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif) !important;
 }
 
 :is(html[data-ag-theme-mode="dark"] body, html.dark body, body.dark, body.theme-dark) #ag-topbar-capsules.ag-topbar-capsules {
@@ -264,7 +264,7 @@
   min-width: 0;
   max-width: 100%;
   margin: 0 !important;
-  font-family: var(--font-sans, Inter, -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif) !important;
+  font-family: var(--font-sans, Inter, -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif) !important;
   font-size: 10.5px !important;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -570,7 +570,7 @@
   border: 1px solid var(--ag-c-border) !important;
   box-shadow: var(--ag-c-shadow);
   color: var(--ag-c-ink) !important;
-  font-family: var(--font-sans, Inter, -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif) !important;
+  font-family: var(--font-sans, Inter, -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif) !important;
   font-size: 11.5px !important;
   line-height: 1.42 !important;
   font-variant-numeric: tabular-nums;
@@ -1599,7 +1599,7 @@
 }
 
 .ag-turn-metrics .ag-turn-model {
-  font-family: var(--font-sans, Inter, -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif) !important;
+  font-family: var(--font-sans, Inter, -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif) !important;
   font-weight: 500 !important;
   overflow: hidden;
   text-overflow: ellipsis;

@@ -153,6 +153,52 @@ export function parseConversationMetrics(cascadeId, conversationsDir, extraOpts 
   return metricsReader.parseConversationMetrics(cascadeId, conversationsDir, extraOpts);
 }
 
+function attachWindowsFileLoggerIfNeeded(runOnce) {
+  if (runOnce || process.platform !== 'win32' || process.stdout?.isTTY) return;
+  if (globalThis.__ag_win_logger_attached) return;
+  globalThis.__ag_win_logger_attached = true;
+
+  const logsDir = path.resolve(__dirname, '..', 'logs');
+  const outLog = path.join(logsDir, 'daemon.log');
+  const errLog = path.join(logsDir, 'daemon.err');
+  try {
+    fs.mkdirSync(logsDir, { recursive: true });
+  } catch {
+    return;
+  }
+
+  const mirrorStream = (stream, filePath) => {
+    if (!stream || typeof stream.write !== 'function') return;
+    const origWrite = stream.write.bind(stream);
+    let writtenSinceTrim = 0;
+    stream.write = (chunk, encoding, cb) => {
+      try {
+        const buf = Buffer.isBuffer(chunk)
+          ? chunk
+          : Buffer.from(String(chunk ?? ''), typeof encoding === 'string' ? encoding : 'utf8');
+        if (buf.length > 0) {
+          fs.appendFileSync(filePath, buf);
+          writtenSinceTrim += buf.length;
+          if (writtenSinceTrim >= 128 * 1024) {
+            writtenSinceTrim = 0;
+            trimLogFileIfOversized(filePath);
+          }
+        }
+      } catch {}
+      try {
+        return origWrite(chunk, encoding, cb);
+      } catch {
+        if (typeof encoding === 'function') encoding();
+        else if (typeof cb === 'function') cb();
+        return true;
+      }
+    };
+  };
+
+  mirrorStream(process.stdout, outLog);
+  mirrorStream(process.stderr, errLog);
+}
+
 export async function startDaemon() {
   if (globalThis.__ag_daemon_started) return;
   globalThis.__ag_daemon_started = true;
@@ -165,6 +211,7 @@ export async function startDaemon() {
     process.on('exit', () => promptSuggester.stop({ terminateAll: true }));
   }
   trimDaemonLogsIfNeeded(cliOpts.runOnce);
+  attachWindowsFileLoggerIfNeeded(cliOpts.runOnce);
   bundleCtrl.rebuildBundleIfNeeded();
 
   const { activeConfig, cachedPatchVersion } = bundleCtrl.getState();

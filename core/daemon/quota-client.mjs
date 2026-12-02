@@ -24,7 +24,7 @@ const execFileAsync = promisify(execFile);
 
 const LS_SERVICE_PREFIX = '/exa.language_server_pb.LanguageServerService/';
 const LS_BINARY_RE =
-  /(?:^|[\\/])language_server(?:\.native)?(?:_(?:linux|macos|darwin)(?:_(?:x64|arm64))?)?(?:\.exe)?(?:\s|$)/;
+  /(?:^|[\\/])language_server(?:\.native)?(?:_(?:linux|macos|darwin|windows|win32)(?:_(?:x64|arm64))?)?(?:\.exe)?(?:\s|$)/i;
 const GUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const FIVE_HOURS_MS = 5 * 60 * 60 * 1000;
 const ONE_WEEK_MS = 7 * 24 * 60 * 60 * 1000;
@@ -173,7 +173,7 @@ export function parseNetstatOutput(text) {
     return ['0.0.0.0', '::', '*'].includes(norm);
   };
   for (const line of String(text || '').split(/\r?\n/)) {
-    const match = line.match(/^\s*TCP\s+(\S+)\s+(\S+)\s+(?:LISTENING|LISTEN|侦听|监听)\s+(\d+)\s*$/i);
+    const match = line.match(/^\s*TCP\s+(\S+)\s+(\S+)\s+(?:LISTENING|LISTEN|侦听|监听|正在监听)\s+(\d+)\s*$/i);
     if (!match) continue;
     const localM = match[1].match(/^(\[[^\]]+\]|[^:\s]+):(\d+)$/);
     const remoteM = match[2].match(/^(\[[^\]]+\]|[^:\s]+):(\d+|\*)$/);
@@ -466,17 +466,38 @@ export async function discoverLocalLsProcesses({
   }
 
   if (platform === 'win32') {
-    const script =
-      "Get-CimInstance Win32_Process -Filter \"Name='language_server.exe'\" | Where-Object { $_.CommandLine -match '(?:^|\\s)--standalone(?:\\s|=|$)' } | Select-Object ProcessId,CommandLine | ConvertTo-Json -Compress";
-    const { stdout } = await runExec(
-      'powershell.exe',
-      ['-NoProfile', '-NonInteractive', '-Command', script],
-      { windowsHide: true, timeout: 6000, maxBuffer: 1024 * 1024 }
-    );
-    const trimmed = String(stdout || '').replace(/^\uFEFF/, '').trim();
+    const script = [
+      '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
+      "$ErrorActionPreference = 'SilentlyContinue'",
+      "@(Get-CimInstance Win32_Process -Filter \"Name LIKE 'language_server%'\" | Where-Object { $_.CommandLine -match '(?:^|\\s)--standalone(?:\\s|=|$)' } | Select-Object ProcessId,Name,CommandLine) | ConvertTo-Json -Compress"
+    ].join('; ');
+    let stdout = '';
+    for (const shellBin of ['powershell.exe', 'pwsh.exe']) {
+      try {
+        const res = await runExec(
+          shellBin,
+          ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script],
+          { windowsHide: true, timeout: 6000, maxBuffer: 1024 * 1024 }
+        );
+        stdout = String(res?.stdout || '');
+        break;
+      } catch {
+        // Fallback to pwsh.exe if Windows PowerShell is unavailable
+      }
+    }
+    const trimmed = stdout.replace(/^\uFEFF/, '').trim();
     const parsed = trimmed ? JSON.parse(trimmed) : [];
     const rows = (Array.isArray(parsed) ? parsed : [parsed])
-      .filter((r) => isValidPid(Number(r?.ProcessId)) && /--standalone\b/.test(String(r?.CommandLine || '')))
+      .filter((r) => {
+        const pid = Number(r?.ProcessId);
+        const cmd = String(r?.CommandLine || '');
+        const name = String(r?.Name || '');
+        return (
+          isValidPid(pid) &&
+          /--standalone\b/.test(cmd) &&
+          (LS_BINARY_RE.test(cmd) || LS_BINARY_RE.test(name))
+        );
+      })
       .map((r) => ({ pid: Number(r.ProcessId), commandLine: String(r.CommandLine || '') }));
     if (rows.length === 0) return [];
     const { stdout: netOut } = await runExec('netstat.exe', ['-ano', '-p', 'tcp'], {

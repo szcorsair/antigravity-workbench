@@ -63,6 +63,66 @@ function escapeXml(value) {
   });
 }
 
+export function buildWindowsTaskXml({
+  command = 'wscript.exe',
+  argumentsStr = '',
+  workingDirectory = '',
+  description = 'Antigravity Workbench Theme, Localization & Telemetry Daemon'
+} = {}) {
+  const workDirXml = workingDirectory
+    ? `\r\n      <WorkingDirectory>${escapeXml(workingDirectory)}</WorkingDirectory>`
+    : '';
+  return [
+    '<?xml version="1.0" encoding="UTF-16"?>',
+    '<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">',
+    '  <RegistrationInfo>',
+    `    <Description>${escapeXml(description)}</Description>`,
+    '  </RegistrationInfo>',
+    '  <Triggers>',
+    '    <LogonTrigger>',
+    '      <Enabled>true</Enabled>',
+    '    </LogonTrigger>',
+    '  </Triggers>',
+    '  <Principals>',
+    '    <Principal id="Author">',
+    '      <LogonType>InteractiveToken</LogonType>',
+    '      <RunLevel>LeastPrivilege</RunLevel>',
+    '    </Principal>',
+    '  </Principals>',
+    '  <Settings>',
+    '    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>',
+    '    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>',
+    '    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>',
+    '    <AllowHardTerminate>true</AllowHardTerminate>',
+    '    <StartWhenAvailable>true</StartWhenAvailable>',
+    '    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>',
+    '    <IdleSettings>',
+    '      <StopOnIdleEnd>false</StopOnIdleEnd>',
+    '      <RestartOnIdle>false</RestartOnIdle>',
+    '    </IdleSettings>',
+    '    <AllowStartOnDemand>true</AllowStartOnDemand>',
+    '    <Enabled>true</Enabled>',
+    '    <Hidden>true</Hidden>',
+    '    <RunOnlyIfIdle>false</RunOnlyIfIdle>',
+    '    <WakeToRun>false</WakeToRun>',
+    '    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>',
+    '    <Priority>7</Priority>',
+    '    <RestartOnFailure>',
+    '      <Interval>PT1M</Interval>',
+    '      <Count>999</Count>',
+    '    </RestartOnFailure>',
+    '  </Settings>',
+    '  <Actions Context="Author">',
+    '    <Exec>',
+    `      <Command>${escapeXml(command)}</Command>`,
+    `      <Arguments>${escapeXml(argumentsStr)}</Arguments>${workDirXml}`,
+    '    </Exec>',
+    '  </Actions>',
+    '</Task>',
+    ''
+  ].join('\r\n');
+}
+
 function bootoutMacLabel(uid, label) {
   const safeUid = Number.isInteger(uid) && uid >= 0 ? String(uid) : '501';
   spawnSync('launchctl', ['bootout', `gui/${safeUid}/${label}`], { stdio: 'ignore', timeout: 3000 });
@@ -302,6 +362,10 @@ WantedBy=default.target
     const startupDir = path.join(appData, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup');
     const vbsFile = path.join(startupDir, SERVICE_IDS.winVbsName);
     const localVbsFile = path.join(targetDir, SERVICE_IDS.winVbsName);
+    const { logsDir, outLog, errLog } = resolveDaemonLogPaths(targetDir);
+    try {
+      fs.mkdirSync(logsDir, { recursive: true });
+    } catch {}
     const escVbs = (s) => String(s).replace(/"/g, '""');
     const cmd = `""${escVbs(nodeExecPath)}"" --disable-warning=ExperimentalWarning ""${escVbs(wrapperDaemon)}""`;
     const vbsContent = `\uFEFFSet WshShell = CreateObject("WScript.Shell")\r\nWshShell.Run "${cmd}", 0, False\r\n`;
@@ -312,11 +376,32 @@ WantedBy=default.target
     let autostartMethod = 'none';
     let scheduledTaskStarted = false;
     try {
-      const createRes = spawnSync(
-        'schtasks',
-        ['/Create', '/TN', SERVICE_IDS.winTaskName, '/SC', 'ONLOGON', '/TR', `wscript.exe //B //NoLogo "${localVbsFile}"`, '/F'],
-        { stdio: 'ignore', windowsHide: true }
-      );
+      const taskXmlFile = path.join(os.tmpdir(), `${SERVICE_IDS.winTaskName}-${process.pid}.xml`);
+      const taskXml = `\uFEFF${buildWindowsTaskXml({
+        command: 'wscript.exe',
+        argumentsStr: `//B //NoLogo "${localVbsFile}"`,
+        workingDirectory: targetDir
+      })}`;
+      let createRes = { status: 1 };
+      try {
+        fs.writeFileSync(taskXmlFile, taskXml, 'utf16le');
+        createRes = spawnSync(
+          'schtasks',
+          ['/Create', '/TN', SERVICE_IDS.winTaskName, '/XML', taskXmlFile, '/F'],
+          { stdio: 'ignore', windowsHide: true, timeout: 6000 }
+        );
+      } finally {
+        try {
+          if (fs.existsSync(taskXmlFile)) fs.unlinkSync(taskXmlFile);
+        } catch {}
+      }
+      if (createRes.status !== 0) {
+        createRes = spawnSync(
+          'schtasks',
+          ['/Create', '/TN', SERVICE_IDS.winTaskName, '/SC', 'ONLOGON', '/TR', `wscript.exe //B //NoLogo "${localVbsFile}"`, '/F'],
+          { stdio: 'ignore', windowsHide: true, timeout: 6000 }
+        );
+      }
       if (createRes.status === 0) {
         autostartMethod = 'schtasks';
         try {
@@ -331,7 +416,8 @@ WantedBy=default.target
         } catch {}
         const runRes = spawnSync('schtasks', ['/Run', '/TN', SERVICE_IDS.winTaskName], {
           stdio: 'ignore',
-          windowsHide: true
+          windowsHide: true,
+          timeout: 5000
         });
         scheduledTaskStarted = runRes.status === 0;
       }
@@ -374,7 +460,7 @@ WantedBy=default.target
     let spawnedPid = null;
     if (!scheduledTaskStarted) {
       try {
-        const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', wrapperDaemon], {
+        const child = spawn(nodeExecPath, ['--disable-warning=ExperimentalWarning', wrapperDaemon], {
           detached: true,
           stdio: 'ignore',
           windowsHide: true
@@ -392,6 +478,9 @@ WantedBy=default.target
       scheduledTask: autostartMethod === 'schtasks' ? SERVICE_IDS.winTaskName : null,
       scheduledTaskStarted,
       spawnedPid,
+      nodeExecPath,
+      outLog,
+      errLog,
       runningNow: Boolean(scheduledTaskStarted || spawnedPid)
     };
   }
@@ -471,37 +560,70 @@ function readLogTail(filePath, maxLines = 40, maxBytes = 24576) {
   }
 }
 
-function findActiveDaemonPidFromTmp() {
-  try {
-    const tmpDir = os.tmpdir();
-    for (const f of fs.readdirSync(tmpDir)) {
-      if (ACTIVE_PID_PREFIXES.some((prefix) => f.startsWith(prefix)) && f.endsWith('.pid')) {
-        const pidPath = path.join(tmpDir, f);
-        const lst = fs.lstatSync(pidPath, { throwIfNoEntry: false });
-        if (!lst || lst.isSymbolicLink() || !lst.isFile()) continue;
-        const pid = parseInt(fs.readFileSync(pidPath, 'utf8').trim(), 10);
-        if (isConfirmedDaemonPid(pid, ACTIVE_EXTRA_PATTERNS)) {
-          return pid;
+function findActiveDaemonPid({
+  platform = process.platform,
+  pidDirs = null,
+  isConfirmedDaemonPidImpl = isConfirmedDaemonPid,
+  findRunningDaemonPidsImpl = findRunningDaemonPids
+} = {}) {
+  const dirs = Array.isArray(pidDirs) ? pidDirs : getDaemonPidCandidateDirs({ platform });
+  for (const dir of dirs) {
+    try {
+      if (!dir || !fs.existsSync(dir)) continue;
+      for (const f of fs.readdirSync(dir)) {
+        if (ACTIVE_PID_PREFIXES.some((prefix) => f.startsWith(prefix)) && f.endsWith('.pid')) {
+          const pidPath = path.join(dir, f);
+          const lst = fs.lstatSync(pidPath, { throwIfNoEntry: false });
+          if (!lst || lst.isSymbolicLink() || !lst.isFile()) continue;
+          const pid = parseInt(fs.readFileSync(pidPath, 'utf8').trim(), 10);
+          if (isConfirmedDaemonPidImpl(pid, ACTIVE_EXTRA_PATTERNS, { platform })) {
+            return pid;
+          }
         }
       }
+    } catch {}
+  }
+  try {
+    const running = findRunningDaemonPidsImpl({
+      platform,
+      excludePids: [process.pid],
+      extraPatterns: ACTIVE_EXTRA_PATTERNS
+    });
+    if (Array.isArray(running) && running.length > 0 && Number.isInteger(running[0]) && running[0] > 0) {
+      return running[0];
     }
   } catch {}
   return null;
 }
 
-export function inspectSystemService(targetDir) {
-  const home = os.homedir();
+export function inspectSystemService(
+  targetDir,
+  {
+    platform = process.platform,
+    home = os.homedir(),
+    env = process.env,
+    pidDirs = null,
+    spawnSyncImpl = spawnSync,
+    isConfirmedDaemonPidImpl = isConfirmedDaemonPid,
+    findRunningDaemonPidsImpl = findRunningDaemonPids
+  } = {}
+) {
   const { outLog, errLog } = resolveDaemonLogPaths(targetDir);
   const outTail = readLogTail(outLog);
   const errTail = readLogTail(errLog);
-  const pidFromTmp = findActiveDaemonPidFromTmp();
+  const pidFromTmp = findActiveDaemonPid({
+    platform,
+    pidDirs,
+    isConfirmedDaemonPidImpl,
+    findRunningDaemonPidsImpl
+  });
 
-  if (process.platform === 'darwin') {
+  if (platform === 'darwin') {
     const uid = process.getuid ? process.getuid() : 501;
     const label = SERVICE_IDS.macLabel;
     const serviceFile = path.join(home, 'Library', 'LaunchAgents', `${label}.plist`);
     const installed = fs.existsSync(serviceFile);
-    const probe = spawnSync('launchctl', ['print', `gui/${uid}/${label}`], {
+    const probe = spawnSyncImpl('launchctl', ['print', `gui/${uid}/${label}`], {
       encoding: 'utf8',
       timeout: 2000
     });
@@ -532,11 +654,11 @@ export function inspectSystemService(targetDir) {
     };
   }
 
-  if (process.platform === 'linux') {
+  if (platform === 'linux') {
     const label = SERVICE_IDS.linuxUnit;
     const serviceFile = path.join(home, '.config', 'systemd', 'user', label);
     const installed = fs.existsSync(serviceFile);
-    const probe = spawnSync('systemctl', ['--user', 'is-active', label], {
+    const probe = spawnSyncImpl('systemctl', ['--user', 'is-active', label], {
       encoding: 'utf8',
       timeout: 2000
     });
@@ -559,17 +681,61 @@ export function inspectSystemService(targetDir) {
     };
   }
 
+  const appData = env?.APPDATA || path.join(home, 'AppData', 'Roaming');
+  const startupVbs = path.join(
+    appData,
+    'Microsoft',
+    'Windows',
+    'Start Menu',
+    'Programs',
+    'Startup',
+    SERVICE_IDS.winVbsName
+  );
   const localVbs = path.join(targetDir, SERVICE_IDS.winVbsName);
-  const installed = fs.existsSync(localVbs);
+
+  let hasScheduledTask = false;
+  let hasRegistryRun = false;
+  const hasStartupVbs = fs.existsSync(startupVbs);
+  if (platform === 'win32') {
+    try {
+      const qTask = spawnSyncImpl('schtasks', ['/Query', '/TN', SERVICE_IDS.winTaskName], {
+        stdio: 'ignore',
+        windowsHide: true,
+        timeout: 3000
+      });
+      hasScheduledTask = qTask?.status === 0;
+    } catch {}
+    if (!hasScheduledTask) {
+      try {
+        const qReg = spawnSyncImpl(
+          'reg',
+          ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run', '/v', SERVICE_IDS.winTaskName],
+          { stdio: 'ignore', windowsHide: true, timeout: 2500 }
+        );
+        hasRegistryRun = qReg?.status === 0;
+      } catch {}
+    }
+  }
+
+  const autostartMethod = hasScheduledTask
+    ? 'schtasks'
+    : hasRegistryRun
+    ? 'registry-run'
+    : hasStartupVbs
+    ? 'startup-vbs'
+    : 'none';
+  const installed = hasScheduledTask || hasRegistryRun || hasStartupVbs;
+  const serviceFile = hasStartupVbs ? startupVbs : localVbs;
   return {
-    platform: process.platform,
+    platform,
     label: SERVICE_IDS.winTaskName,
-    serviceFile: localVbs,
+    autostartMethod,
+    serviceFile,
     installed,
     loaded: installed,
     running: Boolean(pidFromTmp),
     pid: pidFromTmp,
-    state: pidFromTmp ? 'running' : 'stopped',
+    state: pidFromTmp ? 'running' : installed ? 'stopped' : 'unloaded',
     lastExitCode: null,
     outLog,
     errLog,
