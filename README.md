@@ -43,7 +43,7 @@ npm run pack:mac -- --with-local-user
 在另一台 M 系列芯片 Mac（已安装 Node.js `>=22.13.0` 与官方 `Antigravity.app`）从 GitHub Releases 下载并解压 `antigravity-workbench-macos-arm64-v*.zip` 后，在终端执行一行命令即可完成全部安装（固定源码目录、安装控制台并清除隔离属性、自动绑定路径、注册守护服务并以 CDP 启动客户端）：
 
 ```sh
-bash ~/Downloads/antigravity-workbench-macos-arm64-v1.4.0/install-mac.sh
+bash ~/Downloads/antigravity-workbench-macos-arm64-v1.4.1/install-mac.sh
 ```
 
 > 装完即可删除「下载」目录中的压缩包与解压文件夹；后续升级只需下载新版 Release 并重新执行同一条命令（默认保留目标机已修改的 `user/config.json`，如需覆盖可追加 `--sync-user`）。
@@ -61,7 +61,7 @@ npm run pack:win
 npm run pack:win -- --with-local-user
 ```
 
-在目标 Windows 10/11 (x64) 电脑（已安装 Node.js `>=22.13.0` 与官方 Antigravity 客户端）解压 `antigravity-workbench-windows-x64-v1.4.0.zip` 后，直接双击 **`一键安装.bat`**（或在 PowerShell 执行 `powershell -ExecutionPolicy Bypass -File .\install-win.ps1`）即可完成全部部署：
+在目标 Windows 10/11 (x64) 电脑（已安装 Node.js `>=22.13.0` 与官方 Antigravity 客户端）解压 `antigravity-workbench-windows-x64-v1.4.1.zip` 后，直接双击 **`一键安装.bat`**（或在 PowerShell 执行 `powershell -ExecutionPolicy Bypass -File .\install-win.ps1`）即可完成全部部署：
 - 同步源码至固定目录 `%USERPROFILE%\.gemini\antigravity\workbench-source`（装完可删除解压目录）
 - 安装 `Antigravity 控制台.exe` 至 `%LOCALAPPDATA%\Programs\Antigravity 控制台\` 并创建开始菜单与桌面快捷方式
 - 部署运行目录至 `%USERPROFILE%\.gemini\antigravity\workbench-theme`，修补 Antigravity `.lnk` 快捷方式附加 `--remote-debugging-port=0`，并通过 Task Scheduler XML 注册免电池限制、无 72 小时超时的后台自启守护服务
