@@ -63,9 +63,8 @@ html:not([data-ag-theme-mode="dark"]) body:not(.dark) {
   --code-foreground: #171717 !important;
 }
 
-/* Codex rounded neutral-gray capsule on active sidebar row (compatible with 2.33.0+ removing data-newux-theme="onyx") */
+/* Codex rounded neutral-gray capsule on active sidebar row */
 body[data-agy-theme]:not(.dark) .agy-sidebar-row[data-selected="true"],
-body[data-agy-theme][data-newux-theme="onyx"]:not(.dark) .agy-sidebar-row[data-selected="true"],
 body:not(.dark) [data-testid="conversation-row-sidebar"][data-selected="true"],
 body:not(.dark) .agy-sidebar-row[data-selected="true"] {
   background-color: #EFEFEF !important;

@@ -28,27 +28,27 @@ const SAMPLE_AGY_MODELS_RAW = [
   'gemini-4-neon-high             Gemini 4 Neon (High)',
   'gemini-4-neon-xhigh            Gemini 4 Neon (XHigh)',
   'gemini-pro-orchestrator-neon   Orchestrator (Neon)',
-  'gemini-3.8-flash-high          Gemini 3.8 Flash (High)',
-  'gemini-3.8-flash-low           Gemini 3.8 Flash (Low)',
-  'gemini-3.8-flash-medium        Gemini 3.8 Flash (Medium)',
+  'gemini-4-carbon-high           Gemini 4 Carbon (High)',
+  'gemini-4-carbon-low            Gemini 4 Carbon (Low)',
+  'gemini-4-carbon-medium         Gemini 4 Carbon (Medium)',
   'gpt-oss-120b-medium            GPT-OSS 120B (Medium)',
   'claude-sonnet-5-5-medium       Claude Sonnet 5.5 (Medium)',
   'claude-sonnet-5-5-low          Claude Sonnet 5.5 (Low)'
 ].join('\n');
 
-test('parseAgyModelsOutput strips ANSI/spinner frames, groups by base model, sorts efforts, and pins Gemini 3.8 Flash', () => {
+test('parseAgyModelsOutput strips ANSI/spinner frames, groups by base model, sorts efforts, and pins Gemini 4 Carbon', () => {
   const families = parseAgyModelsOutput(SAMPLE_AGY_MODELS_RAW);
   assert.equal(families.length, 4, 'Orchestrator should be filtered out, leaving 4 model families');
 
-  assert.equal(families[0].name, 'Gemini 3.8 Flash');
+  assert.equal(families[0].name, 'Gemini 4 Carbon');
   assert.equal(families[0].recommended, true);
   assert.equal(families[0].defaultEffort, 'Low');
   assert.deepEqual(
     families[0].efforts.map((e) => [e.label, e.id]),
     [
-      ['Low', 'gemini-3.8-flash-low'],
-      ['Medium', 'gemini-3.8-flash-medium'],
-      ['High', 'gemini-3.8-flash-high']
+      ['Low', 'gemini-4-carbon-low'],
+      ['Medium', 'gemini-4-carbon-medium'],
+      ['High', 'gemini-4-carbon-high']
     ]
   );
 
@@ -76,14 +76,14 @@ test('parseAgyModelsOutput parses Antigravity 2.36.0 single-Tab agy models outpu
     'gemini-4-hydrogen-medium\tGemini 4 Hydrogen (Medium)',
     'gemini-4-hydrogen-xhigh\tGemini 4 Hydrogen (XHigh)',
     'gemini-pro-orchestrator-neon\tOrchestrator (Neon)',
-    'gemini-3.8-flash-low\tGemini 3.8 Flash (Low)',
-    'gemini-3.8-flash-high\tGemini 3.8 Flash (High)',
+    'gemini-4-carbon-low\tGemini 4 Carbon (Low)',
+    'gemini-4-carbon-high\tGemini 4 Carbon (High)',
     'gpt-oss-120b-medium\tGPT-OSS 120B (Medium)'
   ].join('\n');
 
   const families = parseAgyModelsOutput(tabRaw);
   assert.equal(families.length, 4, 'Header and Orchestrator should be skipped, leaving 4 families');
-  assert.equal(families[0].name, 'Gemini 3.8 Flash');
+  assert.equal(families[0].name, 'Gemini 4 Carbon');
   assert.equal(families[0].recommended, true);
   const hydrogen = families.find((f) => f.name === 'Gemini 4 Hydrogen');
   assert.ok(hydrogen, 'Gemini 4 Hydrogen should be parsed from single-tab output');

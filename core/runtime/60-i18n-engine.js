@@ -669,6 +669,8 @@
     const RE_ARIA_PERM_FIXED = /^(?:Permission mode|Agent permissions preset):\s*([^,(]+?)(?:\s*(?:,\s*(.+?)|\(([^)]+)\)))?$/i;
     const RE_ARIA_TURN = /^(?:Conversation turn\s+(\d+)\s+by\s+(User|Agent|Assistant)|Turn\s+(\d+)\s+of\s+(\d+))$/i;
     const RE_ARIA_LOAD_OLDER = /^(?:Load\s+(\d+)\s+older\s+turns?.*|Load older messages,\s*showing\s+(\d+)\s+of\s+(\d+))$/i;
+    const RE_ARIA_CONTEXT_WINDOW = /^Context window\s+(\d+(?:\.\d+)?)%\s+full$/i;
+    const RE_MODEL_NOTE_BTW = /\.\s+Applies to \/btw and messages sent after this turn\.?$/i;
 
     function lookupDict(s) {
       const k = normI18nText(s);
@@ -1280,6 +1282,7 @@
         return n + (k === 'subagents/tasks' ? ' 个子智能体/任务' : k.startsWith('subagent') ? ' 个子智能体' : ' 个任务') + '运行中';
       }],
       [/^(\d+) subagents? blocked$/i, (m, n) => n + ' 个子智能体受阻'],
+      [/^Started (\d+) subagents?$/i, (m, n) => '已启动 ' + n + ' 个子智能体'],
 
       // 预设、权限与工具 Token 预算
       [/^Learn more about (.+)$/i, (m, p) => {
@@ -1907,7 +1910,8 @@
         el &&
           el.nodeType === 1 &&
           typeof el.getAttribute === 'function' &&
-          el.getAttribute('data-testid') === 'conversation-navigator-turn'
+          (el.getAttribute('data-testid') === 'conversation-navigator-turn' ||
+            el.getAttribute('data-lexical-editor') === 'true')
       );
     }
 
@@ -2827,13 +2831,18 @@
       if (mModel) {
         let mName = mModel[1].trim();
         let noteZh = '';
-        const commaIdx = mName.indexOf(', ');
-        if (commaIdx > 0) {
-          const maybeNote = mName.slice(commaIdx + 2).trim();
-          const noteHit = lookupDict(maybeNote);
-          if (typeof noteHit === 'string' && noteHit) {
-            mName = mName.slice(0, commaIdx).trim();
-            noteZh = '（' + noteHit + '）';
+        if (RE_MODEL_NOTE_BTW.test(mName)) {
+          mName = mName.replace(RE_MODEL_NOTE_BTW, '').trim();
+          noteZh = '。适用于 /btw 及本轮之后发送的消息';
+        } else {
+          const commaIdx = mName.indexOf(', ');
+          if (commaIdx > 0) {
+            const maybeNote = mName.slice(commaIdx + 2).trim();
+            const noteHit = lookupDict(maybeNote);
+            if (typeof noteHit === 'string' && noteHit) {
+              mName = mName.slice(0, commaIdx).trim();
+              noteZh = '（' + noteHit + '）';
+            }
           }
         }
         if (mName === 'Select model') return '模型，当前：选择模型' + noteZh;
@@ -2869,6 +2878,8 @@
         if (mOlder[2] && mOlder[3]) return '加载更早的消息（当前显示 ' + mOlder[2] + ' / ' + mOlder[3] + '）';
         return '加载更早的 ' + mOlder[1] + ' 轮对话';
       }
+      const mCtxWin = tNorm.match(RE_ARIA_CONTEXT_WINDOW);
+      if (mCtxWin) return '上下文窗口已占用 ' + mCtxWin[1] + '%';
       const mBranch = tNorm.match(RE_ARIA_BRANCH);
       if (mBranch) {
         const bName = mBranch[1].trim();
@@ -3016,7 +3027,17 @@
       const walkerFilter = {
         acceptNode(node) {
           if (node.nodeType === 1) {
-            if (node.isContentEditable) return NodeFilter.FILTER_REJECT;
+            if (node.isContentEditable) {
+              if (
+                isAttrOnlyAllowedElement(node) &&
+                canTranslateElementAttrs(node) &&
+                typeof node.hasAttribute === 'function' &&
+                (node.hasAttribute('title') || node.hasAttribute('aria-label') || node.hasAttribute('placeholder'))
+              ) {
+                translateElementAttrs(node);
+              }
+              return NodeFilter.FILTER_REJECT;
+            }
             if (node.tagName === 'OPTION' && typeof node.hasAttribute === 'function' && !node.hasAttribute('value')) {
               return NodeFilter.FILTER_REJECT;
             }

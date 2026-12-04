@@ -1465,3 +1465,62 @@ test('v2.36.0 i18n fixes translate browser security/breadcrumb aria-labels, guar
   assert.equal(secBtn.getAttribute('aria-label'), 'Connection is secure. View site information');
   assert.equal(bcProj.getAttribute('aria-label'), 'Project: 安全生产');
 });
+
+test('v2.38.0 i18n fixes translate context-usage-indicator, model /btw suffix, Started N subagents, and lexical editor aria-label while preserving editor text', () => {
+  const env = createMockEnv();
+
+  const ctxBtn = env.el('button', {
+    id: 'ctx-ind',
+    attrs: { 'data-testid': 'context-usage-indicator', 'aria-label': 'Context window 35% full' }
+  });
+  const modelBtn = env.el('button', {
+    id: 'model-btw',
+    attrs: {
+      'data-testid': 'model-selector-trigger',
+      'aria-label': 'Model, current: Gemini 4 Neon Extra High. Applies to /btw and messages sent after this turn'
+    }
+  });
+  const subGroup = env.el('div', {
+    id: 'sub-group',
+    attrs: {
+      'data-testid': 'subagent-group-collapsible',
+      'aria-label': 'Started 2 subagents',
+      title: 'Started 2 subagents'
+    }
+  });
+  const editorInner = env.el('p', { id: 'ed-p', text: 'Settings' });
+  const editor = env.el(
+    'div',
+    {
+      id: 'lex-ed',
+      attrs: { 'data-lexical-editor': 'true', contenteditable: 'true', 'aria-label': 'Message input' }
+    },
+    [editorInner]
+  );
+
+  for (const n of [ctxBtn, modelBtn, subGroup, editor]) {
+    env.body.appendChild(n);
+  }
+
+  env.inject({ version: '1.4.1-v238' });
+
+  assert.equal(ctxBtn.getAttribute('aria-label'), '上下文窗口已占用 35%');
+  assert.equal(
+    modelBtn.getAttribute('aria-label'),
+    '模型，当前：Gemini 4 Neon Extra High。适用于 /btw 及本轮之后发送的消息'
+  );
+  assert.equal(subGroup.getAttribute('aria-label'), '已启动 2 个子智能体');
+  assert.equal(subGroup.getAttribute('title'), '已启动 2 个子智能体');
+  assert.equal(editor.getAttribute('aria-label'), '消息输入框');
+  assert.equal(editorInner.textContent, 'Settings', 'lexical editor inner text must never be translated');
+
+  // Toggle i18n off -> lossless restore
+  env.inject({ i18n: false, dict: {}, version: '1.4.1-v238-off' });
+  assert.equal(ctxBtn.getAttribute('aria-label'), 'Context window 35% full');
+  assert.equal(
+    modelBtn.getAttribute('aria-label'),
+    'Model, current: Gemini 4 Neon Extra High. Applies to /btw and messages sent after this turn'
+  );
+  assert.equal(subGroup.getAttribute('aria-label'), 'Started 2 subagents');
+  assert.equal(editor.getAttribute('aria-label'), 'Message input');
+});

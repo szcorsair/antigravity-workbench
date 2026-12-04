@@ -323,9 +323,19 @@ test('retired or invalid model pauses worker without crash loop, surfaces modelI
   assert.equal(engine.getStatus().modelInvalid, false);
   assert.equal(spawned.length, 2);
   assert.ok(spawned[1].args.includes('gemini-4-carbon-low'));
+  assert.ok(spawned[1].args.includes('--effort'));
+
+  // Model without explicit effort suffix must omit --effort
+  cfg.promptSuggestionModel = 'custom-single-model';
+  engine.syncState();
+  spawned[1].finishExit(0, 'SIGTERM');
+  await wait(30);
+  assert.equal(spawned.length, 3);
+  assert.ok(spawned[2].args.includes('custom-single-model'));
+  assert.equal(spawned[2].args.includes('--effort'), false);
 
   engine.stop();
-  spawned[1].finishExit(0, 'SIGTERM');
+  spawned[2].finishExit(0, 'SIGTERM');
 });
 
 test('backend prompt instructions & per-turn payload enforce strict cross-session isolation (Issue #16)', async () => {

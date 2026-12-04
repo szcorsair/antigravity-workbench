@@ -151,7 +151,6 @@ code, pre, kbd, samp, .font-mono, .code-block, .code-block *, [class*="language-
 
 .surface-composer:not(.agy-floating-composer-pill) > .surface-composer-card,
 body[data-agy-theme] .surface-composer:not(.agy-floating-composer-pill) > .surface-composer-card,
-body[data-agy-theme][data-newux-theme="onyx"] .surface-composer:not(.agy-floating-composer-pill) > .surface-composer-card,
 .surface-composer:not(.agy-floating-composer-pill) > .surface-composer-card.bg-card,
 [id="antigravity.agentSidePanelInputBox"] .surface-composer-card,
 [id="antigravity.agentSidePanelInputBox"] > div.bg-card {
@@ -164,7 +163,6 @@ body[data-agy-theme][data-newux-theme="onyx"] .surface-composer:not(.agy-floatin
 }
 
 body[data-agy-theme] .surface-composer:not(.agy-floating-composer-pill):focus-within > .surface-composer-card,
-body[data-agy-theme][data-newux-theme="onyx"] .surface-composer:not(.agy-floating-composer-pill):focus-within > .surface-composer-card,
 .surface-composer:not(.agy-floating-composer-pill):focus-within > .surface-composer-card,
 .surface-composer:not(.agy-floating-composer-pill) > .surface-composer-card:focus-within,
 [id="antigravity.agentSidePanelInputBox"]:focus-within .surface-composer-card {
@@ -187,8 +185,11 @@ body[data-agy-theme][data-newux-theme="onyx"] .surface-composer:not(.agy-floatin
   letter-spacing: -0.012em !important;
 }
 
-#antigravity\.agentSidePanelInputBox :is([class*="text-secondary-foreground"]:not(#ag-live-metrics-pill *):not(.ag-live-metrics-pill *):not(.workbench-context-bar *), button:not([data-testid="send-button"]):not(.agy-send-button):not([data-testid="voice-start-button"]):not([data-testid="input-cancel-button"]), span:not([data-testid="voice-live-pill"]):not([data-testid="voice-live-pill"] *):not(.agy-send-button):not(.agy-send-button *):not([data-testid="input-cancel-button"] *):not(#ag-live-metrics-pill):not(#ag-live-metrics-pill *):not(.ag-live-metrics-pill):not(.ag-live-metrics-pill *):not(.workbench-context-bar):not(.workbench-context-bar *), svg:not([data-testid="voice-live-pill"] *):not([data-testid="send-button"] *):not(.agy-send-button *):not([data-testid="input-cancel-button"] *)):not([data-lexical-editor="true"]):not([data-lexical-editor="true"] *) {
+#antigravity\.agentSidePanelInputBox :is([class*="text-secondary-foreground"]:not([data-testid="context-usage-indicator"]):not([data-testid="context-usage-indicator"] *):not(#ag-live-metrics-pill *):not(.ag-live-metrics-pill *):not(.workbench-context-bar *), button:not([data-testid="send-button"]):not(.agy-send-button):not([data-testid="voice-start-button"]):not([data-testid="input-cancel-button"]):not([data-testid="context-usage-indicator"]), span:not([data-testid="voice-live-pill"]):not([data-testid="voice-live-pill"] *):not(.agy-send-button):not(.agy-send-button *):not([data-testid="input-cancel-button"] *):not([data-testid="context-usage-indicator"] *):not(#ag-live-metrics-pill):not(#ag-live-metrics-pill *):not(.ag-live-metrics-pill):not(.ag-live-metrics-pill *):not(.workbench-context-bar):not(.workbench-context-bar *), svg:not([data-testid="voice-live-pill"] *):not([data-testid="send-button"] *):not(.agy-send-button *):not([data-testid="input-cancel-button"] *):not([data-testid="context-usage-indicator"] *)):not([data-lexical-editor="true"]):not([data-lexical-editor="true"] *) {
   color: var(--ag-composer-ctrl-fg, #171717) !important;
+}
+
+#antigravity\.agentSidePanelInputBox :is([class*="text-secondary-foreground"]:not([data-testid="context-usage-indicator"]):not([data-testid="context-usage-indicator"] *):not(#ag-live-metrics-pill *):not(.ag-live-metrics-pill *):not(.workbench-context-bar *), button:not([data-testid="send-button"]):not(.agy-send-button):not([data-testid="voice-start-button"]):not([data-testid="input-cancel-button"]):not([data-testid="context-usage-indicator"]), span:not([data-testid="voice-live-pill"]):not([data-testid="voice-live-pill"] *):not(.agy-send-button):not(.agy-send-button *):not([data-testid="input-cancel-button"] *):not([data-testid="context-usage-indicator"] *):not(#ag-live-metrics-pill):not(#ag-live-metrics-pill *):not(.ag-live-metrics-pill):not(.ag-live-metrics-pill *):not(.workbench-context-bar):not(.workbench-context-bar *), svg:not([data-testid="voice-live-pill"] *):not([data-testid="send-button"] *):not(.agy-send-button *):not([data-testid="input-cancel-button"] *):not([data-testid="context-usage-indicator"] *)):not([data-lexical-editor="true"]):not([data-lexical-editor="true"] *):not(:disabled):not([aria-disabled="true"]):not(:disabled *):not([aria-disabled="true"] *):not([class*="opacity-"]) {
   opacity: 1 !important;
 }
 

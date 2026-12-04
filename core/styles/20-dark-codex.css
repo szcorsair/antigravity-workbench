@@ -78,9 +78,13 @@ html[data-ag-preset] body[data-agy-theme].dark {
   --code-foreground: #ECECEC !important;
 }
 
-/* Codex neutral dark-gray rounded capsule on active sidebar row (compatible with 2.33.0+) */
+/* Guard against native .dark .agy-shell / .agy-inset-shell overriding --shell-canvas to #000 when data-agy-theme is absent */
+:is(html[data-ag-theme-mode="dark"], html.dark, body.dark, body.theme-dark) :is(.agy-shell, .agy-inset-shell) {
+  --shell-canvas: #232323 !important;
+}
+
+/* Codex neutral dark-gray rounded capsule on active sidebar row */
 body[data-agy-theme].dark .agy-sidebar-row[data-selected="true"],
-body[data-agy-theme][data-newux-theme="onyx"].dark .agy-sidebar-row[data-selected="true"],
 :is(html[data-ag-theme-mode="dark"] body, body.dark) :is([data-testid="conversation-row-sidebar"][data-selected="true"], .agy-sidebar-row[data-selected="true"]) {
   background-color: #353535 !important;
   --row-bg: #353535 !important;
@@ -104,7 +108,6 @@ body[data-agy-theme][data-newux-theme="onyx"].dark .agy-sidebar-row[data-selecte
 }
 
 body[data-agy-theme].dark .surface-composer:not(.agy-floating-composer-pill) > .surface-composer-card,
-body[data-agy-theme][data-newux-theme="onyx"].dark .surface-composer:not(.agy-floating-composer-pill) > .surface-composer-card,
 :is(html[data-ag-theme-mode="dark"] body, body.dark) :is(
   .surface-composer:not(.agy-floating-composer-pill) > .surface-composer-card,
   .surface-composer:not(.agy-floating-composer-pill) > .surface-composer-card.bg-card,
@@ -136,8 +139,8 @@ body[data-agy-theme][data-newux-theme="onyx"].dark .surface-composer:not(.agy-fl
   color: #FFFFFF !important;
 }
 
-:is(html[data-ag-theme-mode="dark"] body, body.dark) #antigravity\.agentSidePanelInputBox button:not([data-testid="send-button"]):not([data-testid="voice-start-button"]):not([data-testid="input-cancel-button"]):hover,
-:is(html[data-ag-theme-mode="dark"] body, body.dark) #antigravity\.agentSidePanelInputBox button:not([data-testid="send-button"]):not([data-testid="voice-start-button"]):not([data-testid="input-cancel-button"]):hover :is(span, svg) {
+:is(html[data-ag-theme-mode="dark"] body, body.dark) #antigravity\.agentSidePanelInputBox button:not([data-testid="send-button"]):not([data-testid="voice-start-button"]):not([data-testid="input-cancel-button"]):not([data-testid="context-usage-indicator"]):not(:disabled):not([aria-disabled="true"]):hover,
+:is(html[data-ag-theme-mode="dark"] body, body.dark) #antigravity\.agentSidePanelInputBox button:not([data-testid="send-button"]):not([data-testid="voice-start-button"]):not([data-testid="input-cancel-button"]):not([data-testid="context-usage-indicator"]):not(:disabled):not([aria-disabled="true"]):hover :is(span, svg) {
   color: #FFFFFF !important;
 }
 

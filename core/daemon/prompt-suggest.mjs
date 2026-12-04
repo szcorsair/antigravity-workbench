@@ -177,7 +177,7 @@ export function parseAgyModelsOutput(rawOutput, { includeOrchestrator = false } 
         key: familyKey,
         name: baseName,
         rawSingleName: displayName,
-        recommended: /gemini\s*3\.8\s*flash/i.test(baseName),
+        recommended: /gemini\s*4\s*carbon/i.test(baseName) || familyKey === 'gemini-4-carbon',
         entries: []
       };
       familyMap.set(familyKey, fam);
@@ -215,16 +215,6 @@ export function parseAgyModelsOutput(rawOutput, { includeOrchestrator = false } 
         singleId: first.id,
         efforts: []
       });
-    }
-  }
-
-  if (!families.some((f) => f.recommended)) {
-    const carbon = families.find((f) => /gemini\s*4\s*carbon/i.test(f.name) || f.key === 'gemini-4-carbon');
-    if (carbon) {
-      carbon.recommended = true;
-      if (Array.isArray(carbon.efforts) && carbon.efforts.some((e) => /^low$/i.test(e.label))) {
-        carbon.defaultEffort = 'Low';
-      }
     }
   }
 
@@ -688,20 +678,21 @@ export function createPromptSuggestionEngine({
         ? ''
         : `${path.join(os.homedir(), '.local', 'bin')}:/opt/homebrew/bin:/usr/local/bin:`;
       const useShell = isWin && /\.(cmd|bat)$/i.test(bin);
-      const effortFlag = deriveEffortFromModelId(model);
+      const hasExplicitEffort = /-(low|medium|high|xhigh|max)$/i.test(String(model || '').trim());
+      const spawnArgs = ['--model', model];
+      if (hasExplicitEffort) {
+        spawnArgs.push('--effort', deriveEffortFromModelId(model));
+      }
+      spawnArgs.push(
+        '--disable-slash-commands',
+        '--input-format',
+        'stream-json',
+        '--output-format',
+        'stream-json'
+      );
       child = spawnImpl(
         bin,
-        [
-          '--model',
-          model,
-          '--effort',
-          effortFlag,
-          '--disable-slash-commands',
-          '--input-format',
-          'stream-json',
-          '--output-format',
-          'stream-json'
-        ],
+        spawnArgs,
         {
           cwd: os.tmpdir(),
           stdio: ['pipe', 'pipe', 'pipe'],
