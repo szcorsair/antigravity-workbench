@@ -1643,3 +1643,393 @@ test('Project organizer conversation rows support native right-click menu, verti
   assert.deepEqual(deleteCalls, ['c-run']);
   assert.ok(!organizerBody.innerHTML.includes('data-conv-id="c-run"'));
 });
+
+test('Side question (/btw) tracks running & completed states across aux tabs, header pill, aux toggle, sidebar rows, and native completion toast', async () => {
+  const runtimeDir = path.join(ROOT_DIR, 'core', 'runtime');
+  const script = ['00-head.js', '68-project-organizer.js', '90-tail.js']
+    .map((f) => fs.readFileSync(path.join(runtimeDir, f), 'utf8'))
+    .join('\n');
+
+  const elementsById = new Map();
+  const makeEl = (tag) => {
+    const attrs = new Map();
+    const listeners = new Map();
+    return {
+      tagName: String(tag || 'DIV').toUpperCase(),
+      id: '',
+      value: '',
+      children: [],
+      parentElement: null,
+      parentNode: null,
+      textContent: '',
+      innerHTML: '',
+      scrollTop: 0,
+      style: { removeProperty() {}, setProperty() {} },
+      classList: { toggle() {}, add() {}, remove() {} },
+      setAttribute(k, v) {
+        attrs.set(k, String(v));
+        if (k === 'id') {
+          this.id = String(v);
+          elementsById.set(this.id, this);
+        }
+      },
+      getAttribute(k) {
+        return attrs.has(k) ? attrs.get(k) : null;
+      },
+      hasAttribute(k) {
+        return attrs.has(k);
+      },
+      removeAttribute(k) {
+        attrs.delete(k);
+      },
+      appendChild(child) {
+        child.parentElement = this;
+        child.parentNode = this;
+        if (child.id) elementsById.set(child.id, child);
+        this.children.push(child);
+        return child;
+      },
+      insertBefore(child, ref) {
+        child.parentElement = this;
+        child.parentNode = this;
+        if (child.id) elementsById.set(child.id, child);
+        const idx = this.children.indexOf(ref);
+        if (idx >= 0) this.children.splice(idx, 0, child);
+        else this.children.push(child);
+        return child;
+      },
+      remove() {
+        if (this.id && elementsById.get(this.id) === this) elementsById.delete(this.id);
+        if (this.parentElement) {
+          const idx = this.parentElement.children.indexOf(this);
+          if (idx >= 0) this.parentElement.children.splice(idx, 1);
+        }
+        this.parentElement = null;
+        this.parentNode = null;
+      },
+      addEventListener(type, fn) {
+        const arr = listeners.get(type) || [];
+        arr.push(fn);
+        listeners.set(type, arr);
+      },
+      removeEventListener() {},
+      dispatch(type, ev) {
+        for (const fn of listeners.get(type) || []) fn(ev);
+      },
+      querySelectorAll() {
+        return [];
+      },
+      querySelector() {
+        return null;
+      },
+      contains() {
+        return false;
+      }
+    };
+  };
+
+  // Mock OptimisticTrajectoryProvider registry with reactive emitter
+  const sideStates = new Map([
+    ['sq-1', { status: 2, fullyIdle: false, backgroundTasks: [] }],
+    ['sq-2', { status: 1, fullyIdle: true, backgroundTasks: [] }]
+  ]);
+  const sideListeners = new Map();
+  let disposedSubCount = 0;
+  const mockRegistry = {
+    subscribe(cid) {
+      let listeners = sideListeners.get(cid);
+      if (!listeners) {
+        listeners = new Set();
+        sideListeners.set(cid, listeners);
+      }
+      const makeChannel = () => ({
+        getState: () => ({ agentState: sideStates.get(cid) }),
+        onDidChange(fn) {
+          listeners.add(fn);
+          return {
+            dispose() {
+              listeners.delete(fn);
+            }
+          };
+        }
+      });
+      return {
+        state: { trueState: makeChannel(), optimisticState: { getState: () => ({ agentState: undefined }), onDidChange: () => ({ dispose() {} }) } },
+        dispose() {
+          disposedSubCount += 1;
+        }
+      };
+    },
+    peek(cid) {
+      return {
+        trueState: { getState: () => ({ agentState: sideStates.get(cid) }) },
+        optimisticState: { getState: () => ({ agentState: undefined }) }
+      };
+    }
+  };
+  const emitSideState = (cid, nextAgentState) => {
+    sideStates.set(cid, nextAgentState);
+    const set = sideListeners.get(cid);
+    if (set) {
+      for (const fn of set) fn();
+    }
+  };
+
+  const navCalls = [];
+  const dispatchedActions = [];
+  const mockState = {
+    conversation: { startingConversations: [] },
+    ephemeralFork: {
+      forks: {
+        'sq-1': { parentConversationId: 'owner-1', question: '检查 ROS 测速', startTimestamp: Date.now() }
+      }
+    },
+    sidePanel: {
+      conversationPanes: {
+        'owner-1': { isPaneOpen: true }
+      }
+    },
+    sidePanelV2: {
+      conversationPanes: {
+        'owner-1': {
+          tabs: [
+            { id: 'side_question__sq-1', content: { type: 'sideQuestionView', sideQuestionView: { cascadeId: 'sq-1', parentCascadeId: 'owner-1' } } },
+            { id: 'side_question__sq-2', content: { type: 'sideQuestionView', sideQuestionView: { cascadeId: 'sq-2', parentCascadeId: 'owner-1' } } }
+          ],
+          activeTabId: 'side_question__sq-1'
+        }
+      }
+    },
+    trajectorySummaries: {
+      summaries: {
+        'owner-1': {
+          summary: 'Office AP Network Setup',
+          status: 1,
+          annotations: {
+            title: 'Office AP Network Setup',
+            sideQuestionCascadeIds: ['sq-1', 'sq-2'],
+            sideQuestionTitles: { 'sq-1': 'ROS Shenzhen Speed Test', 'sq-2': 'Switch Scan' }
+          }
+        }
+      }
+    }
+  };
+  const mockStore = {
+    getState: () => mockState,
+    dispatch(act) {
+      dispatchedActions.push(act);
+    }
+  };
+
+  // DOM structure: sidebar host + aux tabs + side-question header + toggle-aux-sidebar
+  const host = makeEl('div');
+  const nativeList = makeEl('div');
+  nativeList.setAttribute('data-testid', 'conversation-list-sidebar');
+  host.appendChild(nativeList);
+
+  // Place registry at depth 100 via memoizedProps.value (matching real Antigravity fiber tree)
+  let topFiber = {
+    memoizedProps: { value: { registry: mockRegistry } },
+    dependencies: {
+      firstContext: {
+        memoizedValue: { navigate(opts) { navCalls.push(opts); }, buildLocation: () => ({ href: '/' }) },
+        next: { memoizedValue: { store: mockStore }, next: null }
+      }
+    },
+    return: null
+  };
+  let chain = topFiber;
+  for (let i = 0; i < 95; i++) {
+    chain = { memoizedProps: {}, return: chain };
+  }
+  nativeList.__reactFiber$test = {
+    memoizedProps: { items: [{ type: 'header', id: 'header-p1', label: '网络设置', count: 1 }] },
+    return: chain
+  };
+
+  const tab1Wrap = makeEl('div');
+  const tab1Btn = makeEl('button');
+  tab1Btn.setAttribute('data-tab-id', 'side_question__sq-1');
+  tab1Btn.setAttribute('title', 'ROS Shenzhen Speed Test');
+  tab1Btn.closest = (sel) => (sel === '.agy-aux-tab' ? tab1Wrap : null);
+  tab1Wrap.appendChild(tab1Btn);
+
+  const tab2Wrap = makeEl('div');
+  const tab2Btn = makeEl('button');
+  tab2Btn.setAttribute('data-tab-id', 'side_question__sq-2');
+  tab2Btn.setAttribute('title', 'Switch Scan');
+  tab2Btn.closest = (sel) => (sel === '.agy-aux-tab' ? tab2Wrap : null);
+  tab2Wrap.appendChild(tab2Btn);
+
+  const headerTitleHost = makeEl('div');
+  const headerTitleSpan = makeEl('span');
+  headerTitleSpan.setAttribute('data-testid', 'side-question-tab-header-title');
+  headerTitleHost.appendChild(headerTitleSpan);
+
+  const sqConvEl = makeEl('div');
+  sqConvEl.setAttribute('data-testid', 'side-question-tab-conversation');
+  sqConvEl.setAttribute('data-cascade-id', 'sq-1');
+
+  const toggleAuxBtn = makeEl('button');
+  toggleAuxBtn.setAttribute('data-testid', 'toggle-aux-sidebar');
+  toggleAuxBtn.setAttribute('aria-expanded', 'true');
+
+  let liveProbeFn = null;
+  const intervals = [];
+  let lastReqId = '';
+  const body = makeEl('body');
+  const doc = {
+    readyState: 'complete',
+    head: makeEl('head'),
+    body,
+    hidden: false,
+    documentElement: makeEl('html'),
+    createElement: makeEl,
+    getElementById: (id) => elementsById.get(id) || null,
+    querySelector(sel) {
+      if (sel === '[data-testid="conversation-list-sidebar"]') return nativeList;
+      if (sel === '[data-testid="side-question-tab-conversation"][data-cascade-id]') return sqConvEl;
+      if (sel === '[data-testid="side-question-tab-header-title"]') return headerTitleSpan;
+      if (sel === '[data-testid="toggle-aux-sidebar"]') return toggleAuxBtn;
+      if (sel === '[data-tab-id="side_question__sq-1"]') return tab1Btn;
+      return null;
+    },
+    querySelectorAll(sel) {
+      if (sel === '[data-side-panel-strip="true"] [data-tab-id^="side_question__"]') return [tab1Btn, tab2Btn];
+      if (sel === '[data-ag-sq-state]') return [tab1Wrap, tab2Wrap].filter((el) => el.hasAttribute('data-ag-sq-state'));
+      if (sel === '[data-ag-sq-aux-state]') return toggleAuxBtn.hasAttribute('data-ag-sq-aux-state') ? [toggleAuxBtn] : [];
+      return [];
+    },
+    addEventListener() {},
+    removeEventListener() {}
+  };
+
+  const sandbox = {
+    __agGetProjectOrganizerData(raw) {
+      lastReqId = JSON.parse(raw).reqId;
+    },
+    __agSaveProjectOrganizerConfig() {},
+    document: doc,
+    location: { pathname: '/c/owner-1', href: 'https://127.0.0.1/c/owner-1', protocol: 'https:', hostname: '127.0.0.1', search: '', hash: '', assign() {} },
+    history: { replaceState() {} },
+    addEventListener() {},
+    removeEventListener() {},
+    setInterval(fn, ms) {
+      intervals.push({ fn, ms });
+      if (ms === 350) liveProbeFn = fn;
+      return intervals.length;
+    },
+    clearInterval() {},
+    setTimeout(fn, ms) {
+      const t = setTimeout(fn, ms);
+      if (t && typeof t.unref === 'function') t.unref();
+      return t;
+    },
+    clearTimeout,
+    requestAnimationFrame: (fn) => { fn(); return 1; },
+    cancelAnimationFrame() {},
+    navigator: { platform: 'MacIntel' },
+    console
+  };
+  sandbox.window = sandbox;
+  sandbox.window.top = sandbox;
+  sandbox.globalThis = sandbox;
+  const bootPayload = {
+    enabled: true,
+    version: '1.4.1-test',
+    modules: { projectOrganizer: true, theme: false, i18n: false, metrics: false, promptSuggestions: false },
+    projectOrganizer: {
+      viewMode: 'categories',
+      categories: [{ id: 'cat-net', name: '运维', collapsed: false }],
+      projectCategory: { p1: 'cat-net' },
+      expandedProjectIds: ['p1'],
+      hibernatedProjectIds: [],
+      projectNames: { p1: '网络设置' }
+    }
+  };
+  const code = script.replace('})(__AG_BOOT_PAYLOAD__);', `})(${JSON.stringify(bootPayload)});`);
+  vm.runInNewContext(code, sandbox);
+
+  const flushMicrotasks = () => new Promise((r) => setImmediate(r));
+  const flushTimers = () => new Promise((r) => setTimeout(r, 90));
+
+  // Feed main conversation (IDLE) while its side question sq-1 is RUNNING
+  sandbox.__ag_on_project_organizer_data(lastReqId, {
+    ok: true,
+    lsAvailable: true,
+    conversations: [
+      { id: 'owner-1', projectId: 'p1', title: 'Office AP Network Setup', runState: 'RUN_STATE_IDLE', updateTimeMs: Date.now() }
+    ]
+  });
+  await flushMicrotasks();
+  liveProbeFn();
+
+  // 1) Running indicators on tab strip, header pill, aux toggle, and sidebar category row
+  assert.equal(tab1Wrap.getAttribute('data-ag-sq-state'), 'running', 'Running side question tab should show running state');
+  assert.equal(tab2Wrap.getAttribute('data-ag-sq-state'), null, 'Idle side question tab should have no state');
+  const headerPill = elementsById.get('ag-sq-header-status');
+  assert.ok(headerPill, 'Active running side question should render #ag-sq-header-status pill');
+  assert.equal(headerPill.getAttribute('data-state'), 'running');
+  assert.ok(headerPill.innerHTML.includes('进行中'));
+  assert.equal(toggleAuxBtn.getAttribute('data-ag-sq-aux-state'), 'running', 'Aux toggle button should reflect running side question');
+
+  const organizerBody = elementsById.get('ag-project-organizer-body');
+  assert.ok(organizerBody.innerHTML.includes('data-side-state="running"'), 'Sidebar row should reflect running side question');
+  assert.ok(organizerBody.innerHTML.includes('旁路·跑'), 'Sidebar row should render side-question running chip');
+  assert.ok(organizerBody.innerHTML.includes('data-state="running"'), 'Project & category status should roll up running side question');
+
+  // 2) User switches to another side-question tab (sq-2) while sq-1 finishes in background -> persistent completed + native toast
+  mockState.sidePanelV2.conversationPanes['owner-1'].activeTabId = 'side_question__sq-2';
+  sqConvEl.setAttribute('data-cascade-id', 'sq-2');
+  emitSideState('sq-1', { status: 1, fullyIdle: true, backgroundTasks: [] });
+  await flushTimers();
+
+  assert.equal(tab1Wrap.getAttribute('data-ag-sq-state'), 'completed', 'Completed background side question tab should show completed state');
+  assert.equal(toggleAuxBtn.getAttribute('data-ag-sq-aux-state'), 'completed', 'Aux toggle button should switch to completed badge');
+  assert.ok(organizerBody.innerHTML.includes('data-side-state="completed"'), 'Sidebar row should show side-question completed state');
+  assert.ok(organizerBody.innerHTML.includes('旁路·完'), 'Sidebar row should render side-question completed chip');
+  assert.equal(sandbox.__ag_po_runtime_state.sideCompleted['sq-1'].dismissAt, 0, 'Unseen background completion should persist until viewed');
+
+  const doneToast = dispatchedActions.find(
+    (a) => a && a.type === 'notifications/addNotification' && a.payload && a.payload.tag === 'ag-side-question-done-sq-1'
+  );
+  assert.ok(doneToast, 'Background side question completion should dispatch native notification toast');
+  assert.equal(doneToast.payload.title, '旁路提问已完成');
+  assert.ok(doneToast.payload.message.includes('ROS Shenzhen Speed Test'));
+  assert.equal(doneToast.payload.primaryAction.label, '查看');
+
+  // 3) Clicking "查看" in toast opens sidePanelV2 tab + opens sidePanel + removes notification
+  doneToast.payload.actionCallback();
+  const setContentAct = dispatchedActions.find((a) => a && a.type === 'sidePanelV2/setContent');
+  const openPanelAct = dispatchedActions.find((a) => a && a.type === 'sidePanel/setSidePanelOpen');
+  const removeNotifAct = dispatchedActions.find(
+    (a) => a && a.type === 'notifications/removeNotification' && a.payload === 'ag-side-question-done-sq-1'
+  );
+  assert.ok(setContentAct && setContentAct.payload.tabId === 'side_question__sq-1', 'Toast action should open sq-1 tab');
+  assert.ok(openPanelAct && openPanelAct.payload.isOpen === true, 'Toast action should open side panel');
+  assert.ok(removeNotifAct, 'Toast action should dismiss completion notification');
+  assert.ok(
+    sandbox.__ag_po_runtime_state.sideCompleted['sq-1'].dismissAt > Date.now(),
+    'Opening completed side question should convert persistent badge to timed hold'
+  );
+
+  // 4) Clicking side-chip in sidebar also opens side question directly
+  const prevSetCount = dispatchedActions.filter((a) => a && a.type === 'sidePanelV2/setContent').length;
+  const chipBtn = makeEl('button');
+  chipBtn.setAttribute('data-side-jump-owner', 'owner-1');
+  chipBtn.setAttribute('data-side-jump-cid', 'sq-1');
+  chipBtn.closest = (sel) => (sel === '[data-side-jump-cid]' ? chipBtn : null);
+  organizerBody.dispatch('click', { target: chipBtn, preventDefault() {}, stopPropagation() {} });
+  assert.equal(
+    dispatchedActions.filter((a) => a && a.type === 'sidePanelV2/setContent').length,
+    prevSetCount + 1,
+    'Clicking sidebar side-chip should jump directly to that side question'
+  );
+
+  // 5) Cleanup disposes all registry subscriptions and removes DOM markers
+  for (const fn of sandbox.__ag_cleanup_fns) fn();
+  assert.ok(disposedSubCount >= 1, 'Cleanup must dispose trajectory registry subscriptions');
+  assert.equal(elementsById.get('ag-sq-header-status'), undefined, 'Cleanup must remove #ag-sq-header-status');
+  assert.equal(tab1Wrap.getAttribute('data-ag-sq-state'), null, 'Cleanup must clear data-ag-sq-state');
+  assert.equal(toggleAuxBtn.getAttribute('data-ag-sq-aux-state'), null, 'Cleanup must clear data-ag-sq-aux-state');
+});

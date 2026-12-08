@@ -1201,3 +1201,270 @@ body.dark #ag-po-confirm-backdrop {
   opacity: 0.9;
   background: var(--ag-po-danger);
 }
+
+/* ============================================================================
+ * Side Question (/btw) Running & Completed Live Indicators
+ * Covers: aux-panel tabs, side-question header pill, aux toggle badge, and
+ * category-tree conversation row side-chips (Light & Dark).
+ * ============================================================================ */
+
+@keyframes ag-sq-breathe-run {
+  0%, 100% { background-color: rgba(43, 127, 255, 0.1); }
+  50% { background-color: rgba(43, 127, 255, 0.24); }
+}
+
+@keyframes ag-sq-breathe-done {
+  0%, 100% { background-color: rgba(16, 185, 129, 0.11); }
+  50% { background-color: rgba(16, 185, 129, 0.25); }
+}
+
+@keyframes ag-sq-breathe-run-dark {
+  0%, 100% { background-color: rgba(95, 163, 255, 0.14); }
+  50% { background-color: rgba(95, 163, 255, 0.3); }
+}
+
+@keyframes ag-sq-breathe-done-dark {
+  0%, 100% { background-color: rgba(52, 211, 153, 0.14); }
+  50% { background-color: rgba(52, 211, 153, 0.3); }
+}
+
+/* 1) Right aux-panel side-question tab strip */
+.agy-aux-tab[data-ag-sq-state="running"] {
+  background-color: rgba(43, 127, 255, 0.12) !important;
+  box-shadow: inset 2.5px 0 0 rgba(43, 127, 255, 0.92) !important;
+  animation: ag-sq-breathe-run 2.2s ease-in-out infinite;
+}
+
+.agy-aux-tab[data-ag-sq-state="completed"] {
+  background-color: rgba(16, 185, 129, 0.12) !important;
+  box-shadow: inset 2.5px 0 0 rgba(16, 185, 129, 0.92) !important;
+  animation: ag-sq-breathe-done 2.4s ease-in-out infinite;
+}
+
+.agy-aux-tab[data-ag-sq-state="running"] button[data-tab-id] > div:first-child::after,
+.agy-aux-tab[data-ag-sq-state="completed"] button[data-tab-id] > div:first-child::after {
+  content: "";
+  position: absolute;
+  right: -2px;
+  bottom: -1px;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  border: 1.5px solid var(--background, #ffffff);
+  pointer-events: none;
+}
+
+.agy-aux-tab[data-ag-sq-state="running"] button[data-tab-id] > div:first-child::after {
+  background: #2b7fff;
+  box-shadow: 0 0 0 2px rgba(43, 127, 255, 0.28);
+  animation: ag-po-pulse 1.5s ease-in-out infinite;
+}
+
+.agy-aux-tab[data-ag-sq-state="completed"] button[data-tab-id] > div:first-child::after {
+  background: #10b981;
+  box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.28);
+  animation: ag-po-pulse 2s ease-in-out infinite;
+}
+
+/* 2) Active side-question header status capsule */
+#ag-sq-header-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  padding: 2px 8px;
+  margin-right: 4px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 560;
+  line-height: 16px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+#ag-sq-header-status[data-state="running"] {
+  background: rgba(29, 111, 239, 0.12);
+  color: #1d6fef !important;
+  border: 1px solid rgba(29, 111, 239, 0.28);
+}
+
+#ag-sq-header-status[data-state="completed"] {
+  background: rgba(5, 150, 105, 0.12);
+  color: #059669 !important;
+  border: 1px solid rgba(5, 150, 105, 0.3);
+}
+
+#ag-sq-header-status .ag-sq-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+#ag-sq-header-status[data-state="running"] .ag-sq-status-dot {
+  background: #2b7fff;
+  box-shadow: 0 0 0 2.5px rgba(43, 127, 255, 0.26);
+  animation: ag-po-pulse 1.5s ease-in-out infinite;
+}
+
+#ag-sq-header-status[data-state="completed"] .ag-sq-status-dot {
+  background: #10b981;
+  box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.24);
+}
+
+#ag-sq-header-status .ag-sq-status-text {
+  color: inherit !important;
+  font-weight: inherit !important;
+}
+
+/* 3) Top-right aux-sidebar toggle button badge */
+[data-testid="toggle-aux-sidebar"][data-ag-sq-aux-state] {
+  position: relative !important;
+}
+
+[data-testid="toggle-aux-sidebar"][data-ag-sq-aux-state]::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  border: 1.5px solid var(--background, #ffffff);
+  pointer-events: none;
+}
+
+[data-testid="toggle-aux-sidebar"][data-ag-sq-aux-state="running"]::after {
+  background: #2b7fff;
+  box-shadow: 0 0 0 2px rgba(43, 127, 255, 0.28);
+  animation: ag-po-pulse 1.5s ease-in-out infinite;
+}
+
+[data-testid="toggle-aux-sidebar"][data-ag-sq-aux-state="completed"]::after {
+  background: #10b981;
+  box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.28);
+  animation: ag-po-pulse 2s ease-in-out infinite;
+}
+
+[data-testid="toggle-aux-sidebar"][aria-expanded="false"][data-ag-sq-aux-state="running"] {
+  background-color: rgba(43, 127, 255, 0.14) !important;
+  animation: ag-sq-breathe-run 2.2s ease-in-out infinite;
+}
+
+[data-testid="toggle-aux-sidebar"][aria-expanded="false"][data-ag-sq-aux-state="completed"] {
+  background-color: rgba(16, 185, 129, 0.14) !important;
+  animation: ag-sq-breathe-done 2.4s ease-in-out infinite;
+}
+
+/* 4) Category organizer sidebar conversation row linkage & side-chip */
+.ag-po-conv:not([data-active="1"]):not([data-run-state])[data-side-state="running"] {
+  background-color: var(--ag-po-run-bg-lo);
+  box-shadow: inset 2.5px 0 0 var(--ag-po-run-bar);
+  animation: ag-po-breathe-run 2.2s ease-in-out infinite;
+}
+
+.ag-po-conv:not([data-active="1"]):not([data-run-state])[data-side-state="completed"] {
+  background-color: var(--ag-po-done-bg-lo);
+  box-shadow: inset 2.5px 0 0 var(--ag-po-done-bar);
+  animation: ag-po-breathe-done 2.5s ease-in-out infinite;
+}
+
+#ag-project-organizer-body .ag-po-conv:not([data-active="1"])[data-side-state="running"],
+#ag-project-organizer-body .ag-po-conv:not([data-active="1"])[data-side-state="completed"] {
+  color: var(--ag-po-proj-fg) !important;
+  font-weight: 500 !important;
+}
+
+#ag-project-organizer-body .ag-po-side-chip {
+  appearance: none;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 580 !important;
+  line-height: 15px;
+  padding: 1px 6px;
+  cursor: pointer;
+  flex-shrink: 0;
+  white-space: nowrap;
+  transition: background-color 110ms ease, border-color 110ms ease, opacity 110ms ease;
+}
+
+#ag-project-organizer-body .ag-po-side-chip[data-state="running"] {
+  background: rgba(29, 111, 239, 0.14) !important;
+  color: var(--ag-po-run-fg) !important;
+  border: 1px solid rgba(29, 111, 239, 0.32) !important;
+}
+
+#ag-project-organizer-body .ag-po-side-chip[data-state="completed"] {
+  background: rgba(5, 150, 105, 0.14) !important;
+  color: var(--ag-po-done-fg) !important;
+  border: 1px solid rgba(5, 150, 105, 0.34) !important;
+}
+
+#ag-project-organizer-body .ag-po-side-chip:hover {
+  opacity: 0.86;
+}
+
+#ag-project-organizer-body .ag-po-conv[data-active="1"] .ag-po-side-chip[data-state="running"] {
+  background: rgba(255, 255, 255, 0.22) !important;
+  color: #ffffff !important;
+  border-color: rgba(255, 255, 255, 0.45) !important;
+}
+
+#ag-project-organizer-body .ag-po-conv[data-active="1"] .ag-po-side-chip[data-state="completed"] {
+  background: #10b981 !important;
+  color: #ffffff !important;
+  border-color: rgba(255, 255, 255, 0.48) !important;
+}
+
+/* Dark theme overrides for side-question indicators outside #ag-project-organizer-body */
+:is(html[data-ag-theme-mode="dark"], html:has(> body.dark), body.dark) .agy-aux-tab[data-ag-sq-state="running"] {
+  background-color: rgba(95, 163, 255, 0.16) !important;
+  box-shadow: inset 2.5px 0 0 rgba(95, 163, 255, 0.95) !important;
+  animation: ag-sq-breathe-run-dark 2.2s ease-in-out infinite;
+}
+
+:is(html[data-ag-theme-mode="dark"], html:has(> body.dark), body.dark) .agy-aux-tab[data-ag-sq-state="completed"] {
+  background-color: rgba(52, 211, 153, 0.16) !important;
+  box-shadow: inset 2.5px 0 0 rgba(52, 211, 153, 0.95) !important;
+  animation: ag-sq-breathe-done-dark 2.4s ease-in-out infinite;
+}
+
+:is(html[data-ag-theme-mode="dark"], html:has(> body.dark), body.dark) .agy-aux-tab[data-ag-sq-state] button[data-tab-id] > div:first-child::after,
+:is(html[data-ag-theme-mode="dark"], html:has(> body.dark), body.dark) [data-testid="toggle-aux-sidebar"][data-ag-sq-aux-state]::after {
+  border-color: var(--background, #232323);
+}
+
+:is(html[data-ag-theme-mode="dark"], html:has(> body.dark), body.dark) #ag-sq-header-status[data-state="running"] {
+  background: rgba(95, 163, 255, 0.18);
+  color: #7cb7ff !important;
+  border-color: rgba(95, 163, 255, 0.36);
+}
+
+:is(html[data-ag-theme-mode="dark"], html:has(> body.dark), body.dark) #ag-sq-header-status[data-state="completed"] {
+  background: rgba(52, 211, 153, 0.18);
+  color: #34d399 !important;
+  border-color: rgba(52, 211, 153, 0.36);
+}
+
+:is(html[data-ag-theme-mode="dark"], html:has(> body.dark), body.dark) [data-testid="toggle-aux-sidebar"][aria-expanded="false"][data-ag-sq-aux-state="running"] {
+  background-color: rgba(95, 163, 255, 0.2) !important;
+  animation: ag-sq-breathe-run-dark 2.2s ease-in-out infinite;
+}
+
+:is(html[data-ag-theme-mode="dark"], html:has(> body.dark), body.dark) [data-testid="toggle-aux-sidebar"][aria-expanded="false"][data-ag-sq-aux-state="completed"] {
+  background-color: rgba(52, 211, 153, 0.2) !important;
+  animation: ag-sq-breathe-done-dark 2.4s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .agy-aux-tab[data-ag-sq-state],
+  .agy-aux-tab[data-ag-sq-state] button[data-tab-id] > div:first-child::after,
+  #ag-sq-header-status .ag-sq-status-dot,
+  [data-testid="toggle-aux-sidebar"][data-ag-sq-aux-state],
+  [data-testid="toggle-aux-sidebar"][data-ag-sq-aux-state]::after,
+  .ag-po-conv[data-side-state] {
+    animation: none !important;
+  }
+}

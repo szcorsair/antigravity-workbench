@@ -73,8 +73,8 @@
       "bytes": 26440
     },
     "runtime/00-head.js": {
-      "sha256": "47e33ad948c6b5b7fb3ff7670be3fc8515083edcc5973cfd1ce8f5b2b9d870da",
-      "bytes": 14108
+      "sha256": "a0746ed89593fcb66cfad4def483cb4afc9b7eb8cc7cbab3b47ebedc70835ae0",
+      "bytes": 14458
     },
     "runtime/10-guards.js": {
       "sha256": "cb88575132040b5a50395a71e6050141a4a253a30b5bdaafad7b97863297fc0a",
@@ -101,8 +101,8 @@
       "bytes": 168956
     },
     "runtime/68-project-organizer.js": {
-      "sha256": "fc7c44438fa7756a59de4ca7e259fe829928016c45422053e4ed6adb1893f436",
-      "bytes": 148302
+      "sha256": "a0f90e4b9f73c6e079ddcd6080b2421274e59c37af841937614f8b183fe38a82",
+      "bytes": 176220
     },
     "runtime/70-prompt-suggestions.js": {
       "sha256": "ca32b45e12fb86be00d4d1b65b0ea3d05c74fa9586cb56fd21e8729e3486cfbf",
@@ -141,8 +141,8 @@
       "bytes": 5405
     },
     "styles/42-project-organizer.css": {
-      "sha256": "7017a9c632245e698db3b63cf946c16920656f57d35a2e76686072668b5f6069",
-      "bytes": 30238
+      "sha256": "e1eef06f6764dd5375e0a7c3779fedd309dcce25d2ebfeef2bb48f9274a97045",
+      "bytes": 39669
     },
     "styles/45-settings-ui.css": {
       "sha256": "a4c2f3750de6744a913000a203ad19634db4753cae6ec9472c5816519986ae09",
