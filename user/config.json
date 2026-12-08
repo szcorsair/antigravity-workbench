@@ -13,6 +13,7 @@
     "topbarCapsules": true,
     "bottomStatusBar": true,
     "turnMetrics": true,
+    "projectOrganizer": true,
     "sshRemote": false,
     "promptSuggestions": false,
     "deadlockHealer": true,

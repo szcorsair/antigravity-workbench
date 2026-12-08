@@ -190,6 +190,8 @@
             modI18nDesc: '内置 5,400+ 界面词条与动态规则，原地更新不影响交互，关闭即恢复英文',
             modMetrics: '遥测与额度监控总开关',
             modMetricsDesc: '统一驱动顶栏三胶囊、底栏融合状态栏与每轮尾标，关闭后隐藏全部遥测展示',
+            modProjectOrganizer: '侧边栏项目分类与休眠',
+            modProjectOrganizerDesc: '在左侧项目管理增加「分类 → 项目 → 对话」折叠树与项目休眠区，绝不删除客户端项目和历史对话',
             secTelemetry: '遥测展示与状态栏偏好',
             secTelemetryMutedHint: '遥测总开关已关闭',
             modTopbar: '顶栏三胶囊',
@@ -279,6 +281,8 @@
           modI18nDesc: '5,400+ built-in UI entries with dynamic rules applied in place; disable to restore English',
           modMetrics: 'Unified Telemetry & Quota Master Switch',
           modMetricsDesc: 'Drives topbar 3 capsules, fused composer status bar, and per-turn trailing badges from one snapshot',
+          modProjectOrganizer: 'Sidebar Project Categories & Hibernation',
+          modProjectOrganizerDesc: 'Adds a collapsible Category → Project → Conversation tree and Hibernation tab without deleting native projects or chats',
           secTelemetry: 'Telemetry & Status Bar Preferences',
           secTelemetryMutedHint: 'Master telemetry switch is off',
           modTopbar: 'Topbar Three Capsules',
@@ -1156,6 +1160,18 @@
           escHtml(s.modMetrics) +
           '" ' +
           (mods.metrics !== false ? 'checked' : '') +
+          ' />' +
+          '</div></div>' +
+          '<div class="ag-s-row"><div class="ag-s-row-main">' +
+          '<div class="ag-s-row-info"><label class="ag-s-row-label" for="ag-s-sw-project-organizer">' +
+          escHtml(s.modProjectOrganizer) +
+          '</label><div class="ag-s-row-desc">' +
+          escHtml(s.modProjectOrganizerDesc) +
+          '</div></div>' +
+          '<input id="ag-s-sw-project-organizer" type="checkbox" switch role="switch" class="ag-s-switch" data-bind-mod="projectOrganizer" aria-label="' +
+          escHtml(s.modProjectOrganizer) +
+          '" ' +
+          (mods.projectOrganizer !== false ? 'checked' : '') +
           ' />' +
           '</div></div>' +
           '</div>' +

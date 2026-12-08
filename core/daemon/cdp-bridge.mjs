@@ -1053,6 +1053,8 @@ export function createCdpManager({
             await send('Runtime.addBinding', { name: '__agGetSettingsState' });
             await send('Runtime.addBinding', { name: '__agUpdateSettings' });
             await send('Runtime.addBinding', { name: '__agOpenExternalUrl' });
+            await send('Runtime.addBinding', { name: '__agGetProjectOrganizerData' });
+            await send('Runtime.addBinding', { name: '__agSaveProjectOrganizerConfig' });
           }
           await updateNewDocScript();
           const ok = await inject();
@@ -1224,6 +1226,101 @@ export function createCdpManager({
               } catch {}
               const key = String(req?.key || '').trim();
               if (key) openAllowlistedExternalLink(key);
+              return;
+            }
+            if (msg.method === 'Runtime.bindingCalled' && msg.params?.name === '__agGetProjectOrganizerData') {
+              if (isSubtarget || !hostConfirmed) return;
+              let req = {};
+              try {
+                req = msg.params.payload ? JSON.parse(String(msg.params.payload)) : {};
+              } catch {}
+              const reqId = String(req?.reqId || '');
+              const force = Boolean(req?.force);
+              void (async () => {
+                const { activeConfig } = bundleCtrl.getState();
+                let convRes = { ok: false, lsAvailable: false, conversations: [], fetchedAtMs: 0 };
+                if (
+                  activeConfig.enabled &&
+                  activeConfig.modules?.projectOrganizer !== false &&
+                  quotaClient &&
+                  typeof quotaClient.listConversations === 'function'
+                ) {
+                  try {
+                    convRes = await quotaClient.listConversations({ force, maxPages: 4, includeArchived: false });
+                  } catch (err) {
+                    convRes = {
+                      ok: false,
+                      lsAvailable: false,
+                      conversations: [],
+                      fetchedAtMs: 0,
+                      error: err?.message || '读取本地会话列表失败'
+                    };
+                  }
+                }
+                const out = {
+                  ok: true,
+                  lsAvailable: Boolean(convRes.lsAvailable),
+                  fetchedAtMs: Number(convRes.fetchedAtMs || 0),
+                  error: String(convRes.error || ''),
+                  config: activeConfig.projectOrganizer,
+                  conversations: Array.isArray(convRes.conversations) ? convRes.conversations : []
+                };
+                if (ws.readyState === WebSocket.OPEN) {
+                  const payloadJson = escapeJsonForEval(out);
+                  try {
+                    await send('Runtime.evaluate', {
+                      expression: `if (typeof window.__ag_on_project_organizer_data === 'function') { window.__ag_on_project_organizer_data(${JSON.stringify(reqId)}, ${payloadJson}); }`,
+                      returnByValue: false
+                    });
+                  } catch {}
+                }
+              })();
+              return;
+            }
+            if (msg.method === 'Runtime.bindingCalled' && msg.params?.name === '__agSaveProjectOrganizerConfig') {
+              if (isSubtarget || !hostConfirmed) return;
+              let req = {};
+              try {
+                req = msg.params.payload ? JSON.parse(String(msg.params.payload)) : {};
+              } catch {}
+              const reqId = String(req?.reqId || '');
+              const nextPo = req?.projectOrganizer && typeof req.projectOrganizer === 'object' ? req.projectOrganizer : {};
+              void (async () => {
+                const writeRes =
+                  typeof bundleCtrl.saveProjectOrganizerConfig === 'function'
+                    ? bundleCtrl.saveProjectOrganizerConfig(nextPo)
+                    : { ok: false, error: 'saveProjectOrganizerConfig unavailable' };
+                const { activeConfig } = bundleCtrl.getState();
+                if (writeRes.ok) {
+                  const syncJson = escapeJsonForEval(activeConfig.projectOrganizer);
+                  for (const [entryId, entry] of attachedTargets.entries()) {
+                    if (!entry.hostConfirmed) continue;
+                    try {
+                      if (entry.updateNewDocScript) await entry.updateNewDocScript();
+                      if (entryId !== target.id && entry.send) {
+                        await entry.send('Runtime.evaluate', {
+                          expression: `if (typeof window.__ag_on_project_organizer_sync === 'function') { window.__ag_on_project_organizer_sync(${syncJson}); }`,
+                          returnByValue: false
+                        });
+                      }
+                    } catch {}
+                  }
+                }
+                const out = {
+                  ok: Boolean(writeRes.ok),
+                  error: String(writeRes.error || ''),
+                  config: activeConfig.projectOrganizer
+                };
+                if (ws.readyState === WebSocket.OPEN) {
+                  const payloadJson = escapeJsonForEval(out);
+                  try {
+                    await send('Runtime.evaluate', {
+                      expression: `if (typeof window.__ag_on_project_organizer_saved === 'function') { window.__ag_on_project_organizer_saved(${JSON.stringify(reqId)}, ${payloadJson}); }`,
+                      returnByValue: false
+                    });
+                  } catch {}
+                }
+              })();
               return;
             }
             if (msg.method === 'Runtime.bindingCalled' && msg.params?.name === '__agGetSettingsState') {

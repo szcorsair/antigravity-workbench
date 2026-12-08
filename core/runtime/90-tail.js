@@ -68,6 +68,9 @@
     if (typeof mountPromptSuggestions === 'function') {
       mountPromptSuggestions();
     }
+    if (typeof mountProjectOrganizer === 'function') {
+      mountProjectOrganizer();
+    }
     if (typeof mountCodexSettingsUi === 'function') {
       mountCodexSettingsUi();
     }

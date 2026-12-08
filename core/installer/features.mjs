@@ -16,8 +16,10 @@ export const BASE_SPARSE_PATHS = Object.freeze([
   '/core/daemon/paths.mjs',
   '/core/daemon/cdp-bridge.mjs',
   '/core/daemon/cdp-relaunch.mjs',
+  '/core/styles/42-project-organizer.css',
   '/core/styles/45-settings-ui.css',
   '/core/runtime/00-head.js',
+  '/core/runtime/68-project-organizer.js',
   '/core/runtime/75-settings-ui.js',
   '/core/runtime/90-tail.js'
 ]);

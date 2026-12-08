@@ -23,6 +23,7 @@ import { promisify } from 'node:util';
 const execFileAsync = promisify(execFile);
 
 const LS_SERVICE_PREFIX = '/exa.language_server_pb.LanguageServerService/';
+const CONV_SERVICE_PREFIX = '/product.v1.ConversationService/';
 const LS_BINARY_RE =
   /(?:^|[\\/])language_server(?:\.native)?(?:_(?:linux|macos|darwin|windows|win32)(?:_(?:x64|arm64))?)?(?:\.exe)?(?:\s|$)/i;
 const GUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -873,21 +874,58 @@ export function parseHostContextUsage(input) {
   };
 }
 
-function postConnectJsonRpc(server, method, body = {}, { timeoutMs = 5000, requestFn = http.request } = {}) {
+export function parseConversationListResponse(res) {
+  const list = Array.isArray(res?.conversations) ? res.conversations : [];
+  const conversations = [];
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue;
+    const id = String(item.id || '').trim();
+    if (!id) continue;
+    const meta = item.metadata && typeof item.metadata === 'object' ? item.metadata : {};
+    const ann = item.annotations && typeof item.annotations === 'object' ? item.annotations : {};
+    const st = item.state && typeof item.state === 'object' ? item.state : {};
+    const title = String(ann.title || st.summary || '').trim() || '未命名对话';
+    const rawTime = st.updateTime || meta.createTime || '';
+    const parsedTime = rawTime ? Date.parse(rawTime) : 0;
+    conversations.push({
+      id,
+      projectId: String(meta.projectId || '').trim(),
+      title: title.slice(0, 200),
+      archived: Boolean(ann.archived),
+      pinned: Boolean(ann.pinned),
+      starred: Boolean(ann.starred),
+      runState: String(st.runState || ''),
+      updateTimeMs: Number.isFinite(parsedTime) && parsedTime > 0 ? parsedTime : 0
+    });
+  }
+  const nextPageToken = typeof res?.nextPageToken === 'string' ? res.nextPageToken.trim() : '';
+  return { conversations, nextPageToken };
+}
+
+function postConnectJsonRpc(
+  server,
+  method,
+  body = {},
+  { timeoutMs = 5000, requestFn = http.request, servicePrefix = LS_SERVICE_PREFIX } = {}
+) {
   return new Promise((resolve, reject) => {
     const data = JSON.stringify(body);
+    const headers = {
+      'Content-Type': 'application/json',
+      'Connect-Protocol-Version': '1',
+      'x-codeium-csrf-token': server.csrf,
+      'Content-Length': Buffer.byteLength(data)
+    };
+    if (servicePrefix === CONV_SERVICE_PREFIX) {
+      headers['x-antigravity-csrf-token'] = server.csrf;
+    }
     const req = requestFn(
       {
         hostname: '127.0.0.1',
         port: server.port,
         method: 'POST',
-        path: LS_SERVICE_PREFIX + method,
-        headers: {
-          'Content-Type': 'application/json',
-          'Connect-Protocol-Version': '1',
-          'x-codeium-csrf-token': server.csrf,
-          'Content-Length': Buffer.byteLength(data)
-        }
+        path: servicePrefix + method,
+        headers
       },
       (res) => {
         let text = '';
@@ -1060,6 +1098,11 @@ export function createQuotaClient({
   const hostContextFailedAt = new Map();
   const hostContextPending = new Map();
   const MAX_HOST_CONTEXT_CACHE = 12;
+
+  let cachedConversations = null;
+  let conversationsFetchedAt = 0;
+  let conversationsPending = null;
+  const CONVERSATIONS_TTL_MS = 4000;
 
   async function verifyCachedServer(server) {
     if (!server || !pidAliveFn(server.pid)) return false;
@@ -1308,10 +1351,98 @@ export function createQuotaClient({
     return hostContextCache.get(conversationId.toLowerCase())?.value || null;
   }
 
+  async function listConversations({ force = false, maxPages = 4, includeArchived = false } = {}) {
+    const now = nowFn();
+    if (!force && cachedConversations && !includeArchived && now - conversationsFetchedAt < CONVERSATIONS_TTL_MS) {
+      return {
+        ok: true,
+        lsAvailable: true,
+        conversations: cachedConversations,
+        fetchedAtMs: conversationsFetchedAt
+      };
+    }
+    if (conversationsPending && !includeArchived) return conversationsPending;
+
+    const boundedPages = Math.max(1, Math.min(8, Number(maxPages) || 4));
+    const fetchAll = async (server) => {
+      const seen = new Set();
+      const all = [];
+      let pageToken = '';
+      for (let page = 0; page < boundedPages; page++) {
+        const body = { pageSize: 100, includeArchived: Boolean(includeArchived) };
+        if (pageToken) body.pageToken = pageToken;
+        const res = await rpcFn(server, 'ListConversations', body, {
+          timeoutMs: 4500,
+          servicePrefix: CONV_SERVICE_PREFIX
+        });
+        const parsed = parseConversationListResponse(res);
+        for (const c of parsed.conversations) {
+          if (seen.has(c.id)) continue;
+          seen.add(c.id);
+          all.push(c);
+        }
+        if (!parsed.nextPageToken) break;
+        pageToken = parsed.nextPageToken;
+      }
+      return all;
+    };
+
+    const task = (async () => {
+      const server = await discover(force);
+      if (!server) {
+        return {
+          ok: Boolean(cachedConversations),
+          lsAvailable: false,
+          conversations: cachedConversations || [],
+          fetchedAtMs: conversationsFetchedAt
+        };
+      }
+      try {
+        const list = await fetchAll(server);
+        const ts = nowFn();
+        if (!includeArchived) {
+          cachedConversations = list;
+          conversationsFetchedAt = ts;
+        }
+        return { ok: true, lsAvailable: true, conversations: list, fetchedAtMs: ts };
+      } catch (err) {
+        if (invalidateIfEndpointLost(server, err) && !force) {
+          const retryServer = await discover(true);
+          if (retryServer) {
+            try {
+              const list = await fetchAll(retryServer);
+              const ts = nowFn();
+              if (!includeArchived) {
+                cachedConversations = list;
+                conversationsFetchedAt = ts;
+              }
+              return { ok: true, lsAvailable: true, conversations: list, fetchedAtMs: ts };
+            } catch {}
+          }
+        }
+        return {
+          ok: Boolean(cachedConversations),
+          lsAvailable: false,
+          conversations: cachedConversations || [],
+          fetchedAtMs: conversationsFetchedAt,
+          error: err?.message || '读取本地会话列表失败'
+        };
+      }
+    })().finally(() => {
+      if (conversationsPending === task) conversationsPending = null;
+    });
+
+    if (!includeArchived) conversationsPending = task;
+    return task;
+  }
+
   function stop() {
     hostContextCache.clear();
     hostContextFailedAt.clear();
     hostContextPending.clear();
+    cachedConversations = null;
+    conversationsFetchedAt = 0;
+    conversationsPending = null;
     cachedServer = null;
   }
 
@@ -1321,6 +1452,7 @@ export function createQuotaClient({
     getCachedQuota,
     fetchHostContextComposition,
     getCachedHostContext,
+    listConversations,
     stop
   };
 }

@@ -9,10 +9,12 @@ import { fileURLToPath } from 'node:url';
 import {
   DEFAULT_ALLOWED_ORIGINS,
   DEFAULT_TELEMETRY_PREFS,
+  DEFAULT_PROJECT_ORGANIZER,
   EDITABLE_MODULE_KEYS,
   normalizeTelemetryLayout,
   normalizeTelemetrySpeedView,
   normalizeTelemetryQuotaDisplay,
+  normalizeProjectOrganizerConfig,
   extractJsoncNumberProperty,
   stripUtf8Bom
 } from '../shared.mjs';
@@ -31,7 +33,7 @@ const VALID_SSH_HOST_RE = /^[a-zA-Z0-9_@][a-zA-Z0-9._:@-]{0,127}$/;
 const VALID_SUGGEST_MODEL_RE = /^[a-zA-Z0-9._:/-]{2,80}$/;
 
 const SIDECAR_DEFAULT_EXCLUDE_I18N =
-  'code, pre, kbd, samp, textarea, input, style, script, noscript, [contenteditable="true"], [contenteditable]:not([contenteditable="false"]), [data-lexical-editor="true"], [role="textbox"], [data-markdown-root], [data-testid="user-message-content"], .agy-user-bubble, .monaco-editor, .monaco-diff-editor, .xterm, [class*="onyx-key"], .prose, .markdown, [class*="chat-message"], [class*="group/file-title"], #ag-topbar-capsules, #ag-topbar-tooltip, .ag-telemetry-card, #ag-live-metrics-pill, .ag-live-metrics-pill, #ag-live-metrics-tooltip, #ag-turn-metrics-tooltip, .ag-turn-metrics, [data-ag-i18n-ignore="1"], [data-ag-i18n-ignore="true"]';
+  'code, pre, kbd, samp, textarea, input, style, script, noscript, [contenteditable="true"], [contenteditable]:not([contenteditable="false"]), [data-lexical-editor="true"], [role="textbox"], [data-markdown-root], [data-testid="user-message-content"], .agy-user-bubble, .monaco-editor, .monaco-diff-editor, .xterm, [class*="onyx-key"], .prose, .markdown, [class*="chat-message"], [class*="group/file-title"], #ag-topbar-capsules, #ag-topbar-tooltip, .ag-telemetry-card, #ag-live-metrics-pill, .ag-live-metrics-pill, #ag-live-metrics-tooltip, #ag-turn-metrics-tooltip, .ag-turn-metrics, #ag-project-organizer-bar, #ag-project-organizer-body, #ag-po-menu, [data-ag-i18n-ignore="1"], [data-ag-i18n-ignore="true"]';
 
 export function parseDaemonCliArgs(argv = process.argv.slice(2)) {
   const hasFlag = (f) => argv.some((a) => a === f || a.startsWith(f + '='));
@@ -210,6 +212,9 @@ export function sanitizeConfigPatch(currentCfg, patch) {
     }
     base.sshHosts = out;
   }
+  if (patch.projectOrganizer && typeof patch.projectOrganizer === 'object') {
+    base.projectOrganizer = normalizeProjectOrganizerConfig(patch.projectOrganizer);
+  }
 
   return base;
 }
@@ -346,6 +351,7 @@ export function createBundleController({ safeMode = false, cliChannel = null, ha
       topbarCapsules: Boolean(hasSqlite),
       bottomStatusBar: Boolean(hasSqlite),
       turnMetrics: Boolean(hasSqlite),
+      projectOrganizer: true,
       sshRemote: false,
       promptSuggestions: false,
       deadlockHealer: true,
@@ -355,6 +361,7 @@ export function createBundleController({ safeMode = false, cliChannel = null, ha
       customJs: false
     },
     sshHosts: [],
+    projectOrganizer: normalizeProjectOrganizerConfig(DEFAULT_PROJECT_ORGANIZER),
     themeVars: {},
     selectors: {},
     allowedOrigins: DEFAULT_ALLOWED_ORIGINS,
@@ -416,6 +423,7 @@ export function createBundleController({ safeMode = false, cliChannel = null, ha
         topbarCapsules: true,
         bottomStatusBar: true,
         turnMetrics: true,
+        projectOrganizer: true,
         sshRemote: false,
         promptSuggestions: false,
         deadlockHealer: true,
@@ -438,6 +446,7 @@ export function createBundleController({ safeMode = false, cliChannel = null, ha
     const hasPromptSuggestFiles =
       fs.existsSync(path.join(RUNTIME_DIR, '70-prompt-suggestions.js')) &&
       fs.existsSync(path.join(CORE_DIR, 'daemon', 'prompt-suggest.mjs'));
+    const hasProjectOrganizerFiles = fs.existsSync(path.join(RUNTIME_DIR, '68-project-organizer.js'));
     const hasGuardsFile = fs.existsSync(path.join(RUNTIME_DIR, '10-guards.js'));
     if (!hasThemeFiles) modules.theme = false;
     if (!hasI18nFiles) modules.i18n = false;
@@ -449,6 +458,7 @@ export function createBundleController({ safeMode = false, cliChannel = null, ha
       modules.sshRemote = false;
     }
     if (!hasPromptSuggestFiles) modules.promptSuggestions = false;
+    if (!hasProjectOrganizerFiles) modules.projectOrganizer = false;
     if (!hasGuardsFile) {
       modules.deadlockHealer = false;
       modules.zoomShortcuts = false;
@@ -482,6 +492,10 @@ export function createBundleController({ safeMode = false, cliChannel = null, ha
         ? rawPromptModel
         : 'gemini-4-carbon-low';
 
+    const projectOrganizer = safeMode
+      ? normalizeProjectOrganizerConfig(DEFAULT_PROJECT_ORGANIZER)
+      : normalizeProjectOrganizerConfig(userCfg.projectOrganizer);
+
     activeConfig = {
       enabled,
       channel,
@@ -495,6 +509,7 @@ export function createBundleController({ safeMode = false, cliChannel = null, ha
       promptSuggestionModel,
       modules,
       sshHosts: Array.isArray(userCfg.sshHosts) ? userCfg.sshHosts : [],
+      projectOrganizer,
       themeVars,
       selectors: normalizedSelectors,
       allowedOrigins: Array.isArray(userCfg.allowedOrigins) ? userCfg.allowedOrigins : DEFAULT_ALLOWED_ORIGINS,
@@ -508,6 +523,7 @@ export function createBundleController({ safeMode = false, cliChannel = null, ha
       const base = path.basename(filePath);
       if (base === '30-telemetry.css') return anyTelemetrySurface;
       if (base === '40-prompt-suggestions.css') return Boolean(modules.promptSuggestions);
+      if (base === '42-project-organizer.css') return Boolean(enabled && modules.projectOrganizer);
       if (base === '45-settings-ui.css') return Boolean(enabled);
       return modules.theme !== false;
     });
@@ -562,6 +578,7 @@ export function createBundleController({ safeMode = false, cliChannel = null, ha
       themeVars,
       i18nDict: mergedDict,
       modules,
+      projectOrganizer,
       selectors: activeConfig.selectors,
       userConfig: {
         enabled,
@@ -573,6 +590,7 @@ export function createBundleController({ safeMode = false, cliChannel = null, ha
         contextLimit,
         promptSuggestionModel,
         sshHosts: activeConfig.sshHosts,
+        projectOrganizer,
         modules,
         themeVars
       },
@@ -620,9 +638,37 @@ export function createBundleController({ safeMode = false, cliChannel = null, ha
     }
   }
 
+  function saveProjectOrganizerConfig(nextPo) {
+    if (safeMode) return { ok: false, error: 'safeMode enabled' };
+    const cfgPath = path.join(USER_DIR, 'config.json');
+    try {
+      fs.mkdirSync(USER_DIR, { recursive: true });
+      const current = readJsonSafe(cfgPath, {});
+      const normalized = normalizeProjectOrganizerConfig(nextPo);
+      const next = Object.assign({}, current, { projectOrganizer: normalized });
+      const serialized = JSON.stringify(next, null, 2) + '\n';
+      const tmpPath = `${cfgPath}.tmp.${process.pid}.${Date.now()}`;
+      fs.writeFileSync(tmpPath, serialized, 'utf8');
+      try {
+        fs.renameSync(tmpPath, cfgPath);
+      } catch {
+        fs.writeFileSync(cfgPath, serialized, 'utf8');
+        try {
+          fs.unlinkSync(tmpPath);
+        } catch {}
+      }
+      cachedBundleSig = '';
+      rebuildBundleIfNeeded(true);
+      return { ok: true, projectOrganizer: activeConfig.projectOrganizer };
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err || 'write failed') };
+    }
+  }
+
   return {
     rebuildBundleIfNeeded,
     updateUserConfig,
+    saveProjectOrganizerConfig,
     getState: () => ({
       activeConfig,
       cachedInjectScript,

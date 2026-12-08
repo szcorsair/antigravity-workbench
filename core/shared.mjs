@@ -34,6 +34,7 @@ export const EDITABLE_MODULE_KEYS = Object.freeze([
   'topbarCapsules',
   'bottomStatusBar',
   'turnMetrics',
+  'projectOrganizer',
   'promptSuggestions',
   'sshRemote',
   'deadlockHealer',
@@ -42,6 +43,93 @@ export const EDITABLE_MODULE_KEYS = Object.freeze([
   'customCss',
   'customJs'
 ]);
+
+export const PROJECT_ORGANIZER_VIEW_MODES = Object.freeze(['categories', 'hibernated', 'native']);
+
+export const DEFAULT_PROJECT_ORGANIZER = Object.freeze({
+  viewMode: 'categories',
+  categories: [],
+  projectCategory: {},
+  hibernatedProjectIds: [],
+  expandedProjectIds: [],
+  uncategorizedCollapsed: false,
+  projectNames: {}
+});
+
+const VALID_PO_ID_RE = /^[a-zA-Z0-9._:-]{1,128}$/;
+
+export function normalizeProjectOrganizerConfig(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const viewMode = PROJECT_ORGANIZER_VIEW_MODES.includes(src.viewMode) ? src.viewMode : 'categories';
+
+  const categories = [];
+  const catIds = new Set();
+  if (Array.isArray(src.categories)) {
+    for (const item of src.categories) {
+      if (!item || typeof item !== 'object') continue;
+      const id = String(item.id || '').trim();
+      const name = String(item.name || '').trim().slice(0, 48);
+      if (!id || !name || !VALID_PO_ID_RE.test(id) || catIds.has(id)) continue;
+      catIds.add(id);
+      categories.push({ id, name, collapsed: Boolean(item.collapsed) });
+      if (categories.length >= 64) break;
+    }
+  }
+
+  const projectCategory = {};
+  if (src.projectCategory && typeof src.projectCategory === 'object' && !Array.isArray(src.projectCategory)) {
+    let count = 0;
+    for (const [rawPid, rawCid] of Object.entries(src.projectCategory)) {
+      const pid = String(rawPid || '').trim();
+      const cid = String(rawCid || '').trim();
+      if (!pid || !VALID_PO_ID_RE.test(pid) || !catIds.has(cid)) continue;
+      projectCategory[pid] = cid;
+      count += 1;
+      if (count >= 512) break;
+    }
+  }
+
+  const normalizeIdList = (list, limit) => {
+    const out = [];
+    const seen = new Set();
+    if (!Array.isArray(list)) return out;
+    for (const rawId of list) {
+      const id = String(rawId || '').trim();
+      if (!id || !VALID_PO_ID_RE.test(id) || seen.has(id)) continue;
+      seen.add(id);
+      out.push(id);
+      if (out.length >= limit) break;
+    }
+    return out;
+  };
+
+  const hibernatedProjectIds = normalizeIdList(src.hibernatedProjectIds, 256);
+  const expandedProjectIds = normalizeIdList(src.expandedProjectIds, 128);
+  const uncategorizedCollapsed = Boolean(src.uncategorizedCollapsed);
+
+  const projectNames = {};
+  if (src.projectNames && typeof src.projectNames === 'object' && !Array.isArray(src.projectNames)) {
+    let count = 0;
+    for (const [rawPid, rawName] of Object.entries(src.projectNames)) {
+      const pid = String(rawPid || '').trim();
+      const name = String(rawName || '').trim().slice(0, 120);
+      if (!pid || !name || !VALID_PO_ID_RE.test(pid)) continue;
+      projectNames[pid] = name;
+      count += 1;
+      if (count >= 512) break;
+    }
+  }
+
+  return {
+    viewMode,
+    categories,
+    projectCategory,
+    hibernatedProjectIds,
+    expandedProjectIds,
+    uncategorizedCollapsed,
+    projectNames
+  };
+}
 
 export function normalizeTelemetryLayout(value) {
   return value === 'detailed' ? 'detailed' : 'compact';
