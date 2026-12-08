@@ -141,16 +141,23 @@ test('parseConversationListResponse and createQuotaClient.listConversations pagi
   assert.equal(first.conversations.length, 2);
   assert.equal(rpcCalls, 2);
 
-  // Within TTL -> cached
+  // Within 1200ms TTL -> cached
   now += 1000;
   const second = await qc.listConversations();
   assert.equal(second.conversations.length, 2);
   assert.equal(rpcCalls, 2);
 
+  // Past 1200ms TTL -> cache expires and re-fetches
+  now += 300;
+  const expired = await qc.listConversations();
+  assert.equal(expired.ok, true);
+  assert.equal(expired.conversations.length, 2);
+  assert.equal(rpcCalls, 4);
+
   // Forced refresh bypasses cache
   const third = await qc.listConversations({ force: true });
   assert.equal(third.ok, true);
-  assert.equal(rpcCalls, 4);
+  assert.equal(rpcCalls, 6);
   qc.stop();
 });
 
@@ -318,4 +325,1321 @@ test('Project organizer runtime bundle executes cleanly in isolated VM without R
   assert.equal(elementsById.get('ag-project-organizer-bar'), undefined);
   assert.equal(elementsById.get('ag-project-organizer-body'), undefined);
   assert.equal(host.hasAttribute('data-ag-po-host'), false);
+});
+
+test('Project organizer renders running/completed breathing states across category/project/conv and syncs immediately via live probe', async () => {
+  const runtimeDir = path.join(ROOT_DIR, 'core', 'runtime');
+  const script = ['00-head.js', '68-project-organizer.js', '90-tail.js']
+    .map((f) => fs.readFileSync(path.join(runtimeDir, f), 'utf8'))
+    .join('\n');
+
+  const elementsById = new Map();
+  const makeEl = (tag) => {
+    const attrs = new Map();
+    return {
+      tagName: String(tag || 'DIV').toUpperCase(),
+      id: '',
+      children: [],
+      parentElement: null,
+      parentNode: null,
+      textContent: '',
+      innerHTML: '',
+      scrollTop: 0,
+      style: { removeProperty() {}, setProperty() {} },
+      classList: { toggle() {}, add() {}, remove() {} },
+      setAttribute(k, v) {
+        attrs.set(k, String(v));
+        if (k === 'id') {
+          this.id = String(v);
+          elementsById.set(this.id, this);
+        }
+      },
+      getAttribute(k) {
+        return attrs.has(k) ? attrs.get(k) : null;
+      },
+      hasAttribute(k) {
+        return attrs.has(k);
+      },
+      removeAttribute(k) {
+        attrs.delete(k);
+      },
+      appendChild(child) {
+        child.parentElement = this;
+        child.parentNode = this;
+        if (child.id) elementsById.set(child.id, child);
+        this.children.push(child);
+        return child;
+      },
+      insertBefore(child, ref) {
+        child.parentElement = this;
+        child.parentNode = this;
+        if (child.id) elementsById.set(child.id, child);
+        const idx = this.children.indexOf(ref);
+        if (idx >= 0) this.children.splice(idx, 0, child);
+        else this.children.push(child);
+        return child;
+      },
+      remove() {
+        if (this.id && elementsById.get(this.id) === this) elementsById.delete(this.id);
+        if (this.parentElement) {
+          const idx = this.parentElement.children.indexOf(this);
+          if (idx >= 0) this.parentElement.children.splice(idx, 1);
+        }
+        this.parentElement = null;
+        this.parentNode = null;
+      },
+      addEventListener() {},
+      removeEventListener() {},
+      querySelectorAll() {
+        return [];
+      },
+      querySelector() {
+        return null;
+      },
+      contains() {
+        return false;
+      }
+    };
+  };
+
+  const host = makeEl('div');
+  const nativeList = makeEl('div');
+  nativeList.setAttribute('data-testid', 'conversation-list-sidebar');
+  nativeList.__reactFiber$test = {
+    memoizedProps: {
+      items: [
+        { type: 'header', id: 'header-p1', label: 'Antigravity客户端功能', count: 2 },
+        { type: 'header', id: 'header-p2', label: '电商运营', count: 1 }
+      ]
+    },
+    return: null
+  };
+  host.appendChild(nativeList);
+
+  const head = makeEl('head');
+  const body = makeEl('body');
+  body.appendChild(host);
+  const docEl = makeEl('html');
+
+  const doc = {
+    head,
+    body,
+    documentElement: docEl,
+    hidden: false,
+    createElement: (tag) => makeEl(tag),
+    getElementById: (id) => elementsById.get(id) || null,
+    getElementsByTagName: (tag) => (tag === 'head' ? [head] : []),
+    querySelector: (sel) => (sel === '[data-testid="conversation-list-sidebar"]' ? nativeList : null),
+    querySelectorAll: (sel) => (sel === '[data-ag-po-host]' && host.hasAttribute('data-ag-po-host') ? [host] : []),
+    addEventListener() {},
+    removeEventListener() {},
+    createTreeWalker: () => ({ nextNode: () => false })
+  };
+
+  const intervals = [];
+  let liveState = { matched: true, hasProvider: true, hasTrajectory: true, effRunStatus: 2, execCase: '', stopBtnActive: true };
+  let lastReqId = '';
+
+  const sandbox = {
+    console,
+    setTimeout: () => 1,
+    clearTimeout() {},
+    setInterval: (fn, ms) => {
+      intervals.push({ fn, ms });
+      return intervals.length;
+    },
+    clearInterval() {},
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame() {},
+    navigator: { platform: 'MacIntel' },
+    document: doc,
+    location: { pathname: '/c/conv-active', search: '', protocol: 'https:', hostname: '127.0.0.1' },
+    addEventListener() {},
+    removeEventListener() {},
+    readLiveCascadeRuntimeState: () => liveState,
+    __agGetProjectOrganizerData(raw) {
+      const parsed = JSON.parse(raw);
+      lastReqId = parsed.reqId;
+    },
+    __agSaveProjectOrganizerConfig() {}
+  };
+  sandbox.window = sandbox;
+  sandbox.window.top = sandbox;
+
+  const bootPayload = {
+    version: '1.4.1-test',
+    enabled: true,
+    modules: { theme: false, i18n: false, metrics: false, projectOrganizer: true },
+    projectOrganizer: {
+      viewMode: 'categories',
+      categories: [
+        { id: 'cat_dev', name: '工具软件', collapsed: false },
+        { id: 'cat_biz', name: '电商业务', collapsed: true }
+      ],
+      projectCategory: { p1: 'cat_dev', p2: 'cat_biz' },
+      hibernatedProjectIds: [],
+      expandedProjectIds: ['p1'],
+      uncategorizedCollapsed: false,
+      projectNames: {}
+    }
+  };
+
+  const code = script.replace('})(__AG_BOOT_PAYLOAD__);', `})(${JSON.stringify(bootPayload)});`);
+  vm.runInNewContext(code, sandbox);
+
+  // Feed initial LS conversations: conv-active (p1) running, conv-bg (p2) running
+  assert.ok(lastReqId);
+  sandbox.__ag_on_project_organizer_data(lastReqId, {
+    ok: true,
+    lsAvailable: true,
+    conversations: [
+      { id: 'conv-active', projectId: 'p1', title: '当前对话', runState: 'RUN_STATE_RUNNING', updateTimeMs: Date.now() },
+      { id: 'conv-bg', projectId: 'p2', title: '后台任务', runState: 'RUN_STATE_RUNNING', updateTimeMs: Date.now() - 1000 }
+    ]
+  });
+  await Promise.resolve();
+  await Promise.resolve();
+
+  const bodyHtmlRunning = elementsById.get('ag-project-organizer-body').innerHTML;
+  assert.ok(bodyHtmlRunning.includes('data-run-state="running"'), 'Should render running breathing attribute');
+  assert.ok(bodyHtmlRunning.includes('运行中'), 'Should display 运行中 status label');
+
+  // Even while LS still reports RUN_STATE_RUNNING, live probe detects active conversation stopped -> immediate completed state
+  liveState = { matched: true, hasProvider: true, hasTrajectory: true, effRunStatus: 1, execCase: '', stopBtnActive: false };
+  const probeJob = intervals.find((j) => j.ms === 350);
+  assert.ok(probeJob, 'Should schedule 350ms live probe timer');
+  probeJob.fn();
+
+  const bodyHtmlDoneActive = elementsById.get('ag-project-organizer-body').innerHTML;
+  assert.ok(bodyHtmlDoneActive.includes('data-conv-id="conv-active" data-active="1" data-run-state="completed"'), 'Active conv should flip to completed immediately via live probe');
+  assert.ok(bodyHtmlDoneActive.includes('已完成'), 'Should display 已完成 status label');
+
+  // Background conversation finishes in LS -> collapsed category should bubble up completed breathing state
+  assert.ok(lastReqId);
+  sandbox.__ag_on_project_organizer_data(lastReqId, {
+    ok: true,
+    lsAvailable: true,
+    conversations: [
+      { id: 'conv-active', projectId: 'p1', title: '当前对话', runState: 'RUN_STATE_IDLE', updateTimeMs: Date.now() },
+      { id: 'conv-bg', projectId: 'p2', title: '后台任务', runState: 'RUN_STATE_IDLE', updateTimeMs: Date.now() }
+    ]
+  });
+  await Promise.resolve();
+  await Promise.resolve();
+  const bodyHtmlDoneBg = elementsById.get('ag-project-organizer-body').innerHTML;
+  assert.ok(
+    bodyHtmlDoneBg.includes('data-cat-toggle="cat_biz" data-open="0" data-run-state="completed"'),
+    'Collapsed category with completed background conversation should show completed breathing state'
+  );
+});
+
+test('Project organizer project menu wires native Project Settings, Reveal in Finder, capability guards, and fallbacks', () => {
+  const runtimeDir = path.join(ROOT_DIR, 'core', 'runtime');
+  const script = ['00-head.js', '68-project-organizer.js', '90-tail.js']
+    .map((f) => fs.readFileSync(path.join(runtimeDir, f), 'utf8'))
+    .join('\n');
+
+  const elementsById = new Map();
+  const makeEl = (tag) => {
+    const attrs = new Map();
+    const listeners = new Map();
+    return {
+      tagName: String(tag || 'DIV').toUpperCase(),
+      id: '',
+      children: [],
+      parentElement: null,
+      parentNode: null,
+      textContent: '',
+      innerHTML: '',
+      scrollTop: 0,
+      offsetWidth: 200,
+      offsetHeight: 180,
+      style: { removeProperty() {}, setProperty() {} },
+      classList: { toggle() {}, add() {}, remove() {} },
+      getBoundingClientRect() {
+        return { left: 20, right: 220, top: 40, bottom: 68, width: 200, height: 28 };
+      },
+      setAttribute(k, v) {
+        attrs.set(k, String(v));
+        if (k === 'id') {
+          this.id = String(v);
+          elementsById.set(this.id, this);
+        }
+      },
+      getAttribute(k) {
+        return attrs.has(k) ? attrs.get(k) : null;
+      },
+      hasAttribute(k) {
+        return attrs.has(k);
+      },
+      removeAttribute(k) {
+        attrs.delete(k);
+      },
+      appendChild(child) {
+        child.parentElement = this;
+        child.parentNode = this;
+        if (child.id) elementsById.set(child.id, child);
+        this.children.push(child);
+        return child;
+      },
+      insertBefore(child, ref) {
+        child.parentElement = this;
+        child.parentNode = this;
+        if (child.id) elementsById.set(child.id, child);
+        const idx = this.children.indexOf(ref);
+        if (idx >= 0) this.children.splice(idx, 0, child);
+        else this.children.push(child);
+        return child;
+      },
+      remove() {
+        if (this.id && elementsById.get(this.id) === this) elementsById.delete(this.id);
+        if (this.parentElement) {
+          const idx = this.parentElement.children.indexOf(this);
+          if (idx >= 0) this.parentElement.children.splice(idx, 1);
+        }
+        this.parentElement = null;
+        this.parentNode = null;
+      },
+      addEventListener(type, fn) {
+        const arr = listeners.get(type) || [];
+        arr.push(fn);
+        listeners.set(type, arr);
+      },
+      removeEventListener(type, fn) {
+        const arr = listeners.get(type) || [];
+        listeners.set(
+          type,
+          arr.filter((f) => f !== fn)
+        );
+      },
+      dispatch(type, ev) {
+        const arr = listeners.get(type) || [];
+        for (const fn of arr) fn(ev);
+      },
+      querySelectorAll() {
+        return [];
+      },
+      querySelector() {
+        return null;
+      },
+      contains() {
+        return false;
+      }
+    };
+  };
+
+  const navCalls = [];
+  const enrichedIds = [];
+  const revealedUris = [];
+  const assignedUrls = [];
+
+  const projectStates = {
+    'p-local': {
+      project: { id: 'p-local', name: '本地项目', backendType: 0, isWorkspaceOnly: false }
+    },
+    'p-pms-fallback': {
+      project: {
+        id: 'p-pms-fallback',
+        name: '中文目录项目',
+        backendType: 0,
+        isWorkspaceOnly: false,
+        projectResources: {
+          resources: [
+            { type: { case: 'folderUri', value: 'file:///Users/demo/Dev/电商运营' } },
+            { type: { case: 'gitFolder', value: { folderUri: '/Users/demo/Dev/repo #1' } } }
+          ]
+        }
+      }
+    },
+    'p-virtual': {
+      project: { id: 'p-virtual', name: '无本地目录项目', backendType: 0, isWorkspaceOnly: false, projectResources: { resources: [] } }
+    },
+    'p-ws-only': {
+      project: { id: 'p-ws-only', name: '仅工作区项目', backendType: 0, isWorkspaceOnly: true }
+    },
+    'p-cloud': {
+      project: { id: 'p-cloud', name: '云端项目', backendType: 3, isWorkspaceOnly: false },
+      isPlaceholder: false
+    },
+    'p-hidden': {
+      project: { id: 'p-hidden', name: '隐藏操作项目', backendType: 0, isWorkspaceOnly: false }
+    }
+  };
+
+  const mockRouter = {
+    navigate(opts) {
+      navCalls.push(opts);
+    },
+    buildLocation() {
+      return {};
+    }
+  };
+  const mockPms = {
+    enrichProject(id) {
+      enrichedIds.push(id);
+    },
+    getProjectStateProvider(id) {
+      return { getState: () => projectStates[id] || null };
+    },
+    projectsStateProvider: {
+      getState: () => Object.values(projectStates)
+    }
+  };
+  const mockStore = {
+    getState: () => ({
+      sidebarProjects: [
+        {
+          id: 'p-local',
+          name: '本地项目',
+          folderUris: [
+            'file:///Users/demo/Workspace/app-a',
+            'file:///Users/demo/Workspace/app-b',
+            'file:///Users/demo/Workspace/app-a'
+          ]
+        },
+        { id: 'p-virtual', name: '无本地目录项目', folderUris: [] },
+        { id: 'p-ws-only', name: '仅工作区项目', folderUris: ['file:///Users/demo/ws-only'] },
+        { id: 'p-cloud', name: '云端项目', folderUris: ['file:///Users/demo/cloud-ignored'] },
+        { id: 'p-hidden', name: '隐藏操作项目', folderUris: ['file:///Users/demo/hidden'] }
+      ]
+    })
+  };
+  let allowRegistryReveal = true;
+  const mockFeatureRegistry = {
+    runtimeEnvironment: { platform: 'macos' },
+    get(key) {
+      if (key === 'electronNativeFeature') {
+        return allowRegistryReveal
+          ? {
+              revealInFilePicker: (uri) => {
+                revealedUris.push(uri);
+                return Promise.resolve();
+              }
+            }
+          : {};
+      }
+      if (key === 'conversationLocations') {
+        return {
+          locationIdForProject: (pid) => (pid === 'p-hidden' ? 'loc-restricted' : 'local'),
+          locationsProvider: {
+            getState: () => [
+              { id: 'local', availability: 'online', hiddenProjectActions: [] },
+              { id: 'loc-restricted', availability: 'online', hiddenProjectActions: ['settings', 'reveal'] }
+            ]
+          }
+        };
+      }
+      return null;
+    }
+  };
+
+  const host = makeEl('div');
+  const nativeList = makeEl('div');
+  nativeList.setAttribute('data-testid', 'conversation-list-sidebar');
+  nativeList.__reactFiber$test = {
+    memoizedProps: {
+      items: Object.keys(projectStates).map((id) => ({
+        type: 'header',
+        id: 'header-' + id,
+        label: projectStates[id].project.name,
+        count: 1
+      }))
+    },
+    dependencies: {
+      firstContext: {
+        memoizedValue: mockRouter,
+        next: {
+          memoizedValue: { core: { projectManagementService: mockPms } },
+          next: {
+            memoizedValue: { store: mockStore },
+            next: {
+              memoizedValue: mockFeatureRegistry,
+              next: null
+            }
+          }
+        }
+      }
+    },
+    return: null
+  };
+  host.appendChild(nativeList);
+
+  const head = makeEl('head');
+  const body = makeEl('body');
+  body.appendChild(host);
+  const docEl = makeEl('html');
+
+  const doc = {
+    head,
+    body,
+    documentElement: docEl,
+    hidden: false,
+    createElement: (tag) => makeEl(tag),
+    getElementById: (id) => elementsById.get(id) || null,
+    getElementsByTagName: (tag) => (tag === 'head' ? [head] : []),
+    querySelector: (sel) => (sel === '[data-testid="conversation-list-sidebar"]' ? nativeList : null),
+    querySelectorAll: (sel) => (sel === '[data-ag-po-host]' && host.hasAttribute('data-ag-po-host') ? [host] : []),
+    addEventListener() {},
+    removeEventListener() {},
+    createTreeWalker: () => ({ nextNode: () => false })
+  };
+
+  const sandbox = {
+    console,
+    URL,
+    URLSearchParams,
+    setTimeout: () => 1,
+    clearTimeout() {},
+    setInterval: () => 1,
+    clearInterval() {},
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame() {},
+    navigator: { platform: 'MacIntel' },
+    document: doc,
+    location: {
+      pathname: '/c/conv-1',
+      search: '?tab=x&settingsScreen=General&settingsSection=sec1&settingsLocationId=loc0',
+      hash: '',
+      protocol: 'https:',
+      hostname: '127.0.0.1',
+      assign(url) {
+        assignedUrls.push(url);
+      }
+    },
+    addEventListener() {},
+    removeEventListener() {},
+    __agGetProjectOrganizerData() {},
+    __agSaveProjectOrganizerConfig() {}
+  };
+  sandbox.window = sandbox;
+  sandbox.window.top = sandbox;
+
+  const bootPayload = {
+    version: '1.4.1-test',
+    enabled: true,
+    modules: { theme: false, i18n: false, metrics: false, projectOrganizer: true },
+    projectOrganizer: {
+      viewMode: 'categories',
+      categories: [{ id: 'cat_dev', name: '开发', collapsed: false }],
+      projectCategory: { 'p-local': 'cat_dev' },
+      hibernatedProjectIds: [],
+      expandedProjectIds: [],
+      uncategorizedCollapsed: false,
+      projectNames: {}
+    }
+  };
+
+  const code = script.replace('})(__AG_BOOT_PAYLOAD__);', `})(${JSON.stringify(bootPayload)});`);
+  vm.runInNewContext(code, sandbox);
+
+  const organizerBody = elementsById.get('ag-project-organizer-body');
+  assert.ok(organizerBody.innerHTML.includes('title="项目操作"'), 'Project menu button should have updated title');
+
+  const openMenuFor = (pid) => {
+    const rowEl = makeEl('div');
+    const menuBtn = makeEl('button');
+    menuBtn.setAttribute('data-proj-menu', pid);
+    menuBtn.closest = (sel) => {
+      if (sel === '[data-proj-menu]') return menuBtn;
+      if (sel === '.ag-po-proj-head') return rowEl;
+      return null;
+    };
+    organizerBody.dispatch('click', {
+      target: menuBtn,
+      preventDefault() {},
+      stopPropagation() {}
+    });
+    return elementsById.get('ag-po-menu');
+  };
+
+  const clickMenuAction = (menu, act) => {
+    const btn = makeEl('button');
+    btn.setAttribute('data-act', act);
+    btn.closest = (sel) => (sel === '[data-act]' ? btn : null);
+    menu.dispatch('click', {
+      target: btn,
+      stopPropagation() {}
+    });
+  };
+
+  // 1) Local project: both Project Settings & Reveal in Finder should appear and work natively
+  const localMenu = openMenuFor('p-local');
+  assert.ok(localMenu, 'Menu should open for local project');
+  assert.ok(localMenu.innerHTML.includes('data-act="project-settings"'), 'Local project menu should include Project Settings');
+  assert.ok(localMenu.innerHTML.includes('项目设置'));
+  assert.ok(localMenu.innerHTML.includes('data-act="reveal-finder"'), 'Local project menu should include Reveal in Finder');
+  assert.ok(localMenu.innerHTML.includes('在访达中显示'));
+
+  clickMenuAction(localMenu, 'project-settings');
+  assert.deepEqual(enrichedIds, ['p-local'], 'Should call enrichProject before navigating to project settings');
+  assert.equal(navCalls.length, 1);
+  assert.equal(navCalls[0].unsafeRelative, 'path');
+  const nextSearch = navCalls[0].search({
+    tab: 'x',
+    settingsScreen: 'General',
+    settingsSection: 'sec1',
+    settingsLocationId: 'loc0'
+  });
+  assert.deepEqual({ ...nextSearch }, {
+    tab: 'x',
+    settingsOpen: true,
+    settingsProjectId: 'p-local'
+  });
+
+  const localMenu2 = openMenuFor('p-local');
+  clickMenuAction(localMenu2, 'reveal-finder');
+  assert.deepEqual(revealedUris, [
+    'file:///Users/demo/Workspace/app-a',
+    'file:///Users/demo/Workspace/app-b'
+  ]);
+
+  // 2) Fallback to projectManagementService projectResources + URI encoding for Chinese & POSIX paths
+  revealedUris.length = 0;
+  const pmsMenu = openMenuFor('p-pms-fallback');
+  assert.ok(pmsMenu.innerHTML.includes('data-act="reveal-finder"'));
+  clickMenuAction(pmsMenu, 'reveal-finder');
+  assert.deepEqual(revealedUris, [
+    'file:///Users/demo/Dev/%E7%94%B5%E5%95%86%E8%BF%90%E8%90%A5',
+    'file:///Users/demo/Dev/repo%20%231'
+  ]);
+
+  // 3) Virtual project without folders: shows Project Settings, omits Reveal in Finder
+  const virtualMenu = openMenuFor('p-virtual');
+  assert.ok(virtualMenu.innerHTML.includes('data-act="project-settings"'));
+  assert.ok(!virtualMenu.innerHTML.includes('data-act="reveal-finder"'));
+
+  // 4) Workspace-only project: omits Project Settings, keeps Reveal in Finder
+  const wsMenu = openMenuFor('p-ws-only');
+  assert.ok(!wsMenu.innerHTML.includes('data-act="project-settings"'));
+  assert.ok(wsMenu.innerHTML.includes('data-act="reveal-finder"'));
+
+  // 5) Cloud project (backendType === 3) and restricted location: omit both native actions
+  const cloudMenu = openMenuFor('p-cloud');
+  assert.ok(!cloudMenu.innerHTML.includes('data-act="project-settings"'));
+  assert.ok(!cloudMenu.innerHTML.includes('data-act="reveal-finder"'));
+
+  const hiddenMenu = openMenuFor('p-hidden');
+  assert.ok(!hiddenMenu.innerHTML.includes('data-act="project-settings"'));
+  assert.ok(!hiddenMenu.innerHTML.includes('data-act="reveal-finder"'));
+
+  // 6) SSH remote without registry reveal disables electronNative.revealInFilePicker fallback
+  allowRegistryReveal = false;
+  sandbox.electronNative = {
+    revealInFilePicker: (uri) => {
+      revealedUris.push(uri);
+      return Promise.resolve();
+    }
+  };
+  sandbox.sshRemote = { kind: 'ssh' };
+  const sshMenu = openMenuFor('p-local');
+  assert.ok(!sshMenu.innerHTML.includes('data-act="reveal-finder"'), 'SSH remote should hide local Reveal in Finder');
+
+  // Local window.electronNative fallback works when not SSH
+  sandbox.sshRemote = { kind: 'local' };
+  revealedUris.length = 0;
+  openMenuFor('p-local'); // toggle closed from previous p-local menu
+  const fallbackRevealMenu = openMenuFor('p-local');
+  assert.ok(fallbackRevealMenu.innerHTML.includes('data-act="reveal-finder"'));
+  clickMenuAction(fallbackRevealMenu, 'reveal-finder');
+  assert.deepEqual(revealedUris, [
+    'file:///Users/demo/Workspace/app-a',
+    'file:///Users/demo/Workspace/app-b'
+  ]);
+
+  // 7) Router-less fallback updates window.location.assign cleanly
+  mockRouter.navigate = () => {
+    throw new Error('router unavailable');
+  };
+  const fallbackSettingsMenu = openMenuFor('p-local');
+  clickMenuAction(fallbackSettingsMenu, 'project-settings');
+  assert.equal(assignedUrls.length, 1);
+  assert.equal(assignedUrls[0], '/c/conv-1?tab=x&settingsOpen=true&settingsProjectId=p-local');
+});
+
+test('Project organizer renders mixed running/completed category badge, acknowledges completed conv on click, and respects hidden-tab hold', async () => {
+  const runtimeDir = path.join(ROOT_DIR, 'core', 'runtime');
+  const script = ['00-head.js', '68-project-organizer.js', '90-tail.js']
+    .map((f) => fs.readFileSync(path.join(runtimeDir, f), 'utf8'))
+    .join('\n');
+
+  const elementsById = new Map();
+  const docListeners = new Map();
+  const makeEl = (tag) => {
+    const attrs = new Map();
+    const listeners = new Map();
+    return {
+      tagName: String(tag || 'DIV').toUpperCase(),
+      id: '',
+      children: [],
+      parentElement: null,
+      parentNode: null,
+      textContent: '',
+      innerHTML: '',
+      scrollTop: 0,
+      style: { removeProperty() {}, setProperty() {} },
+      classList: { toggle() {}, add() {}, remove() {} },
+      setAttribute(k, v) {
+        attrs.set(k, String(v));
+        if (k === 'id') {
+          this.id = String(v);
+          elementsById.set(this.id, this);
+        }
+      },
+      getAttribute(k) {
+        return attrs.has(k) ? attrs.get(k) : null;
+      },
+      hasAttribute(k) {
+        return attrs.has(k);
+      },
+      removeAttribute(k) {
+        attrs.delete(k);
+      },
+      appendChild(child) {
+        child.parentElement = this;
+        child.parentNode = this;
+        if (child.id) elementsById.set(child.id, child);
+        this.children.push(child);
+        return child;
+      },
+      insertBefore(child, ref) {
+        child.parentElement = this;
+        child.parentNode = this;
+        if (child.id) elementsById.set(child.id, child);
+        const idx = this.children.indexOf(ref);
+        if (idx >= 0) this.children.splice(idx, 0, child);
+        else this.children.push(child);
+        return child;
+      },
+      remove() {
+        if (this.id && elementsById.get(this.id) === this) elementsById.delete(this.id);
+        this.parentElement = null;
+        this.parentNode = null;
+      },
+      addEventListener(type, fn) {
+        const arr = listeners.get(type) || [];
+        arr.push(fn);
+        listeners.set(type, arr);
+      },
+      removeEventListener() {},
+      dispatch(type, ev) {
+        for (const fn of listeners.get(type) || []) fn(ev);
+      },
+      querySelectorAll() {
+        return [];
+      },
+      querySelector() {
+        return null;
+      },
+      contains() {
+        return false;
+      }
+    };
+  };
+
+  const host = makeEl('div');
+  const nativeList = makeEl('div');
+  nativeList.setAttribute('data-testid', 'conversation-list-sidebar');
+  nativeList.__reactFiber$test = {
+    memoizedProps: {
+      items: [
+        { type: 'header', id: 'header-p1', label: '项目A', count: 2 },
+        { type: 'header', id: 'header-p2', label: '项目B', count: 1 }
+      ]
+    },
+    return: null
+  };
+  host.appendChild(nativeList);
+
+  const head = makeEl('head');
+  const body = makeEl('body');
+  body.appendChild(host);
+  const docEl = makeEl('html');
+
+  const doc = {
+    head,
+    body,
+    documentElement: docEl,
+    hidden: false,
+    createElement: (tag) => makeEl(tag),
+    getElementById: (id) => elementsById.get(id) || null,
+    getElementsByTagName: (tag) => (tag === 'head' ? [head] : []),
+    querySelector: (sel) => (sel === '[data-testid="conversation-list-sidebar"]' ? nativeList : null),
+    querySelectorAll: (sel) => (sel === '[data-ag-po-host]' && host.hasAttribute('data-ag-po-host') ? [host] : []),
+    addEventListener(type, fn) {
+      const arr = docListeners.get(type) || [];
+      arr.push(fn);
+      docListeners.set(type, arr);
+    },
+    removeEventListener() {},
+    createTreeWalker: () => ({ nextNode: () => false })
+  };
+
+  let lastReqId = '';
+  const sandbox = {
+    console,
+    setTimeout: () => 1,
+    clearTimeout() {},
+    setInterval: () => 1,
+    clearInterval() {},
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame() {},
+    navigator: { platform: 'MacIntel' },
+    document: doc,
+    location: { pathname: '/c/conv-other', search: '', protocol: 'https:', hostname: '127.0.0.1', assign() {} },
+    addEventListener() {},
+    removeEventListener() {},
+    __agGetProjectOrganizerData(raw) {
+      lastReqId = JSON.parse(raw).reqId;
+    },
+    __agSaveProjectOrganizerConfig() {}
+  };
+  sandbox.window = sandbox;
+  sandbox.window.top = sandbox;
+
+  const bootPayload = {
+    version: '1.4.1-test',
+    enabled: true,
+    modules: { theme: false, i18n: false, metrics: false, projectOrganizer: true },
+    projectOrganizer: {
+      viewMode: 'categories',
+      categories: [{ id: 'cat_mix', name: '混合分类', collapsed: false }],
+      projectCategory: { p1: 'cat_mix', p2: 'cat_mix' },
+      hibernatedProjectIds: [],
+      expandedProjectIds: ['p1', 'p2'],
+      uncategorizedCollapsed: false,
+      projectNames: {}
+    }
+  };
+
+  const code = script.replace('})(__AG_BOOT_PAYLOAD__);', `})(${JSON.stringify(bootPayload)});`);
+  vm.runInNewContext(code, sandbox);
+
+  const organizerBar = elementsById.get('ag-project-organizer-bar');
+  const triggerRefresh = () => {
+    lastReqId = '';
+    const refBtn = makeEl('button');
+    refBtn.id = 'ag-po-refresh-btn';
+    refBtn.closest = (sel) => (sel === '#ag-po-refresh-btn' ? refBtn : null);
+    organizerBar.dispatch('click', {
+      target: refBtn,
+      preventDefault() {},
+      stopPropagation() {}
+    });
+    assert.ok(lastReqId, 'Refresh button should trigger __agGetProjectOrganizerData');
+  };
+
+  // Both c1 (p1) and c2 (p2) start running
+  sandbox.__ag_on_project_organizer_data(lastReqId, {
+    ok: true,
+    lsAvailable: true,
+    conversations: [
+      { id: 'c1', projectId: 'p1', title: '任务1', runState: 'RUN_STATE_RUNNING', updateTimeMs: Date.now() - 2000 },
+      { id: 'c2', projectId: 'p2', title: '任务2', runState: 'RUN_STATE_RUNNING', updateTimeMs: Date.now() - 1000 }
+    ]
+  });
+  await Promise.resolve();
+  await Promise.resolve();
+
+  // c2 finishes while c1 is still running -> category shows mixed "1跑·1完", p1 sorted above p2
+  triggerRefresh();
+  sandbox.__ag_on_project_organizer_data(lastReqId, {
+    ok: true,
+    lsAvailable: true,
+    conversations: [
+      { id: 'c1', projectId: 'p1', title: '任务1', runState: 'RUN_STATE_RUNNING', updateTimeMs: Date.now() - 2000 },
+      { id: 'c2', projectId: 'p2', title: '任务2', runState: 'RUN_STATE_IDLE', updateTimeMs: Date.now() }
+    ]
+  });
+  await Promise.resolve();
+  await Promise.resolve();
+
+  const organizerBody = elementsById.get('ag-project-organizer-body');
+  assert.ok(organizerBody.innerHTML.includes('1跑·1完'), 'Category header should summarize mixed running and completed counts');
+  assert.ok(
+    organizerBody.innerHTML.indexOf('data-project-id="p1"') < organizerBody.innerHTML.indexOf('data-project-id="p2"'),
+    'Running project should sort ahead of completed project'
+  );
+
+  // Clicking completed conversation c2 acknowledges and clears its unread completed state
+  const convLink = makeEl('a');
+  convLink.setAttribute('data-conv-id', 'c2');
+  convLink.closest = (sel) => (sel === '[data-conv-id]' ? convLink : null);
+  organizerBody.dispatch('click', {
+    target: convLink,
+    preventDefault() {},
+    stopPropagation() {}
+  });
+  assert.equal(sandbox.__ag_po_runtime_state.completed.c2, undefined, 'Clicking unread completed conv should clear completed badge');
+  assert.ok(!organizerBody.innerHTML.includes('1跑·1完'), 'Mixed badge should clear after acknowledging completed conv');
+
+  // Active conv finishes while window is hidden -> persists completed (dismissAt=0) until window becomes visible (5s hold)
+  sandbox.location.pathname = '/c/c1';
+  doc.hidden = true;
+  triggerRefresh();
+  sandbox.__ag_on_project_organizer_data(lastReqId, {
+    ok: true,
+    lsAvailable: true,
+    conversations: [
+      { id: 'c1', projectId: 'p1', title: '任务1', runState: 'RUN_STATE_IDLE', updateTimeMs: Date.now() },
+      { id: 'c2', projectId: 'p2', title: '任务2', runState: 'RUN_STATE_IDLE', updateTimeMs: Date.now() }
+    ]
+  });
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.ok(sandbox.__ag_po_runtime_state.completed.c1, 'Completed state should be recorded while hidden');
+  assert.equal(sandbox.__ag_po_runtime_state.completed.c1.dismissAt, 0, 'Hidden-tab completion should stay unread until visible');
+
+  doc.hidden = false;
+  for (const fn of docListeners.get('visibilitychange') || []) fn();
+  assert.ok(
+    sandbox.__ag_po_runtime_state.completed.c1 && sandbox.__ag_po_runtime_state.completed.c1.dismissAt > Date.now(),
+    'Becoming visible should convert active completed conv to timed hold'
+  );
+});
+
+test('Project organizer conversation rows support native right-click menu, vertical kebab menu with submenus, inline rename, archive+undo, and delete confirm', async () => {
+  const runtimeDir = path.join(ROOT_DIR, 'core', 'runtime');
+  const script = ['00-head.js', '68-project-organizer.js', '90-tail.js']
+    .map((f) => fs.readFileSync(path.join(runtimeDir, f), 'utf8'))
+    .join('\n');
+
+  const elementsById = new Map();
+  const makeEl = (tag) => {
+    const attrs = new Map();
+    const listeners = new Map();
+    return {
+      tagName: String(tag || 'DIV').toUpperCase(),
+      id: '',
+      value: '',
+      disabled: false,
+      children: [],
+      parentElement: null,
+      parentNode: null,
+      textContent: '',
+      innerHTML: '',
+      scrollTop: 0,
+      offsetWidth: 200,
+      offsetHeight: 220,
+      style: { removeProperty() {}, setProperty() {} },
+      classList: { toggle() {}, add() {}, remove() {} },
+      getBoundingClientRect() {
+        return { left: 20, right: 220, top: 40, bottom: 68, width: 200, height: 28 };
+      },
+      setAttribute(k, v) {
+        attrs.set(k, String(v));
+        if (k === 'id') {
+          this.id = String(v);
+          elementsById.set(this.id, this);
+        }
+      },
+      getAttribute(k) {
+        return attrs.has(k) ? attrs.get(k) : null;
+      },
+      hasAttribute(k) {
+        return attrs.has(k);
+      },
+      removeAttribute(k) {
+        attrs.delete(k);
+      },
+      appendChild(child) {
+        child.parentElement = this;
+        child.parentNode = this;
+        if (child.id) elementsById.set(child.id, child);
+        this.children.push(child);
+        return child;
+      },
+      insertBefore(child, ref) {
+        child.parentElement = this;
+        child.parentNode = this;
+        if (child.id) elementsById.set(child.id, child);
+        const idx = this.children.indexOf(ref);
+        if (idx >= 0) this.children.splice(idx, 0, child);
+        else this.children.push(child);
+        return child;
+      },
+      remove() {
+        if (this.id && elementsById.get(this.id) === this) elementsById.delete(this.id);
+        if (this.parentElement) {
+          const idx = this.parentElement.children.indexOf(this);
+          if (idx >= 0) this.parentElement.children.splice(idx, 1);
+        }
+        this.parentElement = null;
+        this.parentNode = null;
+      },
+      addEventListener(type, fn) {
+        const arr = listeners.get(type) || [];
+        arr.push(fn);
+        listeners.set(type, arr);
+      },
+      removeEventListener() {},
+      dispatch(type, ev) {
+        for (const fn of listeners.get(type) || []) fn(ev);
+      },
+      querySelectorAll() {
+        return [];
+      },
+      querySelector() {
+        return null;
+      },
+      contains() {
+        return false;
+      },
+      focus() {},
+      select() {}
+    };
+  };
+
+  const navCalls = [];
+  const dispatchedActions = [];
+  const annotCalls = [];
+  const stopCalls = [];
+  const deleteCalls = [];
+  const forkCalls = [];
+  const copiedTexts = [];
+  const storageMap = new Map();
+  let lastNativeMenuPayload = null;
+  let nextNativeMenuResult = null;
+
+  const mockState = {
+    trajectorySummaries: {
+      summaries: {
+        'c-run': {
+          summary: '正在运行的对话',
+          status: 2,
+          notFullyIdle: false,
+          lastModifiedTime: { seconds: 2000n, nanos: 0 },
+          workspaces: [
+            {
+              workspaceFolderAbsoluteUri: 'file:///Users/demo/Dev/antigravity-app',
+              gitRootAbsoluteUri: 'file:///Users/demo/Dev/antigravity-app'
+            }
+          ],
+          annotations: { title: '正在运行的对话', pinned: false, archived: false, markedAsUnread: true },
+          trajectoryMetadata: { projectId: 'p1', workspaceUris: ['file:///Users/demo/Dev/antigravity-app'] }
+        }
+      }
+    },
+    multiConvoLayout: {
+      rootNode: { type: 'pane', id: 'pane-1', cascadeId: 'c-other' },
+      focusedPaneId: 'pane-1'
+    },
+    conversation: { localLastViewedTimes: {} },
+    sidebarProjects: [{ id: 'p1', name: '核心项目', folderUris: ['file:///Users/demo/Dev/antigravity-app'] }]
+  };
+
+  const mockStore = {
+    getState: () => mockState,
+    dispatch(action) {
+      dispatchedActions.push(action);
+      if (action && action.type === 'trajectorySummaries/applyOptimisticAnnotation') {
+        const { cascadeId, annotations } = action.payload;
+        if (mockState.trajectorySummaries.summaries[cascadeId]) {
+          Object.assign(mockState.trajectorySummaries.summaries[cascadeId].annotations, annotations);
+        }
+      }
+    }
+  };
+  const mockRouter = {
+    navigate(opts) {
+      navCalls.push(opts);
+    },
+    buildLocation() {
+      return {};
+    }
+  };
+  const mockStorage = {
+    get: (k) => (storageMap.has(k) ? storageMap.get(k) : null),
+    store: (k, v) => storageMap.set(k, v)
+  };
+  const mockPms = {
+    getProjectStateProvider: () => ({
+      getState: () => ({ project: { id: 'p1', name: '核心项目', backendType: 0, isWorkspaceOnly: false } })
+    })
+  };
+  const mockAgentService = {
+    updateConversationAnnotations(ids, annotations, merge) {
+      annotCalls.push({ ids, annotations, merge });
+      return Promise.resolve();
+    },
+    deleteCascadeTrajectory(id) {
+      deleteCalls.push(id);
+      return Promise.resolve();
+    },
+    forceStopCascadeTree(req) {
+      stopCalls.push(req);
+      return Promise.resolve();
+    },
+    forkConversation(req) {
+      forkCalls.push(req);
+      return Promise.resolve({ newCascadeId: 'c-forked-1' });
+    }
+  };
+  const mockFeatureRegistry = {
+    runtimeEnvironment: { platform: 'macos' },
+    get(key) {
+      if (key === 'contextMenuSystem') return { enabled: true, useNativeMenu: true };
+      if (key === 'conversationArchiving') return { enabled: true };
+      if (key === 'conversationView') return { conversationForkingEnabled: true, conversationForkingNewWorktree: true };
+      return null;
+    }
+  };
+
+  const host = makeEl('div');
+  const nativeList = makeEl('div');
+  nativeList.setAttribute('data-testid', 'conversation-list-sidebar');
+  nativeList.__reactFiber$test = {
+    memoizedProps: {
+      items: [{ type: 'header', id: 'header-p1', label: '核心项目', count: 1 }]
+    },
+    dependencies: {
+      firstContext: {
+        memoizedValue: mockRouter,
+        next: {
+          memoizedValue: { core: { projectManagementService: mockPms, storageService: mockStorage } },
+          next: {
+            memoizedValue: { store: mockStore },
+            next: {
+              memoizedValue: mockFeatureRegistry,
+              next: {
+                memoizedValue: mockAgentService,
+                next: null
+              }
+            }
+          }
+        }
+      }
+    },
+    return: null
+  };
+  host.appendChild(nativeList);
+
+  const head = makeEl('head');
+  const body = makeEl('body');
+  body.appendChild(host);
+  const docEl = makeEl('html');
+
+  const doc = {
+    head,
+    body,
+    documentElement: docEl,
+    hidden: false,
+    createElement: (tag) => makeEl(tag),
+    getElementById: (id) => elementsById.get(id) || null,
+    getElementsByTagName: (tag) => (tag === 'head' ? [head] : []),
+    querySelector: (sel) => (sel === '[data-testid="conversation-list-sidebar"]' ? nativeList : null),
+    querySelectorAll: (sel) => (sel === '[data-ag-po-host]' && host.hasAttribute('data-ag-po-host') ? [host] : []),
+    addEventListener() {},
+    removeEventListener() {},
+    createTreeWalker: () => ({ nextNode: () => false })
+  };
+
+  let lastReqId = '';
+  const sandbox = {
+    console,
+    URL,
+    URLSearchParams,
+    setTimeout: () => 1,
+    clearTimeout() {},
+    setInterval: () => 1,
+    clearInterval() {},
+    requestAnimationFrame: (fn) => {
+      fn();
+      return 1;
+    },
+    cancelAnimationFrame() {},
+    navigator: {
+      platform: 'MacIntel',
+      clipboard: {
+        writeText(txt) {
+          copiedTexts.push(txt);
+          return Promise.resolve();
+        }
+      }
+    },
+    electronNative: {
+      showContextMenu(items) {
+        lastNativeMenuPayload = items;
+        return Promise.resolve(nextNativeMenuResult);
+      }
+    },
+    document: doc,
+    location: { pathname: '/c/c-other', search: '', hash: '', protocol: 'https:', hostname: '127.0.0.1', assign() {} },
+    addEventListener() {},
+    removeEventListener() {},
+    __agGetProjectOrganizerData(raw) {
+      lastReqId = JSON.parse(raw).reqId;
+    },
+    __agSaveProjectOrganizerConfig() {}
+  };
+  sandbox.window = sandbox;
+  sandbox.window.top = sandbox;
+
+  const bootPayload = {
+    version: '1.4.1-test',
+    enabled: true,
+    modules: { theme: false, i18n: false, metrics: false, projectOrganizer: true },
+    projectOrganizer: {
+      viewMode: 'categories',
+      categories: [{ id: 'cat_dev', name: '研发', collapsed: false }],
+      projectCategory: { p1: 'cat_dev' },
+      hibernatedProjectIds: [],
+      expandedProjectIds: ['p1'],
+      uncategorizedCollapsed: false,
+      projectNames: { p1: '核心项目' }
+    }
+  };
+
+  const code = script.replace('})(__AG_BOOT_PAYLOAD__);', `})(${JSON.stringify(bootPayload)});`);
+  vm.runInNewContext(code, sandbox);
+
+  const flushMicrotasks = () => new Promise((r) => setImmediate(r));
+
+  sandbox.__ag_on_project_organizer_data(lastReqId, {
+    ok: true,
+    lsAvailable: true,
+    conversations: [
+      { id: 'c-run', projectId: 'p1', title: '正在运行的对话', runState: 'RUN_STATE_RUNNING', updateTimeMs: Date.now() }
+    ]
+  });
+  await flushMicrotasks();
+
+  const organizerBody = elementsById.get('ag-project-organizer-body');
+  assert.ok(!organizerBody.innerHTML.includes('data-conv-archive='), 'Conversation row should not render hover archive button');
+  assert.ok(organizerBody.innerHTML.includes('data-conv-menu="c-run"'), 'Conversation row should render vertical kebab menu button');
+
+  // 1) Right-click invokes native electronNative.showContextMenu with full native item parity
+  const fakeRow = makeEl('div');
+  fakeRow.setAttribute('data-conv-id', 'c-run');
+  fakeRow.closest = (sel) => (sel === '.ag-po-conv[data-conv-id]' ? fakeRow : null);
+
+  nextNativeMenuResult = 'fork-1';
+  organizerBody.dispatch('contextmenu', {
+    target: fakeRow,
+    clientX: 120,
+    clientY: 160,
+    preventDefault() {},
+    stopPropagation() {}
+  });
+  await flushMicrotasks();
+
+  assert.ok(Array.isArray(lastNativeMenuPayload), 'Right-click should serialize items to native showContextMenu');
+  const ids = lastNativeMenuPayload.map((it) => it.id);
+  assert.ok(ids.includes('rename'));
+  assert.ok(ids.includes('pin'));
+  assert.ok(ids.includes('pin-workspace'));
+  assert.ok(ids.includes('mark-read'));
+  assert.ok(ids.includes('copy'));
+  assert.ok(ids.includes('fork'));
+  assert.ok(ids.includes('split'));
+  assert.ok(ids.includes('stop'), 'Running conversation should include Stop action');
+  assert.ok(ids.includes('archive'));
+  assert.ok(ids.includes('delete'));
+  const forkItem = lastNativeMenuPayload.find((it) => it.id === 'fork');
+  assert.equal(forkItem.submenu.length, 2, 'Git repo conversation should offer both Current Folder and New Git Worktree fork options');
+  assert.deepEqual(
+    { ...forkCalls[0] },
+    { sourceCascadeId: 'c-run', forkAtStepIndex: -1, targetForkWorkspace: 2 }
+  );
+  assert.equal(navCalls[navCalls.length - 1].to, '/c/c-forked-1');
+
+  // 2) Right-click selecting pin-workspace updates storageService pinnedProjectIds
+  nextNativeMenuResult = 'pin-workspace';
+  organizerBody.dispatch('contextmenu', {
+    target: fakeRow,
+    clientX: 120,
+    clientY: 160,
+    preventDefault() {},
+    stopPropagation() {}
+  });
+  await flushMicrotasks();
+  assert.equal(storageMap.get('pinnedProjectIds'), JSON.stringify(['p1']));
+
+  // 3) Clicking vertical kebab opens DOM menu & submenu (Copy -> Conversation ID, Split -> Split Right)
+  const kebabBtn = makeEl('button');
+  kebabBtn.setAttribute('data-conv-menu', 'c-run');
+  kebabBtn.closest = (sel) => {
+    if (sel === '[data-conv-menu]') return kebabBtn;
+    if (sel === '.ag-po-conv') return fakeRow;
+    return null;
+  };
+  organizerBody.dispatch('click', {
+    target: kebabBtn,
+    preventDefault() {},
+    stopPropagation() {}
+  });
+  const domMenu = elementsById.get('ag-po-menu');
+  assert.ok(domMenu, 'Kebab click should open floating DOM menu');
+  assert.ok(domMenu.innerHTML.includes('data-conv-act="copy"'));
+  assert.ok(domMenu.innerHTML.includes('data-conv-act="split"'));
+
+  const clickDomMenuItem = (menuEl, attr, val) => {
+    const btn = makeEl('button');
+    btn.setAttribute(attr, val);
+    btn.closest = (sel) => (sel === '[' + attr + ']' ? btn : null);
+    menuEl.dispatch('click', { target: btn, stopPropagation() {} });
+  };
+
+  clickDomMenuItem(domMenu, 'data-conv-act', 'copy');
+  const copySub = elementsById.get('ag-po-submenu');
+  assert.ok(copySub, 'Clicking Copy submenu item should open #ag-po-submenu');
+  assert.ok(copySub.innerHTML.includes('对话名称'));
+  assert.ok(copySub.innerHTML.includes('会话 ID'));
+  assert.ok(copySub.innerHTML.includes('工作区名称'));
+  assert.ok(copySub.innerHTML.includes('项目名称'));
+  clickDomMenuItem(copySub, 'data-sub-act', 'copy-1');
+  assert.deepEqual(copiedTexts, ['c-run']);
+
+  // Split Right via kebab submenu
+  organizerBody.dispatch('click', { target: kebabBtn, preventDefault() {}, stopPropagation() {} });
+  clickDomMenuItem(elementsById.get('ag-po-menu'), 'data-conv-act', 'split');
+  clickDomMenuItem(elementsById.get('ag-po-submenu'), 'data-sub-act', 'split-right');
+  const splitAct = dispatchedActions.find((a) => a && a.type === 'multiConvoLayout/splitPane');
+  assert.ok(splitAct, 'Split Right should dispatch multiConvoLayout/splitPane');
+  assert.deepEqual({ ...splitAct.payload }, { targetPaneId: 'pane-1', cascadeId: 'c-run', direction: 'horizontal' });
+
+  // 4) Inline rename via kebab menu
+  organizerBody.dispatch('click', { target: kebabBtn, preventDefault() {}, stopPropagation() {} });
+  clickDomMenuItem(elementsById.get('ag-po-menu'), 'data-conv-act', 'rename');
+  assert.ok(organizerBody.innerHTML.includes('id="ag-po-conv-rename-form"'), 'Rename should render inline form');
+  const renameInp = makeEl('input');
+  renameInp.id = 'ag-po-conv-rename-input';
+  renameInp.value = '新会话标题';
+  elementsById.set('ag-po-conv-rename-input', renameInp);
+  const renameFormEl = makeEl('form');
+  renameFormEl.id = 'ag-po-conv-rename-form';
+  renameFormEl.setAttribute('data-rename-conv-id', 'c-run');
+  organizerBody.dispatch('submit', { target: renameFormEl, preventDefault() {}, stopPropagation() {} });
+  await flushMicrotasks();
+  assert.ok(organizerBody.innerHTML.includes('新会话标题'));
+  assert.equal(annotCalls[annotCalls.length - 1].annotations.title, '新会话标题');
+
+  // 5) Archive via kebab menu archives conversation immediately + Undo toast restores it
+  organizerBody.dispatch('click', { target: kebabBtn, preventDefault() {}, stopPropagation() {} });
+  clickDomMenuItem(elementsById.get('ag-po-menu'), 'data-conv-act', 'archive');
+  await flushMicrotasks();
+  assert.ok(!organizerBody.innerHTML.includes('data-conv-id="c-run"'), 'Archived conversation should disappear immediately');
+  assert.equal(annotCalls[annotCalls.length - 1].annotations.archived, true);
+  assert.equal(stopCalls[stopCalls.length - 1].conversationId, 'c-run');
+
+  const archiveToast = dispatchedActions.find(
+    (a) => a && a.type === 'notifications/addNotification' && a.payload && a.payload.tag === 'archive-conversation-c-run'
+  );
+  assert.ok(archiveToast && typeof archiveToast.payload.actionCallback === 'function', 'Archive should push Undo toast');
+  archiveToast.payload.actionCallback();
+  await flushMicrotasks();
+  assert.ok(organizerBody.innerHTML.includes('data-conv-id="c-run"'), 'Undo toast callback should restore archived conversation');
+  assert.equal(annotCalls[annotCalls.length - 1].annotations.archived, false);
+
+  // 6) Delete opens confirm modal; confirming calls deleteCascadeTrajectory and removes row
+  organizerBody.dispatch('click', { target: kebabBtn, preventDefault() {}, stopPropagation() {} });
+  clickDomMenuItem(elementsById.get('ag-po-menu'), 'data-conv-act', 'delete');
+  const backdrop = elementsById.get('ag-po-confirm-backdrop');
+  assert.ok(backdrop, 'Delete should open confirmation modal');
+  const okBtn = makeEl('button');
+  okBtn.setAttribute('data-po-confirm-ok', '1');
+  okBtn.closest = (sel) => (sel === '[data-po-confirm-ok]' ? okBtn : null);
+  backdrop.dispatch('click', { target: okBtn, stopPropagation() {} });
+  await flushMicrotasks();
+  assert.deepEqual(deleteCalls, ['c-run']);
+  assert.ok(!organizerBody.innerHTML.includes('data-conv-id="c-run"'));
 });

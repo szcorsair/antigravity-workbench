@@ -1514,6 +1514,8 @@
 .ag-comp-seg-subagents { background-color: #8B5CF6; }
 .ag-comp-seg-skills { background-color: #EC4899; }
 .ag-comp-seg-plugins { background-color: #F97316; }
+.ag-comp-seg-workflows { background-color: #6366F1; }
+.ag-comp-seg-flows { background-color: #A855F7; }
 .ag-comp-seg-rules { background-color: #06B6D4; }
 .ag-comp-seg-tools { background-color: #EAB308; }
 .ag-comp-seg-chatMessages, .ag-comp-seg-uncachedInput, .ag-comp-seg-newInput { background-color: var(--ag-c-accent); }

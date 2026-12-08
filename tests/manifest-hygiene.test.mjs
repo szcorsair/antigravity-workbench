@@ -92,6 +92,10 @@ test('Assembled runtime JS and CSS parts pass syntax validation and define unifi
   assert.ok(css.includes('.ag-quota-ring'));
   assert.ok(css.includes('.ag-telemetry-card'));
   assert.ok(css.includes('.ag-turn-metrics'));
+  // Antigravity 2.39.0 conflict guards: three-layer browser hole, red voice/recording buttons, disabled send button
+  assert.ok(css.includes('data-has-three-layer-browser-hole="true"'));
+  assert.ok(css.includes('[data-testid="voice-live-pill"]:not([class*="bg-red-"])'));
+  assert.ok(css.includes('button[data-testid="send-button"]:not(:disabled):not([aria-disabled="true"])'));
   assert.ok(js.includes('codex-pure-white'));
   assert.ok(js.includes('codex-dark'));
   assert.ok(js.includes('cascade-system-message-toolbar'));

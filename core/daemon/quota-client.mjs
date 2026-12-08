@@ -38,6 +38,8 @@ export const HOST_CONTEXT_CATEGORIES = Object.freeze([
   { id: 'subagents', label: '子代理', types: ['TOKEN_TYPE_SUBAGENTS', 'subagents'] },
   { id: 'skills', label: '技能', types: ['TOKEN_TYPE_SKILLS', 'skills'] },
   { id: 'plugins', label: '插件', types: ['TOKEN_TYPE_PLUGINS', 'plugins'] },
+  { id: 'workflows', label: '工作流', types: ['TOKEN_TYPE_WORKFLOWS', 'workflows'] },
+  { id: 'flows', label: '流程', types: ['TOKEN_TYPE_FLOWS', 'flows'] },
   { id: 'rules', label: '规则', types: ['TOKEN_TYPE_RULES', 'rules'] },
   { id: 'tools', label: '内置工具', types: ['TOKEN_TYPE_TOOLS', 'tools'] },
   { id: 'chatMessages', label: '对话消息', types: ['TOKEN_TYPE_CHAT_MESSAGES', 'chat messages'] }
@@ -1102,7 +1104,7 @@ export function createQuotaClient({
   let cachedConversations = null;
   let conversationsFetchedAt = 0;
   let conversationsPending = null;
-  const CONVERSATIONS_TTL_MS = 4000;
+  const CONVERSATIONS_TTL_MS = 1200;
 
   async function verifyCachedServer(server) {
     if (!server || !pidAliveFn(server.pid)) return false;

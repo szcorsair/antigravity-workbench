@@ -669,7 +669,8 @@
     const RE_ARIA_PERM_FIXED = /^(?:Permission mode|Agent permissions preset):\s*([^,(]+?)(?:\s*(?:,\s*(.+?)|\(([^)]+)\)))?$/i;
     const RE_ARIA_TURN = /^(?:Conversation turn\s+(\d+)\s+by\s+(User|Agent|Assistant)|Turn\s+(\d+)\s+of\s+(\d+))$/i;
     const RE_ARIA_LOAD_OLDER = /^(?:Load\s+(\d+)\s+older\s+turns?.*|Load older messages,\s*showing\s+(\d+)\s+of\s+(\d+))$/i;
-    const RE_ARIA_CONTEXT_WINDOW = /^Context window\s+(\d+(?:\.\d+)?)%\s+full$/i;
+    const RE_ARIA_CONTEXT_WINDOW =
+      /^Context window\s+(?:about\s+)?(\d+(?:\.\d+)?)%\s+full(?:,\s*(compacted since the last response))?$/i;
     const RE_MODEL_NOTE_BTW = /\.\s+Applies to \/btw and messages sent after this turn\.?$/i;
 
     function lookupDict(s) {
@@ -1283,6 +1284,11 @@
       }],
       [/^(\d+) subagents? blocked$/i, (m, n) => n + ' 个子智能体受阻'],
       [/^Started (\d+) subagents?$/i, (m, n) => '已启动 ' + n + ' 个子智能体'],
+      [/^(\d+(?:\.\d+)?)% used$/i, (m, pct) => '已占用 ' + pct + '%'],
+      [/^(\d+(?:\.\d+)?)% of the context window used$/i, (m, pct) => '上下文窗口已占用 ' + pct + '%'],
+      [/^([0-9.,]+[kKmM]?)\s+of\s+([0-9.,]+[kKmM]?)\s+tokens$/i, (m, used, max) => used + ' / ' + max + ' tokens'],
+      [/^No settings match\s+[“"](.+)[”"]$/i, (m, q) => '未找到与“' + q + '”匹配的设置'],
+      [/^Low contrast ratio \(([^)]+)\)\.\s*Text may be hard to read\.?$/i, (m, ratio) => '对比度偏低（' + ratio + '），文字可能较难辨认。'],
 
       // 预设、权限与工具 Token 预算
       [/^Learn more about (.+)$/i, (m, p) => {
@@ -2072,6 +2078,9 @@
           return '已受限';
         }
       }
+      if (trimmed === 'tokens' && contextEl.closest('[data-testid="context-usage-panel"]')) {
+        return 'Token';
+      }
       if (trimmed === 'when working') {
         const pTxt = contextEl.parentElement ? contextEl.parentElement.textContent || '' : '';
         if (pTxt.includes('Global Permissions') || pTxt.includes('全局权限')) return '，适用于';
@@ -2105,6 +2114,15 @@
           (typeof p.getAttribute === 'function' && p.getAttribute('data-testid') === 'card-deck-counter'))
       ) {
         return valNorm === 'Card' ? '卡片 ' : ' / ';
+      }
+      if (
+        valNorm === 'of' &&
+        typeof p.closest === 'function' &&
+        p.closest('[data-testid="context-usage-panel"]')
+      ) {
+        const lead = originalVal.startsWith(' ') ? ' ' : '';
+        const trail = originalVal.endsWith(' ') ? ' ' : '';
+        return lead + '/' + trail;
       }
       if (pText.includes('For corp passwords (such as') || pText.includes('如需使用公司密码（例如')) {
         if (valNorm === 'For corp passwords (such as') return '如需使用公司密码（例如 ';
@@ -2879,7 +2897,11 @@
         return '加载更早的 ' + mOlder[1] + ' 轮对话';
       }
       const mCtxWin = tNorm.match(RE_ARIA_CONTEXT_WINDOW);
-      if (mCtxWin) return '上下文窗口已占用 ' + mCtxWin[1] + '%';
+      if (mCtxWin) {
+        return mCtxWin[2]
+          ? '上下文窗口已占用约 ' + mCtxWin[1] + '%（上次回复后已压缩）'
+          : '上下文窗口已占用 ' + mCtxWin[1] + '%';
+      }
       const mBranch = tNorm.match(RE_ARIA_BRANCH);
       if (mBranch) {
         const bName = mBranch[1].trim();

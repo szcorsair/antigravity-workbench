@@ -1524,3 +1524,68 @@ test('v2.38.0 i18n fixes translate context-usage-indicator, model /btw suffix, S
   assert.equal(subGroup.getAttribute('aria-label'), 'Started 2 subagents');
   assert.equal(editor.getAttribute('aria-label'), 'Message input');
 });
+
+test('v2.39.0 i18n fixes translate compacted context-usage-indicator, context-usage-panel, settings search, and appearance contrast warnings', () => {
+  const env = createMockEnv();
+
+  const ctxCompacted = env.el('button', {
+    id: 'ctx-compacted',
+    attrs: {
+      'data-testid': 'context-usage-indicator',
+      'aria-label': 'Context window about 25% full, compacted since the last response'
+    }
+  });
+  const panelUsed = env.el('span', { id: 'cu-used', text: '25% used' });
+  const panelRatio = env.el('span', { id: 'cu-ratio' }, [
+    env.doc.createTextNode('162k'),
+    env.doc.createTextNode(' of'),
+    env.doc.createTextNode(' '),
+    env.doc.createTextNode('512k'),
+    env.doc.createTextNode(' tokens')
+  ]);
+  const panelBar = env.el('div', {
+    id: 'cu-bar',
+    attrs: { role: 'img', 'aria-label': '25% of the context window used' }
+  });
+  const panelNote = env.el('p', {
+    id: 'cu-note',
+    text: 'Compacted since the last response; counts update after the next one.'
+  });
+  const ctxPanel = env.el(
+    'div',
+    { id: 'cu-panel', attrs: { 'data-testid': 'context-usage-panel' } },
+    [panelUsed, panelRatio, panelBar, panelNote]
+  );
+  const searchEmpty = env.el('div', { id: 's-empty', text: 'No settings match “theme”' });
+  const contrastWarn = env.el('div', { id: 'c-warn', text: 'Low contrast ratio (2.1:1). Text may be hard to read.' });
+  const settingLbl = env.el('span', { id: 's-lbl', text: 'Context and quota indicator' });
+
+  for (const n of [ctxCompacted, ctxPanel, searchEmpty, contrastWarn, settingLbl]) {
+    env.body.appendChild(n);
+  }
+
+  env.inject({ version: '1.4.1-v239' });
+
+  assert.equal(
+    ctxCompacted.getAttribute('aria-label'),
+    '上下文窗口已占用约 25%（上次回复后已压缩）'
+  );
+  assert.equal(panelUsed.textContent, '已占用 25%');
+  assert.equal(panelRatio.textContent, '162k / 512k Token');
+  assert.equal(panelBar.getAttribute('aria-label'), '上下文窗口已占用 25%');
+  assert.equal(panelNote.textContent, '上次回复后已执行压缩；计数将在下一次回复后更新。');
+  assert.equal(searchEmpty.textContent, '未找到与“theme”匹配的设置');
+  assert.equal(contrastWarn.textContent, '对比度偏低（2.1:1），文字可能较难辨认。');
+  assert.equal(settingLbl.textContent, '上下文与额度指示器');
+
+  // Lossless toggle-off restore
+  env.inject({ i18n: false, dict: {}, version: '1.4.1-v239-off' });
+  assert.equal(
+    ctxCompacted.getAttribute('aria-label'),
+    'Context window about 25% full, compacted since the last response'
+  );
+  assert.equal(panelUsed.textContent, '25% used');
+  assert.equal(panelRatio.textContent, '162k of 512k tokens');
+  assert.equal(panelBar.getAttribute('aria-label'), '25% of the context window used');
+  assert.equal(searchEmpty.textContent, 'No settings match “theme”');
+});

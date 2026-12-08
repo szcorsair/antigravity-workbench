@@ -68,6 +68,11 @@
         (scopeEl && scopeEl.querySelector ? scopeEl.querySelector('[data-testid="model-selector-trigger"]') : null) ||
         document.querySelector('[data-testid="model-selector-trigger"]');
       if (!el) return '';
+      const directModelLabel = el.getAttribute && el.getAttribute('data-model-label');
+      if (directModelLabel) {
+        const cleanedDirect = cleanModelLabel(directModelLabel);
+        if (cleanedDirect) return cleanedDirect;
+      }
       const fk = Object.keys(el).find(
         (k) => k.startsWith('__reactFiber$') || k.startsWith('__reactInternalInstance$')
       );

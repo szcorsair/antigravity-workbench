@@ -6,7 +6,13 @@
  */
   function cleanupProjectOrganizerDom() {
     try {
-      for (const id of ['ag-project-organizer-bar', 'ag-project-organizer-body', 'ag-po-menu']) {
+      for (const id of [
+        'ag-project-organizer-bar',
+        'ag-project-organizer-body',
+        'ag-po-menu',
+        'ag-po-submenu',
+        'ag-po-confirm-backdrop'
+      ]) {
         const el = document.getElementById(id);
         if (el) el.remove();
       }
@@ -26,8 +32,32 @@
 
     (function initProjectOrganizer() {
       const CONV_DEFAULT_LIMIT = 6;
-      const REFRESH_INTERVAL_MS = 25000;
+      const REFRESH_IDLE_MS = 12000;
+      const REFRESH_ACTIVE_MS = 1500;
+      const LIVE_PROBE_INTERVAL_MS = 350;
+      const ACTIVE_DONE_HOLD_MS = 12000;
+      const VISIBILITY_DONE_HOLD_MS = 5000;
+      const RECENT_TRANSITION_WINDOW_MS = 10000;
       const VALID_ID_RE = /^[a-zA-Z0-9._:-]{1,128}$/;
+
+      const runtimeState =
+        window.__ag_po_runtime_state && typeof window.__ag_po_runtime_state === 'object'
+          ? window.__ag_po_runtime_state
+          : (window.__ag_po_runtime_state = {
+              prevRun: Object.create(null),
+              completed: Object.create(null),
+              nativeSawRunning: Object.create(null),
+              lastTransitionAt: 0
+            });
+      if (!runtimeState.prevRun || typeof runtimeState.prevRun !== 'object') {
+        runtimeState.prevRun = Object.create(null);
+      }
+      if (!runtimeState.completed || typeof runtimeState.completed !== 'object') {
+        runtimeState.completed = Object.create(null);
+      }
+      if (!runtimeState.nativeSawRunning || typeof runtimeState.nativeSawRunning !== 'object') {
+        runtimeState.nativeSawRunning = Object.create(null);
+      }
 
       let disposed = false;
       let reqSeq = 0;
@@ -35,21 +65,41 @@
       const pendingReqs = new Map();
       let mountObserver = null;
       let mountRaf = 0;
+      let nativeSidebarObserver = null;
+      let nativeObservedEl = null;
+      let nativeObsTimer = null;
       let refreshTimer = null;
+      let liveProbeTimer = null;
       let routeTimer = null;
       let saveNamesTimer = null;
       let lastPathname = '';
+      let lastActiveConvId = '';
+      let lastLiveSig = '';
+      let lastNativeSyncAt = 0;
+      let lastRenderedBarHtml = '';
+      let lastRenderedBodyHtml = '';
       let isRefreshing = false;
+      let refreshIsManual = false;
+      let queuedForceRefresh = false;
       let lsAvailable = true;
       let conversations = [];
       let cachedRouter = null;
+      let cachedProjectManagementService = null;
+      let cachedStorageService = null;
+      let cachedReduxStore = null;
+      let cachedFeatureRegistry = null;
+      let cachedAgentService = null;
 
       // Transient UI state (not persisted)
       let creatingCategory = false;
       let createAssignProjectId = '';
       let renamingCatId = '';
-      let openMenu = null; // { type: 'project'|'category', id, anchorEl }
+      let renamingConvId = '';
+      let openMenu = null; // { type: 'project'|'category'|'conversation', id, anchorEl, rowEl }
+      let submenuCloseTimer = null;
+      let activeSubmenuParentId = '';
       const showAllConvsForProject = new Set();
+      const localConvOverrides = new Map(); // convId -> { title?, pinned?, archived?, markedAsUnread?, deleted?, expiresAt }
 
       function normalizeLocalConfig(raw) {
         const src = raw && typeof raw === 'object' ? raw : {};
@@ -148,35 +198,1082 @@
         }
       }
 
-      function findTanStackRouter() {
-        if (cachedRouter && typeof cachedRouter.navigate === 'function') return cachedRouter;
+      function scanNativeSidebarContexts() {
+        if (
+          cachedRouter &&
+          cachedProjectManagementService &&
+          cachedStorageService &&
+          cachedReduxStore &&
+          cachedFeatureRegistry &&
+          cachedAgentService
+        ) {
+          return;
+        }
         try {
           const seed =
-            document.querySelector('[data-testid="conversation-row-sidebar"] a[href]') ||
             document.querySelector('[data-testid="conversation-list-sidebar"]') ||
+            document.querySelector('[data-testid="conversation-row-sidebar"] a[href]') ||
             document.querySelector('.bg-sidebar');
-          if (!seed) return null;
+          if (!seed) return;
           const fk = Object.keys(seed).find((k) => k.startsWith('__reactFiber'));
-          if (!fk) return null;
+          if (!fk) return;
           let f = seed[fk];
           for (let i = 0; i < 80 && f; i++) {
             let dep = f.dependencies && f.dependencies.firstContext;
             while (dep) {
               const v = dep.memoizedValue || (dep.context && dep.context._currentValue);
-              if (v && typeof v === 'object' && typeof v.navigate === 'function' && typeof v.buildLocation === 'function') {
-                cachedRouter = v;
-                return v;
+              if (v && typeof v === 'object') {
+                if (!cachedRouter && typeof v.navigate === 'function' && typeof v.buildLocation === 'function') {
+                  cachedRouter = v;
+                }
+                if (!cachedProjectManagementService) {
+                  if (v.core && v.core.projectManagementService) {
+                    cachedProjectManagementService = v.core.projectManagementService;
+                  } else if (typeof v.getProjectStateProvider === 'function') {
+                    cachedProjectManagementService = v;
+                  }
+                }
+                if (!cachedStorageService && v.core && v.core.storageService && typeof v.core.storageService.get === 'function') {
+                  cachedStorageService = v.core.storageService;
+                }
+                if (!cachedReduxStore && v.store && typeof v.store.getState === 'function') {
+                  cachedReduxStore = v.store;
+                }
+                if (!cachedFeatureRegistry && typeof v.get === 'function' && v.runtimeEnvironment) {
+                  cachedFeatureRegistry = v;
+                }
+                if (
+                  !cachedAgentService &&
+                  typeof v.updateConversationAnnotations === 'function' &&
+                  typeof v.deleteCascadeTrajectory === 'function'
+                ) {
+                  cachedAgentService = v;
+                }
               }
               dep = dep.next;
             }
+            if (
+              cachedRouter &&
+              cachedProjectManagementService &&
+              cachedStorageService &&
+              cachedReduxStore &&
+              cachedFeatureRegistry &&
+              cachedAgentService
+            ) {
+              break;
+            }
             f = f.return;
+          }
+        } catch {}
+      }
+
+      function findTanStackRouter() {
+        if (!cachedRouter || typeof cachedRouter.navigate !== 'function') {
+          cachedRouter = null;
+          scanNativeSidebarContexts();
+        }
+        return cachedRouter && typeof cachedRouter.navigate === 'function' ? cachedRouter : null;
+      }
+
+      function findProjectManagementService() {
+        if (!cachedProjectManagementService) scanNativeSidebarContexts();
+        return cachedProjectManagementService;
+      }
+
+      function findStorageService() {
+        if (!cachedStorageService) scanNativeSidebarContexts();
+        return cachedStorageService;
+      }
+
+      function findReduxStore() {
+        if (!cachedReduxStore) scanNativeSidebarContexts();
+        return cachedReduxStore;
+      }
+
+      function findFeatureRegistry() {
+        if (!cachedFeatureRegistry) scanNativeSidebarContexts();
+        return cachedFeatureRegistry;
+      }
+
+      function findAgentService() {
+        if (!cachedAgentService) scanNativeSidebarContexts();
+        return cachedAgentService;
+      }
+
+      function makeProtoTimestamp(ms) {
+        const safeMs = Number.isFinite(ms) ? ms : Date.now();
+        const sec = Math.floor(safeMs / 1000);
+        const nanos = Math.max(0, Math.floor((safeMs - sec * 1000) * 1e6));
+        return {
+          seconds: typeof BigInt === 'function' ? BigInt(sec) : sec,
+          nanos
+        };
+      }
+
+      function getReduxSummary(convId) {
+        if (!convId) return null;
+        try {
+          const store = findReduxStore();
+          const st = store && typeof store.getState === 'function' ? store.getState() : null;
+          return (st && st.trajectorySummaries && st.trajectorySummaries.summaries && st.trajectorySummaries.summaries[convId]) || null;
+        } catch {
+          return null;
+        }
+      }
+
+      function setLocalConvOverride(convId, patch, ttlMs = 8000) {
+        if (!convId) return;
+        const prev = localConvOverrides.get(convId) || {};
+        localConvOverrides.set(convId, Object.assign({}, prev, patch, { expiresAt: Date.now() + ttlMs }));
+      }
+
+      function getLocalConvOverride(convId) {
+        if (!convId) return null;
+        const ov = localConvOverrides.get(convId);
+        if (!ov) return null;
+        if (ov.expiresAt && Date.now() > ov.expiresAt) {
+          localConvOverrides.delete(convId);
+          return null;
+        }
+        return ov;
+      }
+
+      function dispatchOptimisticAnnotation(convId, annotations) {
+        if (!convId || !annotations) return;
+        try {
+          const store = findReduxStore();
+          if (store && typeof store.dispatch === 'function') {
+            store.dispatch({
+              type: 'trajectorySummaries/applyOptimisticAnnotation',
+              payload: { cascadeId: convId, annotations }
+            });
+          }
+        } catch {}
+      }
+
+      function dispatchNativeNotification(payload) {
+        try {
+          const store = findReduxStore();
+          if (store && typeof store.dispatch === 'function') {
+            store.dispatch({
+              type: 'notifications/addNotification',
+              payload
+            });
+            return true;
+          }
+        } catch {}
+        return false;
+      }
+
+      function removeNativeNotification(tag) {
+        if (!tag) return;
+        try {
+          const store = findReduxStore();
+          if (store && typeof store.dispatch === 'function') {
+            store.dispatch({
+              type: 'notifications/removeNotification',
+              payload: tag
+            });
+          }
+        } catch {}
+      }
+
+      function copyTextToClipboard(text) {
+        const str = String(text == null ? '' : text);
+        if (!str) return false;
+        try {
+          if (navigator && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+            Promise.resolve(navigator.clipboard.writeText(str)).catch(() => {});
+            return true;
+          }
+        } catch {}
+        try {
+          const ta = document.createElement('textarea');
+          ta.value = str;
+          ta.setAttribute('readonly', '');
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          ta.style.left = '-9999px';
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand('copy');
+          ta.remove();
+          return true;
+        } catch {
+          return false;
+        }
+      }
+
+      function getPinnedProjectIds() {
+        try {
+          const storage = findStorageService();
+          const raw = storage ? storage.get('pinnedProjectIds') : null;
+          if (!raw) return [];
+          const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+          if (!Array.isArray(parsed)) return [];
+          return parsed.filter((id) => typeof id === 'string' && id);
+        } catch {
+          return [];
+        }
+      }
+
+      function togglePinProject(projectId) {
+        if (!projectId || projectId === 'outside-of-project') return false;
+        const storage = findStorageService();
+        if (!storage || typeof storage.store !== 'function') return false;
+        try {
+          const cur = getPinnedProjectIds();
+          const wasPinned = cur.includes(projectId);
+          const next = wasPinned ? cur.filter((id) => id !== projectId) : [...cur, projectId];
+          storage.store('pinnedProjectIds', JSON.stringify(next));
+          if (wasPinned) {
+            try {
+              const rawOrder = storage.get('pinned_workspace_row_order');
+              if (rawOrder) {
+                const orderObj = typeof rawOrder === 'string' ? JSON.parse(rawOrder) : rawOrder;
+                if (orderObj && typeof orderObj === 'object' && projectId in orderObj) {
+                  const nextOrder = Object.assign({}, orderObj);
+                  delete nextOrder[projectId];
+                  storage.store('pinned_workspace_row_order', JSON.stringify(nextOrder));
+                }
+              }
+            } catch {}
+          }
+          return true;
+        } catch {
+          return false;
+        }
+      }
+
+      function isConversationUnread(convId, summaryArg, activeConvIdArg, overrideArg) {
+        if (!convId) return false;
+        const ov = overrideArg !== undefined ? overrideArg : getLocalConvOverride(convId);
+        if (ov && typeof ov.markedAsUnread === 'boolean') return ov.markedAsUnread;
+        if (runtimeState.completed[convId]) return true;
+        const sum = summaryArg !== undefined ? summaryArg : getReduxSummary(convId);
+        if (!sum || (sum.annotations && sum.annotations.archived)) return false;
+        if (sum.annotations && sum.annotations.markedAsUnread) return true;
+        if (sum.notFullyIdle) return false;
+        const activeId = activeConvIdArg !== undefined ? activeConvIdArg : getActiveConversationId();
+        if (activeId && activeId === convId && !document.hidden) return false;
+        try {
+          const store = findReduxStore();
+          const st = store && typeof store.getState === 'function' ? store.getState() : null;
+          const localViewed = Number(
+            (st && st.conversation && st.conversation.localLastViewedTimes && st.conversation.localLastViewedTimes[convId]) || 0
+          );
+          const serverViewed = Number((sum.annotations && sum.annotations.lastUserViewTime && sum.annotations.lastUserViewTime.seconds) || 0);
+          const lastMod = Number((sum.lastModifiedTime && sum.lastModifiedTime.seconds) || 0);
+          const serverUnreadMap = st && st.trajectorySummaries && st.trajectorySummaries.indexes && st.trajectorySummaries.indexes.serverUnread;
+          if (serverUnreadMap) {
+            if (!serverUnreadMap[convId]) return false;
+            return lastMod > localViewed;
+          }
+          return lastMod > Math.max(serverViewed, localViewed);
+        } catch {
+          return false;
+        }
+      }
+
+      function getConversationWorkspaceName(convId, summaryArg) {
+        const sum = summaryArg || getReduxSummary(convId);
+        const wsUri =
+          (sum &&
+            Array.isArray(sum.workspaces) &&
+            sum.workspaces[0] &&
+            (sum.workspaces[0].workspaceFolderAbsoluteUri || sum.workspaces[0].gitRootAbsoluteUri)) ||
+          (sum &&
+            sum.trajectoryMetadata &&
+            Array.isArray(sum.trajectoryMetadata.workspaceUris) &&
+            sum.trajectoryMetadata.workspaceUris[0]) ||
+          '';
+        if (!wsUri) return '';
+        try {
+          const decoded = decodeURIComponent(String(wsUri).replace(/\/+$/, ''));
+          const segs = decoded.split(/[\\/]/).filter(Boolean);
+          return segs.length > 0 ? segs[segs.length - 1] : '';
+        } catch {
+          return '';
+        }
+      }
+
+      function isConversationReadOnly(convId) {
+        if (!convId) return false;
+        try {
+          const registry = findFeatureRegistry();
+          const convLoc = registry && typeof registry.get === 'function' ? registry.get('conversationLocations') : null;
+          if (!convLoc || typeof convLoc.locationIdForConversation !== 'function') return false;
+          const locId = convLoc.locationIdForConversation(convId);
+          const locs =
+            convLoc.locationsProvider && typeof convLoc.locationsProvider.getState === 'function'
+              ? convLoc.locationsProvider.getState()
+              : null;
+          if (locId !== undefined && Array.isArray(locs)) {
+            const loc = locs.find((l) => l && l.id === locId);
+            if (!loc || loc.availability === 'offline' || loc.readOnlyReason !== undefined) return true;
+          }
+        } catch {}
+        return false;
+      }
+
+      function getNativeConversationId(convId) {
+        try {
+          const registry = findFeatureRegistry();
+          const convLoc = registry && typeof registry.get === 'function' ? registry.get('conversationLocations') : null;
+          if (convLoc && typeof convLoc.nativeConversationId === 'function') {
+            return convLoc.nativeConversationId(convId) || convId;
+          }
+        } catch {}
+        return convId;
+      }
+
+      function canForkConversationInWorktree(convId, projectId, summaryArg) {
+        try {
+          const registry = findFeatureRegistry();
+          const convView = registry && typeof registry.get === 'function' ? registry.get('conversationView') : null;
+          if (convView && convView.conversationForkingNewWorktree === false) return false;
+        } catch {}
+        const sum = summaryArg || getReduxSummary(convId);
+        if (sum && sum.cloud) return false;
+        if (sum && Array.isArray(sum.workspaces)) {
+          for (let i = 0; i < sum.workspaces.length; i++) {
+            const ws = sum.workspaces[i];
+            if (ws && ws.gitRootAbsoluteUri) return true;
+          }
+        }
+        try {
+          const store = findReduxStore();
+          const st = store && typeof store.getState === 'function' ? store.getState() : null;
+          const queries = st && st.repoInfoApi && st.repoInfoApi.queries;
+          const uris = [];
+          if (sum && sum.trajectoryMetadata && Array.isArray(sum.trajectoryMetadata.workspaceUris)) {
+            uris.push(...sum.trajectoryMetadata.workspaceUris);
+          }
+          if (projectId) uris.push(...getProjectRevealUris(projectId));
+          if (queries && uris.length > 0) {
+            for (const qVal of Object.values(queries)) {
+              const data = qVal && qVal.data;
+              if (!data || typeof data !== 'object') continue;
+              for (const u of uris) {
+                const info = data[u];
+                if (info && info.scmType === 1) return true;
+              }
+            }
+          }
+        } catch {}
+        if (projectId) {
+          const pState = getNativeProjectState(projectId);
+          const resources = pState && pState.project && pState.project.projectResources && pState.project.projectResources.resources;
+          if (Array.isArray(resources) && resources.some((r) => r && r.type && r.type.case === 'gitFolder')) {
+            return true;
+          }
+        }
+        return false;
+      }
+
+      function findPaneInLayout(node, convId) {
+        if (!node || !convId) return null;
+        if (node.type === 'pane') {
+          return node.cascadeId === convId ? node : null;
+        }
+        if (Array.isArray(node.children)) {
+          for (let i = 0; i < node.children.length; i++) {
+            const found = findPaneInLayout(node.children[i], convId);
+            if (found) return found;
+          }
+        }
+        return null;
+      }
+
+      function countPanesInLayout(node) {
+        if (!node) return 0;
+        if (node.type === 'pane') return 1;
+        if (!Array.isArray(node.children)) return 0;
+        let total = 0;
+        for (let i = 0; i < node.children.length; i++) {
+          total += countPanesInLayout(node.children[i]);
+        }
+        return total;
+      }
+
+      function navigateAwayFromConversation(convId, projectId) {
+        try {
+          const store = findReduxStore();
+          const layout = store && typeof store.getState === 'function' ? store.getState().multiConvoLayout : null;
+          if (layout && layout.rootNode && findPaneInLayout(layout.rootNode, convId) && countPanesInLayout(layout.rootNode) > 1) {
+            store.dispatch({
+              type: 'multiConvoLayout/closePane',
+              payload: { targetId: convId, pushHistory: true }
+            });
+            return;
+          }
+        } catch {}
+        if (convId && convId === getActiveConversationId()) {
+          if (projectId) {
+            navigateToNewProjectChat(projectId);
+            return;
+          }
+          const router = findTanStackRouter();
+          if (router) {
+            try {
+              router.navigate({ to: '/' });
+              return;
+            } catch {}
+          }
+          try {
+            window.location.assign('/');
+          } catch {}
+        }
+      }
+
+      function startConversationRename(convId) {
+        if (!convId || isConversationReadOnly(convId)) return;
+        closeMenu();
+        creatingCategory = false;
+        createAssignProjectId = '';
+        renamingCatId = '';
+        renamingConvId = convId;
+        renderOrganizer();
+        focusInlineInput('ag-po-conv-rename-input', true);
+      }
+
+      async function renameConversation(convId, rawTitle) {
+        const title = String(rawTitle || '').trim().slice(0, 200);
+        if (!convId || !title || isConversationReadOnly(convId)) return false;
+        const prevConv = conversations.find((c) => c && c.id === convId);
+        if (prevConv && prevConv.title === title) return true;
+        setLocalConvOverride(convId, { title });
+        if (prevConv) prevConv.title = title;
+        dispatchOptimisticAnnotation(convId, { title });
+        renderOrganizer();
+        const agent = findAgentService();
+        if (agent && typeof agent.updateConversationAnnotations === 'function') {
+          try {
+            await agent.updateConversationAnnotations([convId], { title }, true);
+          } catch {
+            dispatchNativeNotification({
+              tag: 'rename-conversation-error',
+              title: '重命名会话失败'
+            });
+            return false;
+          }
+        }
+        scheduleNextRefresh(350, true);
+        return true;
+      }
+
+      async function togglePinConversation(convId, nextPinned) {
+        if (!convId || isConversationReadOnly(convId)) return false;
+        const sum = getReduxSummary(convId);
+        const hadGroup = Boolean(sum && sum.annotations && sum.annotations.conversationGroupId);
+        const annotations = nextPinned && hadGroup ? { pinned: true, conversationGroupId: '' } : { pinned: Boolean(nextPinned) };
+        setLocalConvOverride(convId, { pinned: Boolean(nextPinned) });
+        const prevConv = conversations.find((c) => c && c.id === convId);
+        if (prevConv) prevConv.pinned = Boolean(nextPinned);
+        dispatchOptimisticAnnotation(convId, annotations);
+        renderOrganizer();
+        const agent = findAgentService();
+        if (agent && typeof agent.updateConversationAnnotations === 'function') {
+          try {
+            await agent.updateConversationAnnotations([convId], annotations, true);
+          } catch {
+            dispatchNativeNotification({
+              tag: (nextPinned ? 'pin' : 'unpin') + '-conversation-error',
+              title: nextPinned ? '置顶会话失败' : '取消置顶失败'
+            });
+            return false;
+          }
+        }
+        scheduleNextRefresh(350, true);
+        return true;
+      }
+
+      async function markConversationRead(convId) {
+        if (!convId) return false;
+        delete runtimeState.completed[convId];
+        setLocalConvOverride(convId, { markedAsUnread: false });
+        dispatchOptimisticAnnotation(convId, { markedAsUnread: false });
+        renderOrganizer();
+        const agent = findAgentService();
+        if (agent && typeof agent.updateConversationAnnotations === 'function') {
+          try {
+            await agent.updateConversationAnnotations(
+              [convId],
+              { markedAsUnread: false, lastUserViewTime: makeProtoTimestamp(Date.now()) },
+              true
+            );
+          } catch {}
+        }
+        return true;
+      }
+
+      async function markConversationUnread(convId) {
+        if (!convId || isConversationReadOnly(convId)) return false;
+        setLocalConvOverride(convId, { markedAsUnread: true });
+        dispatchOptimisticAnnotation(convId, { markedAsUnread: true });
+        renderOrganizer();
+        const agent = findAgentService();
+        if (agent && typeof agent.updateConversationAnnotations === 'function') {
+          try {
+            await agent.updateConversationAnnotations([convId], { markedAsUnread: true }, true);
+          } catch {}
+        }
+        return true;
+      }
+
+      async function stopConversation(convId) {
+        if (!convId || isConversationReadOnly(convId)) return false;
+        const agent = findAgentService();
+        if (!agent || typeof agent.forceStopCascadeTree !== 'function') return false;
+        try {
+          await agent.forceStopCascadeTree({ conversationId: convId });
+          scheduleNextRefresh(250, true);
+          return true;
+        } catch {
+          dispatchNativeNotification({
+            tag: 'stop-conversation-error',
+            title: '停止会话失败'
+          });
+          return false;
+        }
+      }
+
+      async function restoreConversation(convId) {
+        if (!convId || isConversationReadOnly(convId)) return false;
+        setLocalConvOverride(convId, { archived: false });
+        const prevConv = conversations.find((c) => c && c.id === convId);
+        if (prevConv) {
+          prevConv.archived = false;
+        } else {
+          const sum = getReduxSummary(convId);
+          if (sum) {
+            conversations.push({
+              id: convId,
+              projectId: (sum.trajectoryMetadata && sum.trajectoryMetadata.projectId) || '',
+              title: (sum.annotations && sum.annotations.title) || sum.summary || '未命名对话',
+              archived: false,
+              pinned: Boolean(sum.annotations && sum.annotations.pinned),
+              starred: false,
+              runState: sum.status === 2 ? 'RUN_STATE_RUNNING' : 'RUN_STATE_IDLE',
+              updateTimeMs: Number((sum.lastModifiedTime && sum.lastModifiedTime.seconds) || 0) * 1000
+            });
+          }
+        }
+        dispatchOptimisticAnnotation(convId, { archived: false });
+        renderOrganizer();
+        const agent = findAgentService();
+        if (agent && typeof agent.updateConversationAnnotations === 'function') {
+          try {
+            await agent.updateConversationAnnotations([convId], { archived: false }, true);
+          } catch {
+            dispatchNativeNotification({
+              tag: 'restore-conversation-error',
+              title: '恢复会话失败'
+            });
+            return false;
+          }
+        }
+        dispatchNativeNotification({
+          tag: 'restore-conversation-' + convId,
+          title: '会话已取消归档'
+        });
+        scheduleNextRefresh(350, true);
+        return true;
+      }
+
+      async function archiveConversation(convId, projectId) {
+        if (!convId || isConversationReadOnly(convId)) return false;
+        closeMenu();
+        delete runtimeState.completed[convId];
+        setLocalConvOverride(convId, { archived: true });
+        const prevConv = conversations.find((c) => c && c.id === convId);
+        if (prevConv) prevConv.archived = true;
+        dispatchOptimisticAnnotation(convId, { archived: true });
+        renderOrganizer();
+        const agent = findAgentService();
+        if (agent && typeof agent.forceStopCascadeTree === 'function') {
+          try {
+            Promise.resolve(agent.forceStopCascadeTree({ conversationId: convId })).catch(() => {});
+          } catch {}
+        }
+        navigateAwayFromConversation(convId, projectId);
+        if (agent && typeof agent.updateConversationAnnotations === 'function') {
+          try {
+            await agent.updateConversationAnnotations([convId], { archived: true }, true);
+          } catch {
+            setLocalConvOverride(convId, { archived: false });
+            if (prevConv) prevConv.archived = false;
+            dispatchOptimisticAnnotation(convId, { archived: false });
+            renderOrganizer();
+            dispatchNativeNotification({
+              tag: 'archive-conversation-error',
+              title: '归档会话失败'
+            });
+            return false;
+          }
+        }
+        dispatchNativeNotification({
+          tag: 'archive-conversation-' + convId,
+          title: '对话已归档',
+          message: '可在侧边栏「自定义侧边栏」查看已归档会话。',
+          plainTextFallback: '可在侧边栏「自定义侧边栏」查看已归档会话。',
+          primaryAction: { label: '撤销', url: '' },
+          actionCallback: () => {
+            void restoreConversation(convId);
+          }
+        });
+        scheduleNextRefresh(350, true);
+        return true;
+      }
+
+      async function deleteConversation(convId, projectId) {
+        if (!convId || isConversationReadOnly(convId)) return false;
+        delete runtimeState.completed[convId];
+        delete runtimeState.prevRun[convId];
+        delete runtimeState.nativeSawRunning[convId];
+        setLocalConvOverride(convId, { deleted: true }, 15000);
+        conversations = conversations.filter((c) => !c || c.id !== convId);
+        renderOrganizer();
+        const agent = findAgentService();
+        if (agent && typeof agent.forceStopCascadeTree === 'function') {
+          try {
+            Promise.resolve(agent.forceStopCascadeTree({ conversationId: convId })).catch(() => {});
+          } catch {}
+        }
+        try {
+          if (agent && typeof agent.deleteCascadeTrajectory === 'function') {
+            await agent.deleteCascadeTrajectory(convId);
+          }
+          navigateAwayFromConversation(convId, projectId);
+        } catch {
+          localConvOverrides.delete(convId);
+          dispatchNativeNotification({
+            tag: 'delete-conversation-error',
+            title: '删除会话失败'
+          });
+          void fetchOrganizerData(true, { silent: true });
+          return false;
+        }
+        scheduleNextRefresh(350, true);
+        return true;
+      }
+
+      async function forkConversationAction(convId, targetForkWorkspace = 1) {
+        if (!convId) return false;
+        const agent = findAgentService();
+        if (!agent || typeof agent.forkConversation !== 'function') return false;
+        const progressTag = 'conversation-fork-progress:' + convId;
+        dispatchNativeNotification({
+          tag: progressTag,
+          title: targetForkWorkspace === 2 ? '正在为派生会话创建 Git Worktree…' : '正在创建派生会话…',
+          autoDismissMs: 0
+        });
+        try {
+          const res = await agent.forkConversation({
+            sourceCascadeId: convId,
+            forkAtStepIndex: -1,
+            targetForkWorkspace
+          });
+          removeNativeNotification(progressTag);
+          if (res && res.newCascadeId) {
+            navigateToConversation(res.newCascadeId);
+            scheduleNextRefresh(300, true);
+            return true;
+          }
+          dispatchNativeNotification({
+            tag: 'conversation-fork-error:' + convId,
+            title: '派生会话失败',
+            message: '服务端未返回新会话 ID'
+          });
+          return false;
+        } catch (err) {
+          removeNativeNotification(progressTag);
+          dispatchNativeNotification({
+            tag: 'conversation-fork-error:' + convId,
+            title: '派生会话失败',
+            message: err && err.message ? String(err.message) : '请稍后重试'
+          });
+          return false;
+        }
+      }
+
+      function getSplitMenuActions(convId) {
+        if (!convId) return [];
+        const store = findReduxStore();
+        if (!store || typeof store.getState !== 'function' || typeof store.dispatch !== 'function') return [];
+        const layout = store.getState().multiConvoLayout;
+        if (!layout || !layout.rootNode) return [];
+        const existingPane = findPaneInLayout(layout.rootNode, convId);
+        const focusedPaneId = layout.focusedPaneId || 'pane-1';
+        if (!existingPane) {
+          return [
+            {
+              id: 'split-right',
+              label: '向右分屏',
+              onClick: () => {
+                store.dispatch({
+                  type: 'multiConvoLayout/splitPane',
+                  payload: { targetPaneId: focusedPaneId, cascadeId: convId, direction: 'horizontal' }
+                });
+              }
+            },
+            {
+              id: 'split-down',
+              label: '向下分屏',
+              onClick: () => {
+                store.dispatch({
+                  type: 'multiConvoLayout/splitPane',
+                  payload: { targetPaneId: focusedPaneId, cascadeId: convId, direction: 'vertical' }
+                });
+              }
+            }
+          ];
+        }
+        const actions = [
+          {
+            id: 'split-right',
+            label: '向右分屏',
+            onClick: () => {
+              store.dispatch({
+                type: 'multiConvoLayout/splitPane',
+                payload: { targetPaneId: existingPane.id, cascadeId: '_new', direction: 'horizontal' }
+              });
+            }
+          },
+          {
+            id: 'split-down',
+            label: '向下分屏',
+            onClick: () => {
+              store.dispatch({
+                type: 'multiConvoLayout/splitPane',
+                payload: { targetPaneId: existingPane.id, cascadeId: '_new', direction: 'vertical' }
+              });
+            }
+          },
+          {
+            id: 'split-replace',
+            label: '替换为新对话',
+            onClick: () => {
+              store.dispatch({
+                type: 'multiConvoLayout/resetPane',
+                payload: { paneId: existingPane.id, cascadeId: '_new' }
+              });
+            }
+          }
+        ];
+        if (countPanesInLayout(layout.rootNode) > 1) {
+          actions.push({
+            id: 'split-remove',
+            label: '移出分屏',
+            onClick: () => {
+              store.dispatch({
+                type: 'multiConvoLayout/closePane',
+                payload: existingPane.id
+              });
+            }
+          });
+        }
+        return actions;
+      }
+
+      function closeDeleteConfirmDialog() {
+        const bd = document.getElementById('ag-po-confirm-backdrop');
+        if (bd) bd.remove();
+      }
+
+      function openDeleteConfirmDialog(conv) {
+        if (!conv || !conv.id) return;
+        closeDeleteConfirmDialog();
+        const backdrop = document.createElement('div');
+        backdrop.id = 'ag-po-confirm-backdrop';
+        backdrop.setAttribute('data-ag-i18n-ignore', '1');
+        backdrop.innerHTML =
+          '<div id="ag-po-confirm-modal" role="alertdialog" aria-modal="true">' +
+          '<div class="ag-po-confirm-title">删除会话</div>' +
+          '<div class="ag-po-confirm-desc">确定要永久删除「' +
+          escHtml(conv.title || '未命名对话') +
+          '」吗？此操作无法撤销。</div>' +
+          '<div class="ag-po-confirm-actions">' +
+          '<button type="button" class="ag-po-confirm-btn" data-po-confirm-cancel="1">取消</button>' +
+          '<button type="button" class="ag-po-confirm-btn" data-po-confirm-ok="1" data-danger="1">删除</button>' +
+          '</div>' +
+          '</div>';
+        backdrop.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          const t = ev.target;
+          if (t === backdrop || (t && t.closest && t.closest('[data-po-confirm-cancel]'))) {
+            closeDeleteConfirmDialog();
+            return;
+          }
+          if (t && t.closest && t.closest('[data-po-confirm-ok]')) {
+            closeDeleteConfirmDialog();
+            void deleteConversation(conv.id, conv.projectId || '');
+          }
+        });
+        document.body.appendChild(backdrop);
+        requestAnimationFrame(() => {
+          try {
+            const cancelBtn = backdrop.querySelector('[data-po-confirm-cancel]');
+            if (cancelBtn && typeof cancelBtn.focus === 'function') cancelBtn.focus();
+          } catch {}
+        });
+      }
+
+      function getNativeProjectState(projectId) {
+        if (!projectId) return null;
+        const pms = findProjectManagementService();
+        if (!pms) return null;
+        try {
+          if (typeof pms.getProjectStateProvider === 'function') {
+            const prov = pms.getProjectStateProvider(projectId);
+            const st = prov && typeof prov.getState === 'function' ? prov.getState() : null;
+            if (st && st.project) return st;
+          }
+          if (pms.projectsStateProvider && typeof pms.projectsStateProvider.getState === 'function') {
+            const list = pms.projectsStateProvider.getState();
+            if (Array.isArray(list)) {
+              const found = list.find((item) => item && item.project && item.project.id === projectId);
+              if (found) return found;
+            }
           }
         } catch {}
         return null;
       }
 
+      function getNativeLocationRestrictions(projectId) {
+        const res = { offline: false, hiddenActions: [] };
+        if (!projectId) return res;
+        const registry = findFeatureRegistry();
+        if (!registry || typeof registry.get !== 'function') return res;
+        try {
+          const convLoc = registry.get('conversationLocations');
+          if (!convLoc || typeof convLoc.locationIdForProject !== 'function') return res;
+          const locId = convLoc.locationIdForProject(projectId);
+          const locs =
+            convLoc.locationsProvider && typeof convLoc.locationsProvider.getState === 'function'
+              ? convLoc.locationsProvider.getState()
+              : null;
+          if (locId !== undefined && Array.isArray(locs)) {
+            const loc = locs.find((l) => l && l.id === locId);
+            if (!loc || loc.availability === 'offline') {
+              res.offline = true;
+            }
+            if (loc && Array.isArray(loc.hiddenProjectActions)) {
+              res.hiddenActions = loc.hiddenProjectActions;
+            }
+          }
+        } catch {}
+        return res;
+      }
+
+      function normalizeLocalFileUri(raw) {
+        const s = String(raw || '').trim();
+        if (!s) return '';
+        if (s.startsWith('/') && !s.startsWith('//')) {
+          return (
+            'file:///' +
+            s
+              .slice(1)
+              .split('/')
+              .map((seg) => encodeURIComponent(seg))
+              .join('/')
+          );
+        }
+        if (/^[A-Za-z]:[/\\]/.test(s)) {
+          const drive = s.slice(0, 2);
+          const rest = s.slice(3).replace(/\\/g, '/');
+          return (
+            'file:///' +
+            drive +
+            '/' +
+            rest
+              .split('/')
+              .map((seg) => encodeURIComponent(seg))
+              .join('/')
+          );
+        }
+        if (/^file:\/\//i.test(s)) {
+          try {
+            const u = new URL(s);
+            return u.protocol === 'file:' ? u.href : '';
+          } catch {
+            return '';
+          }
+        }
+        return '';
+      }
+
+      function getProjectRevealUris(projectId) {
+        if (!projectId) return [];
+        const rawUris = [];
+        try {
+          const store = findReduxStore();
+          const st = store && typeof store.getState === 'function' ? store.getState() : null;
+          const sp = st && st.sidebarProjects;
+          const spList = Array.isArray(sp)
+            ? sp
+            : sp && Array.isArray(sp.projects)
+              ? sp.projects
+              : sp && Array.isArray(sp.items)
+                ? sp.items
+                : [];
+          const matched = spList.find((item) => item && item.id === projectId);
+          if (matched && Array.isArray(matched.folderUris)) {
+            for (let i = 0; i < matched.folderUris.length; i++) {
+              rawUris.push(matched.folderUris[i]);
+            }
+          }
+        } catch {}
+
+        if (rawUris.length === 0) {
+          const pState = getNativeProjectState(projectId);
+          const resources = pState && pState.project && pState.project.projectResources && pState.project.projectResources.resources;
+          if (Array.isArray(resources)) {
+            for (let i = 0; i < resources.length; i++) {
+              const r = resources[i];
+              if (!r) continue;
+              if (r.type && r.type.case === 'folderUri' && typeof r.type.value === 'string') {
+                rawUris.push(r.type.value);
+              } else if (r.type && r.type.case === 'gitFolder' && r.type.value) {
+                if (typeof r.type.value.folderUri === 'string') rawUris.push(r.type.value.folderUri);
+                else if (typeof r.type.value.uri === 'string') rawUris.push(r.type.value.uri);
+              } else if (typeof r.folderUri === 'string') {
+                rawUris.push(r.folderUri);
+              }
+            }
+          }
+        }
+
+        const out = [];
+        const seen = new Set();
+        for (let i = 0; i < rawUris.length; i++) {
+          const uri = normalizeLocalFileUri(rawUris[i]);
+          if (uri && !seen.has(uri)) {
+            seen.add(uri);
+            out.push(uri);
+          }
+        }
+        return out;
+      }
+
+      function getNativeRevealFn() {
+        const registry = findFeatureRegistry();
+        if (registry && typeof registry.get === 'function') {
+          try {
+            const feat = registry.get('electronNativeFeature');
+            if (feat && typeof feat.revealInFilePicker === 'function') {
+              return feat.revealInFilePicker;
+            }
+          } catch {}
+        }
+        try {
+          if (window.sshRemote && window.sshRemote.kind === 'ssh') return null;
+          if (window.electronNative && typeof window.electronNative.revealInFilePicker === 'function') {
+            return (uri) => window.electronNative.revealInFilePicker(uri);
+          }
+        } catch {}
+        return null;
+      }
+
+      function getRevealInFileManagerLabel() {
+        try {
+          const plat = String((navigator && (navigator.platform || navigator.userAgent)) || '').toLowerCase();
+          if (plat.includes('win')) return '在文件资源管理器中显示';
+          if (plat.includes('linux')) return '在文件管理器中显示';
+        } catch {}
+        return '在访达中显示';
+      }
+
+      function getProjectNativeCapabilities(projectId) {
+        if (!projectId) {
+          return { canSettings: false, canReveal: false, revealUris: [], revealFn: null };
+        }
+        const state = getNativeProjectState(projectId);
+        const proj = state && state.project ? state.project : null;
+        const isCloudBackend = Boolean(proj && proj.backendType === 3 && !state.isPlaceholder);
+        const isRemoteControlBackend = Boolean(proj && proj.backendType === 4);
+        const { offline, hiddenActions } = getNativeLocationRestrictions(projectId);
+        const canSettings = Boolean(
+          !(proj && proj.isWorkspaceOnly) && !isCloudBackend && !offline && !hiddenActions.includes('settings')
+        );
+        const revealFn = getNativeRevealFn();
+        const revealUris =
+          revealFn && !isCloudBackend && !isRemoteControlBackend && !offline && !hiddenActions.includes('reveal')
+            ? getProjectRevealUris(projectId)
+            : [];
+        return {
+          canSettings,
+          canReveal: revealUris.length > 0,
+          revealUris,
+          revealFn
+        };
+      }
+
+      function openNativeProjectSettings(projectId) {
+        if (!projectId) return false;
+        const pms = findProjectManagementService();
+        if (pms && typeof pms.enrichProject === 'function') {
+          try {
+            pms.enrichProject(projectId);
+          } catch {}
+        }
+        const router = findTanStackRouter();
+        if (router) {
+          try {
+            router.navigate({
+              search: (prev) => {
+                const next = Object.assign({}, prev && typeof prev === 'object' ? prev : {});
+                delete next.settingsLocationId;
+                delete next.settingsScreen;
+                delete next.settingsSection;
+                next.settingsOpen = true;
+                next.settingsProjectId = projectId;
+                return next;
+              },
+              unsafeRelative: 'path'
+            });
+            return true;
+          } catch {}
+        }
+        try {
+          const curPath = String((window.location && window.location.pathname) || '/');
+          const curSearch = String((window.location && window.location.search) || '');
+          const curHash = String((window.location && window.location.hash) || '');
+          const params = new URLSearchParams(curSearch.startsWith('?') ? curSearch.slice(1) : curSearch);
+          params.delete('settingsLocationId');
+          params.delete('settingsScreen');
+          params.delete('settingsSection');
+          params.set('settingsOpen', 'true');
+          params.set('settingsProjectId', projectId);
+          window.location.assign(curPath + '?' + params.toString() + curHash);
+          return true;
+        } catch {
+          return false;
+        }
+      }
+
+      function revealProjectInFinder(projectId, precomputedUris, precomputedFn) {
+        const fn = typeof precomputedFn === 'function' ? precomputedFn : getNativeRevealFn();
+        if (!fn) return false;
+        const uris =
+          Array.isArray(precomputedUris) && precomputedUris.length > 0
+            ? precomputedUris
+            : getProjectRevealUris(projectId);
+        if (uris.length === 0) return false;
+        for (let i = 0; i < uris.length; i++) {
+          try {
+            Promise.resolve(fn(uris[i])).catch(() => {});
+          } catch {}
+        }
+        return true;
+      }
+
       function navigateToConversation(convId) {
         if (!convId) return;
+        const prevCid = getActiveConversationId();
+        acknowledgeActiveConversation(convId, prevCid);
+        lastActiveConvId = convId;
+        renderOrganizer();
         const router = findTanStackRouter();
         if (router) {
           try {
@@ -279,6 +1376,7 @@
             const pid = secEl ? String(secEl.getAttribute('data-sidebar-section-id') || '').trim() : '';
             const titleEl = row.querySelector('span.truncate') || link;
             const title = String(titleEl.textContent || '').trim() || '未命名对话';
+            const spinning = Boolean(row.querySelector('[data-testid="status-loading-spinner"], [class*="animate-spin"]'));
             out.push({
               id: m[1],
               projectId: pid,
@@ -286,7 +1384,7 @@
               archived: false,
               pinned: false,
               starred: false,
-              runState: row.querySelector('[data-testid="status-loading-spinner"]') ? 'RUN_STATE_RUNNING' : 'RUN_STATE_IDLE',
+              runState: spinning ? 'RUN_STATE_RUNNING' : 'RUN_STATE_IDLE',
               updateTimeMs: 0
             });
           }
@@ -294,25 +1392,262 @@
         return out;
       }
 
-      function buildProjectCatalog() {
+      function isRunningState(runState) {
+        return runState === 'RUN_STATE_RUNNING';
+      }
+
+      function probeCurrentConversationLiveState(activeConvId) {
+        if (!activeConvId || typeof readLiveCascadeRuntimeState !== 'function') return null;
+        try {
+          const live = readLiveCascadeRuntimeState(activeConvId);
+          if (!live || !live.matched) return null;
+          const stopBtn = Boolean(live.stopBtnActive);
+          const execCase = String(live.execCase || '');
+          if (live.hasProvider) {
+            const eff = Number(live.effRunStatus || 0);
+            if (eff === 2 || execCase === 'modelRequest' || stopBtn) {
+              return 'RUN_STATE_RUNNING';
+            }
+            if (live.hasTrajectory && eff === 1 && !stopBtn && execCase !== 'modelRequest') {
+              return 'RUN_STATE_IDLE';
+            }
+            return null;
+          }
+          if (stopBtn) return 'RUN_STATE_RUNNING';
+          return null;
+        } catch {
+          return null;
+        }
+      }
+
+      function readNativeSidebarLiveMap() {
+        const map = new Map();
+        try {
+          const list = document.querySelector('[data-testid="conversation-list-sidebar"]');
+          if (!list) return map;
+          const rows = list.querySelectorAll('[data-testid="conversation-row-sidebar"]');
+          for (let i = 0; i < rows.length; i++) {
+            const row = rows[i];
+            const link = row.querySelector('a[href^="/c/"]');
+            if (!link) continue;
+            const href = String(link.getAttribute('href') || '');
+            const m = href.match(/^\/c\/([a-zA-Z0-9_-]+)/);
+            if (!m) continue;
+            const cid = m[1];
+            const spinning = Boolean(row.querySelector('[data-testid="status-loading-spinner"], [class*="animate-spin"]'));
+            if (spinning) {
+              map.set(cid, 'RUN_STATE_RUNNING');
+              runtimeState.nativeSawRunning[cid] = true;
+            } else {
+              map.set(cid, 'RUN_STATE_IDLE');
+            }
+          }
+          const fk = Object.keys(list).find((k) => k.startsWith('__reactFiber'));
+          let f = fk ? list[fk] : null;
+          for (let i = 0; i < 20 && f; i++) {
+            const items = f.memoizedProps && f.memoizedProps.items;
+            if (Array.isArray(items) && items.length > 0) {
+              for (let j = 0; j < items.length; j++) {
+                const it = items[j];
+                if (!it || it.type === 'header') continue;
+                const cid = String(it.conversationId || it.cascadeId || it.id || '').trim();
+                if (!cid || map.has(cid)) continue;
+                const rawSt =
+                  (typeof it.runState === 'string' && it.runState) ||
+                  (it.state && typeof it.state.runState === 'string' && it.state.runState) ||
+                  '';
+                if (rawSt === 'RUN_STATE_RUNNING' || rawSt === 'RUN_STATE_IDLE') {
+                  map.set(cid, rawSt);
+                  if (rawSt === 'RUN_STATE_RUNNING') runtimeState.nativeSawRunning[cid] = true;
+                }
+              }
+              break;
+            }
+            f = f.return;
+          }
+        } catch {}
+        return map;
+      }
+
+      function buildEffectiveConversations() {
+        const baseList = conversations.length > 0 ? conversations : scrapeVisibleNativeConversations();
+        const activeConvId = getActiveConversationId();
+        const liveActiveState = probeCurrentConversationLiveState(activeConvId);
+        const nativeMap = readNativeSidebarLiveMap();
+        let summariesMap = null;
+        try {
+          const store = findReduxStore();
+          const st = store && typeof store.getState === 'function' ? store.getState() : null;
+          summariesMap = (st && st.trajectorySummaries && st.trajectorySummaries.summaries) || null;
+        } catch {}
+        const out = [];
+        for (let i = 0; i < baseList.length; i++) {
+          const c = baseList[i];
+          if (!c) continue;
+          const ov = getLocalConvOverride(c.id);
+          if (ov && ov.deleted) continue;
+          const sum = summariesMap ? summariesMap[c.id] : null;
+          let runState = c.runState;
+          if (nativeMap.has(c.id)) {
+            const ns = nativeMap.get(c.id);
+            if (ns === 'RUN_STATE_RUNNING') {
+              runState = 'RUN_STATE_RUNNING';
+            } else if (ns === 'RUN_STATE_IDLE' && runtimeState.nativeSawRunning[c.id]) {
+              runState = 'RUN_STATE_IDLE';
+            }
+          }
+          if (activeConvId && c.id === activeConvId && liveActiveState) {
+            runState = liveActiveState;
+          }
+          const archived =
+            ov && typeof ov.archived === 'boolean'
+              ? ov.archived
+              : sum && sum.annotations && typeof sum.annotations.archived === 'boolean'
+                ? sum.annotations.archived
+                : Boolean(c.archived);
+          const pinned =
+            ov && typeof ov.pinned === 'boolean'
+              ? ov.pinned
+              : sum && sum.annotations && typeof sum.annotations.pinned === 'boolean'
+                ? sum.annotations.pinned
+                : Boolean(c.pinned);
+          const title =
+            ov && typeof ov.title === 'string'
+              ? ov.title
+              : sum && sum.annotations && typeof sum.annotations.title === 'string' && sum.annotations.title.trim()
+                ? sum.annotations.title.trim()
+                : c.title;
+          const isUnread = isConversationUnread(c.id, sum, activeConvId, ov);
+          if (
+            runState === c.runState &&
+            archived === Boolean(c.archived) &&
+            pinned === Boolean(c.pinned) &&
+            title === c.title &&
+            isUnread === Boolean(c.isUnread)
+          ) {
+            out.push(c);
+          } else {
+            out.push(Object.assign({}, c, { runState, archived, pinned, title, isUnread }));
+          }
+        }
+        return out;
+      }
+
+      function acknowledgeActiveConversation(nextConvId, prevConvId) {
+        if (prevConvId && prevConvId !== nextConvId) {
+          const prevRec = runtimeState.completed[prevConvId];
+          if (prevRec && prevRec.dismissAt > 0) {
+            delete runtimeState.completed[prevConvId];
+          }
+        }
+        if (nextConvId && !document.hidden) {
+          const rec = runtimeState.completed[nextConvId];
+          if (rec && rec.dismissAt === 0) {
+            delete runtimeState.completed[nextConvId];
+          }
+        }
+      }
+
+      function onWindowBecameVisible() {
+        const activeConvId = getActiveConversationId();
+        if (!activeConvId) return;
+        const rec = runtimeState.completed[activeConvId];
+        if (rec && rec.dismissAt === 0) {
+          rec.dismissAt = Date.now() + VISIBILITY_DONE_HOLD_MS;
+        }
+      }
+
+      function reconcileRunStates(convList) {
+        const now = Date.now();
+        const activeConvId = getActiveConversationId();
+        const isHidden = Boolean(document.hidden);
+        let transitioned = false;
+        let changed = false;
+        let hasAnyRunning = false;
+
+        for (let i = 0; i < convList.length; i++) {
+          const c = convList[i];
+          if (!c || !c.id || c.archived) continue;
+          const nowRunning = isRunningState(c.runState);
+          if (nowRunning) hasAnyRunning = true;
+          const prev = runtimeState.prevRun[c.id];
+          if (nowRunning) {
+            if (runtimeState.completed[c.id]) {
+              delete runtimeState.completed[c.id];
+              changed = true;
+            }
+            if (prev !== 'running') {
+              if (prev === 'idle') transitioned = true;
+              runtimeState.prevRun[c.id] = 'running';
+              changed = true;
+            }
+          } else if (prev === 'running') {
+            transitioned = true;
+            changed = true;
+            runtimeState.prevRun[c.id] = 'idle';
+            delete runtimeState.nativeSawRunning[c.id];
+            const viewingNow = Boolean(!isHidden && activeConvId && c.id === activeConvId);
+            runtimeState.completed[c.id] = {
+              at: now,
+              dismissAt: viewingNow ? now + ACTIVE_DONE_HOLD_MS : 0
+            };
+          } else if (!prev) {
+            runtimeState.prevRun[c.id] = 'idle';
+          }
+        }
+
+        const compKeys = Object.keys(runtimeState.completed);
+        for (let i = 0; i < compKeys.length; i++) {
+          const cid = compKeys[i];
+          const rec = runtimeState.completed[cid];
+          if (!rec || (rec.dismissAt > 0 && now >= rec.dismissAt)) {
+            delete runtimeState.completed[cid];
+            changed = true;
+          }
+        }
+
+        if (transitioned) {
+          runtimeState.lastTransitionAt = now;
+        }
+        return { transitioned, changed, hasAnyRunning };
+      }
+
+      function buildLiveSignature(convList, activeConvId) {
+        const parts = [activeConvId || ''];
+        for (let i = 0; i < convList.length; i++) {
+          const c = convList[i];
+          if (!c || !c.id || c.archived) continue;
+          if (isRunningState(c.runState)) {
+            parts.push('R:' + c.id);
+          } else if (runtimeState.completed[c.id]) {
+            parts.push('D:' + c.id);
+          }
+        }
+        return parts.join('|');
+      }
+
+      function buildProjectCatalog(precomputedConvs) {
         const nativeProjects = discoverNativeProjects();
-        const convList = conversations.length > 0 ? conversations : scrapeVisibleNativeConversations();
+        const convList = Array.isArray(precomputedConvs) ? precomputedConvs : buildEffectiveConversations();
+        reconcileRunStates(convList);
         const convsByProject = new Map();
         for (let i = 0; i < convList.length; i++) {
           const c = convList[i];
           if (!c || !c.projectId || c.archived) continue;
+          const isCompleted = Boolean(!isRunningState(c.runState) && runtimeState.completed[c.id]);
+          const item = isCompleted ? Object.assign({}, c, { isCompleted: true }) : c;
           let arr = convsByProject.get(c.projectId);
           if (!arr) {
             arr = [];
             convsByProject.set(c.projectId, arr);
           }
-          arr.push(c);
+          arr.push(item);
         }
         for (const arr of convsByProject.values()) {
           arr.sort((a, b) => {
-            const aRun = a.runState === 'RUN_STATE_RUNNING' ? 1 : 0;
-            const bRun = b.runState === 'RUN_STATE_RUNNING' ? 1 : 0;
-            if (aRun !== bRun) return bRun - aRun;
+            const aPri = isRunningState(a.runState) ? 2 : a.isCompleted ? 1 : 0;
+            const bPri = isRunningState(b.runState) ? 2 : b.isCompleted ? 1 : 0;
+            if (aPri !== bPri) return bPri - aPri;
             return (b.updateTimeMs || 0) - (a.updateTimeMs || 0);
           });
         }
@@ -320,6 +1655,31 @@
         const projects = [];
         const seen = new Set();
         let namesDirty = false;
+
+        const summarizeProject = (id, name, pConvs, totalCount, nativeOrder) => {
+          let lastUpdateMs = 0;
+          let runningCount = 0;
+          let completedCount = 0;
+          for (let i = 0; i < pConvs.length; i++) {
+            const c = pConvs[i];
+            if ((c.updateTimeMs || 0) > lastUpdateMs) lastUpdateMs = c.updateTimeMs || 0;
+            if (isRunningState(c.runState)) runningCount += 1;
+            else if (c.isCompleted) completedCount += 1;
+          }
+          return {
+            id,
+            name,
+            convs: pConvs,
+            totalCount,
+            lastUpdateMs,
+            runningCount,
+            completedCount,
+            hasRunning: runningCount > 0,
+            hasCompleted: completedCount > 0,
+            runBadgeState: runningCount > 0 ? 'running' : completedCount > 0 ? 'completed' : '',
+            nativeOrder
+          };
+        };
 
         if (nativeProjects.length > 0) {
           for (let i = 0; i < nativeProjects.length; i++) {
@@ -330,17 +1690,9 @@
               namesDirty = true;
             }
             const pConvs = convsByProject.get(np.id) || [];
-            const lastUpdateMs = pConvs.reduce((mx, c) => Math.max(mx, c.updateTimeMs || 0), 0);
-            const hasRunning = pConvs.some((c) => c.runState === 'RUN_STATE_RUNNING');
-            projects.push({
-              id: np.id,
-              name: np.name,
-              convs: pConvs,
-              totalCount: Math.max(pConvs.length, np.nativeCount || 0),
-              lastUpdateMs,
-              hasRunning,
-              nativeOrder: np.nativeOrder
-            });
+            projects.push(
+              summarizeProject(np.id, np.name, pConvs, Math.max(pConvs.length, np.nativeCount || 0), np.nativeOrder)
+            );
           }
         } else {
           // Fallback when native sidebar is grouped by Status or None
@@ -357,17 +1709,7 @@
             const name = poConfig.projectNames[pid];
             if (!name && pConvs.length === 0) continue;
             seen.add(pid);
-            const lastUpdateMs = pConvs.reduce((mx, c) => Math.max(mx, c.updateTimeMs || 0), 0);
-            const hasRunning = pConvs.some((c) => c.runState === 'RUN_STATE_RUNNING');
-            projects.push({
-              id: pid,
-              name: name || '项目 ' + pid.slice(0, 6),
-              convs: pConvs,
-              totalCount: pConvs.length,
-              lastUpdateMs,
-              hasRunning,
-              nativeOrder: idx++
-            });
+            projects.push(summarizeProject(pid, name || '项目 ' + pid.slice(0, 6), pConvs, pConvs.length, idx++));
           }
         }
 
@@ -377,7 +1719,9 @@
 
       function sortProjects(list) {
         return list.slice().sort((a, b) => {
-          if (a.hasRunning !== b.hasRunning) return a.hasRunning ? -1 : 1;
+          const aPri = a.hasRunning ? 2 : a.hasCompleted ? 1 : 0;
+          const bPri = b.hasRunning ? 2 : b.hasCompleted ? 1 : 0;
+          if (aPri !== bPri) return bPri - aPri;
           if ((b.lastUpdateMs || 0) !== (a.lastUpdateMs || 0)) {
             return (b.lastUpdateMs || 0) - (a.lastUpdateMs || 0);
           }
@@ -448,10 +1792,51 @@
         }, 1200);
       }
 
-      async function fetchOrganizerData(force = false) {
-        if (disposed || isRefreshing) return;
+      function hasActivePollingNeed() {
+        const now = Date.now();
+        if (now - (runtimeState.lastTransitionAt || 0) < RECENT_TRANSITION_WINDOW_MS) return true;
+        const keys = Object.keys(runtimeState.prevRun);
+        for (let i = 0; i < keys.length; i++) {
+          if (runtimeState.prevRun[keys[i]] === 'running') return true;
+        }
+        return false;
+      }
+
+      function scheduleNextRefresh(overrideDelayMs = null, forceNext = null) {
+        if (disposed) return;
+        if (refreshTimer) {
+          clearTimeout(refreshTimer);
+          refreshTimer = null;
+        }
+        const activeNeed = hasActivePollingNeed();
+        const delay =
+          Number.isFinite(overrideDelayMs) && overrideDelayMs >= 50
+            ? overrideDelayMs
+            : activeNeed
+              ? REFRESH_ACTIVE_MS
+              : REFRESH_IDLE_MS;
+        const shouldForce = forceNext !== null ? Boolean(forceNext) : activeNeed;
+        refreshTimer = setTimeout(() => {
+          refreshTimer = null;
+          if (disposed) return;
+          if (!document.hidden && poConfig.viewMode !== 'native' && document.getElementById('ag-project-organizer-body')) {
+            void fetchOrganizerData(shouldForce, { silent: true });
+          } else {
+            scheduleNextRefresh();
+          }
+        }, delay);
+      }
+
+      async function fetchOrganizerData(force = false, opts = {}) {
+        if (disposed) return;
+        const silent = Boolean(opts && opts.silent);
+        if (isRefreshing) {
+          if (force) queuedForceRefresh = true;
+          return;
+        }
         const reqVer = localConfigVersion;
         isRefreshing = true;
+        refreshIsManual = !silent;
         updateRefreshButtonSpin();
         try {
           const res = await callBinding('__agGetProjectOrganizerData', { force: Boolean(force) }, 8000);
@@ -466,7 +1851,8 @@
               typeof res.config === 'object' &&
               reqVer === localConfigVersion &&
               !creatingCategory &&
-              !renamingCatId
+              !renamingCatId &&
+              !renamingConvId
             ) {
               const mergedNames = Object.assign({}, res.config.projectNames || {}, poConfig.projectNames || {});
               poConfig = normalizeLocalConfig(Object.assign({}, res.config, { projectNames: mergedNames }));
@@ -475,19 +1861,69 @@
           }
         } finally {
           isRefreshing = false;
+          refreshIsManual = false;
           if (!disposed) {
             updateRefreshButtonSpin();
-            renderOrganizer();
+            renderOrganizer({ fromSilentRefresh: silent });
+            if (queuedForceRefresh) {
+              queuedForceRefresh = false;
+              scheduleNextRefresh(120, true);
+            } else {
+              scheduleNextRefresh();
+            }
           }
         }
       }
 
       function updateRefreshButtonSpin() {
         const btn = document.getElementById('ag-po-refresh-btn');
-        if (btn) btn.classList.toggle('is-spinning', isRefreshing);
+        if (btn) btn.classList.toggle('is-spinning', Boolean(isRefreshing && refreshIsManual));
+      }
+
+      function liveProbeTick(fromNativeMutation = false) {
+        if (disposed || document.hidden || poConfig.viewMode === 'native') return;
+        const activeConvId = getActiveConversationId();
+        let activeChanged = false;
+        if (activeConvId !== lastActiveConvId) {
+          acknowledgeActiveConversation(activeConvId, lastActiveConvId);
+          lastActiveConvId = activeConvId;
+          activeChanged = true;
+        }
+        const effective = buildEffectiveConversations();
+        const rec = reconcileRunStates(effective);
+        const sig = buildLiveSignature(effective, activeConvId);
+        if (sig !== lastLiveSig || rec.changed || activeChanged) {
+          lastLiveSig = sig;
+          renderOrganizer({ fromSilentRefresh: true, precomputedConvs: effective });
+          if (rec.transitioned || fromNativeMutation) {
+            lastNativeSyncAt = Date.now();
+            void fetchOrganizerData(true, { silent: true });
+          } else {
+            scheduleNextRefresh();
+          }
+        } else if (fromNativeMutation && Date.now() - lastNativeSyncAt >= 1200) {
+          lastNativeSyncAt = Date.now();
+          void fetchOrganizerData(true, { silent: true });
+        }
+      }
+
+      function closeSubmenu() {
+        if (submenuCloseTimer) {
+          clearTimeout(submenuCloseTimer);
+          submenuCloseTimer = null;
+        }
+        const sub = document.getElementById('ag-po-submenu');
+        if (sub) sub.remove();
+        activeSubmenuParentId = '';
+        const menu = document.getElementById('ag-po-menu');
+        if (menu) {
+          const prev = menu.querySelectorAll('[data-sub-open="1"]');
+          for (let i = 0; i < prev.length; i++) prev[i].removeAttribute('data-sub-open');
+        }
       }
 
       function closeMenu() {
+        closeSubmenu();
         const el = document.getElementById('ag-po-menu');
         if (el) el.remove();
         if (openMenu && openMenu.rowEl) {
@@ -616,22 +2052,31 @@
         persistConfig();
         renderOrganizer();
         if (mode !== 'native') {
-          void fetchOrganizerData(false);
+          void fetchOrganizerData(true, { silent: true });
         }
       }
 
-      function positionMenu(menuEl, anchorEl, fallbackRowEl) {
+      function positionMenu(menuEl, anchorEl, fallbackRowEl, point) {
+        const vw = window.innerWidth || 1200;
+        const vh = window.innerHeight || 800;
+        menuEl.style.left = '0px';
+        menuEl.style.top = '0px';
+        const mw = menuEl.offsetWidth || 196;
+        const mh = menuEl.offsetHeight || 160;
+        if (point && Number.isFinite(point.x) && Number.isFinite(point.y)) {
+          let left = point.x;
+          if (left + mw > vw - 8) left = Math.max(8, point.x - mw);
+          let top = point.y;
+          if (top + mh > vh - 8) top = Math.max(8, vh - mh - 8);
+          menuEl.style.left = Math.round(left) + 'px';
+          menuEl.style.top = Math.round(top) + 'px';
+          return;
+        }
         let rect = anchorEl ? anchorEl.getBoundingClientRect() : null;
         if ((!rect || (rect.width === 0 && rect.height === 0)) && fallbackRowEl) {
           rect = fallbackRowEl.getBoundingClientRect();
         }
         if (!rect) rect = { left: 8, right: 200, top: 8, bottom: 32 };
-        const vw = window.innerWidth || 1200;
-        const vh = window.innerHeight || 800;
-        menuEl.style.left = '0px';
-        menuEl.style.top = '0px';
-        const mw = menuEl.offsetWidth || 190;
-        const mh = menuEl.offsetHeight || 160;
         let left = Math.min(rect.right - mw, vw - mw - 8);
         if (left < 8) left = Math.max(8, rect.left);
         let top = rect.bottom + 4;
@@ -642,6 +2087,28 @@
         menuEl.style.top = Math.round(top) + 'px';
       }
 
+      function positionSubmenu(subEl, triggerEl) {
+        const vw = window.innerWidth || 1200;
+        const vh = window.innerHeight || 800;
+        subEl.style.left = '0px';
+        subEl.style.top = '0px';
+        const sw = subEl.offsetWidth || 184;
+        const sh = subEl.offsetHeight || 120;
+        const rect = triggerEl && typeof triggerEl.getBoundingClientRect === 'function'
+          ? triggerEl.getBoundingClientRect()
+          : { left: 200, right: 200, top: 40, bottom: 68 };
+        let left = rect.right + 2;
+        if (left + sw > vw - 8) {
+          left = Math.max(8, rect.left - sw - 2);
+        }
+        let top = rect.top - 4;
+        if (top + sh > vh - 8) {
+          top = Math.max(8, vh - sh - 8);
+        }
+        subEl.style.left = Math.round(left) + 'px';
+        subEl.style.top = Math.round(top) + 'px';
+      }
+
       function openProjectMenu(projectId, anchorEl, rowEl) {
         if (openMenu && openMenu.type === 'project' && openMenu.id === projectId) {
           closeMenu();
@@ -650,6 +2117,7 @@
         closeMenu();
         const curCatId = poConfig.projectCategory[projectId] || '';
         const isHib = poConfig.hibernatedProjectIds.includes(projectId);
+        const nativeCaps = getProjectNativeCapabilities(projectId);
         const menu = document.createElement('div');
         menu.id = 'ag-po-menu';
         menu.setAttribute('role', 'menu');
@@ -659,6 +2127,10 @@
           '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5L6.5 11.5L12.5 4.5"/></svg>';
         const plusSvg =
           '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M8 3.5v9M3.5 8h9"/></svg>';
+        const settingsSvg =
+          '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="2.2"/><path d="M13.2 8a5.2 5.2 0 0 0-.08-.9l1.38-1.08-1.3-2.25-1.66.62a5.2 5.2 0 0 0-1.56-.9L9.7 1.75H7.1l-.28 1.74a5.2 5.2 0 0 0-1.56.9l-1.66-.62-1.3 2.25L3.68 7.1a5.2 5.2 0 0 0 0 1.8L2.3 9.98l1.3 2.25 1.66-.62c.47.38 1 .69 1.56.9l.28 1.74h2.6l.28-1.74c.56-.21 1.09-.52 1.56-.9l1.66.62 1.3-2.25-1.38-1.08c.05-.3.08-.6.08-.9z"/></svg>';
+        const finderSvg =
+          '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h2.8l1.4 1.5h4.8A1.5 1.5 0 0 1 14 6v5.5A1.5 1.5 0 0 1 12.5 13h-9A1.5 1.5 0 0 1 2 11.5v-7z"/><path d="M7.5 9.5L11 6M8.5 6H11v2.5"/></svg>';
         const sleepSvg =
           '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12.5 9.8A5.2 5.2 0 1 1 6.2 3.5a4.1 4.1 0 0 0 6.3 6.3z"/></svg>';
         const restoreSvg =
@@ -695,6 +2167,30 @@
           '<span class="ag-po-menu-label">新建分类并移入…</span>' +
           '</button>' +
           '<div class="ag-po-menu-div"></div>';
+
+        if (nativeCaps.canSettings || nativeCaps.canReveal) {
+          if (nativeCaps.canSettings) {
+            html +=
+              '<button type="button" class="ag-po-menu-item" data-act="project-settings">' +
+              '<span class="ag-po-menu-check">' +
+              settingsSvg +
+              '</span>' +
+              '<span class="ag-po-menu-label">项目设置</span>' +
+              '</button>';
+          }
+          if (nativeCaps.canReveal) {
+            html +=
+              '<button type="button" class="ag-po-menu-item" data-act="reveal-finder">' +
+              '<span class="ag-po-menu-check">' +
+              finderSvg +
+              '</span>' +
+              '<span class="ag-po-menu-label">' +
+              escHtml(getRevealInFileManagerLabel()) +
+              '</span>' +
+              '</button>';
+          }
+          html += '<div class="ag-po-menu-div"></div>';
+        }
 
         if (isHib) {
           html +=
@@ -733,6 +2229,10 @@
             applyHostMode();
             renderOrganizer();
             focusInlineInput('ag-po-create-input');
+          } else if (act === 'project-settings') {
+            openNativeProjectSettings(projectId);
+          } else if (act === 'reveal-finder') {
+            revealProjectInFinder(projectId, nativeCaps.revealUris, nativeCaps.revealFn);
           } else if (act === 'hibernate') {
             hibernateProject(projectId);
           } else if (act === 'restore') {
@@ -810,6 +2310,456 @@
         openMenu = { type: 'category', id: catId, anchorEl, rowEl };
       }
 
+      const CONV_MENU_ICONS = {
+        rename:
+          '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M11.3 2.5a1.5 1.5 0 0 1 2.1 2.1l-7.5 7.5-2.9.8.8-2.9 7.5-7.5z"/></svg>',
+        pin:
+          '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9.8 2.5l3.7 3.7-1.4 1.4-1-.4-2.5 2.5.4 1.8-1.2 1.2-2.2-2.2-3 3-.6-.6 3-3-2.2-2.2 1.2-1.2 1.8.4 2.5-2.5-.4-1 1.4-1.4z"/></svg>',
+        unpin:
+          '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.2 2.2l11.6 11.6M9.8 2.5l3.7 3.7-1.4 1.4-1-.4-1.5 1.5M6.1 9.9l-3.5 3.5M4.6 6.7l1.2-1.2 1.8.4"/></svg>',
+        read:
+          '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 3.5h11v8h-6.5l-3 2v-2h-1.5z"/><path d="M5.5 7.6l1.7 1.7 3.3-3.4"/></svg>',
+        unread:
+          '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9.8 3.5H2.5v8H4v2l3-2h6.5V7"/><circle cx="12.6" cy="3.8" r="1.8" fill="currentColor" stroke="none"/></svg>',
+        copy:
+          '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="5.5" y="5.5" width="8" height="8" rx="1.4"/><path d="M10.5 5.5V3.9A1.4 1.4 0 0 0 9.1 2.5H3.9A1.4 1.4 0 0 0 2.5 3.9v5.2a1.4 1.4 0 0 0 1.4 1.4h1.6"/></svg>',
+        fork:
+          '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="4.5" cy="3.5" r="1.5"/><circle cx="11.5" cy="3.5" r="1.5"/><circle cx="8" cy="12.5" r="1.5"/><path d="M4.5 5v1.5A2.5 2.5 0 0 0 7 9h2a2.5 2.5 0 0 0 2.5-2.5V5M8 9v2"/></svg>',
+        split:
+          '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2.2" y="2.8" width="11.6" height="10.4" rx="1.5"/><path d="M8 2.8v10.4"/></svg>',
+        stop:
+          '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="5.5"/><rect x="6" y="6" width="4" height="4" rx="0.6" fill="currentColor" stroke="none"/></svg>',
+        archive:
+          '<svg width="13" height="13" viewBox="0 -960 960 960" fill="currentColor"><path d="M480-256.16L626.15-402.31L584-444.46l-74,74v-178H450v178l-74-74l-42.15,42.15L480-256.16ZM200-643.85v431.54q0,5.39 3.46,8.85t8.85,3.46H747.69q5.39,0 8.85-3.46t3.46-8.85V-643.85H200ZM215.39-140q-29.92,0-52.65-22.73T140-215.39V-679.77q0-12.85 4.12-24.5t12.35-21.5l56.15-67.92q9.85-12.85 24.62-19.58T268.46-820h422.3q16.46,0 31.42,6.73T747-793.69L803.54-725q8.23,9.85 12.35,21.69T820-678.61v463.23q0,29.92-22.73,52.65T744.61-140H215.39Zm0.23-563.84H744l-43.62-51.92q-1.92-1.92-4.42-3.08T690.77-760H268.85q-2.69,0-5.19,1.15t-4.42,3.08l-43.62,51.92Z"/></svg>',
+        delete:
+          '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.8 4.2h10.4M6 4.2V3a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v1.2M4.3 4.2l.6 8.3A1.2 1.2 0 0 0 6.1 13.6h3.8a1.2 1.2 0 0 0 1.2-1.1l.6-8.3"/></svg>',
+        chev:
+          '<svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5L10.5 8 6 12.5"/></svg>'
+      };
+
+      function resolveConversationRecord(convId) {
+        if (!convId) return { conv: null, projectName: '' };
+        const list = buildEffectiveConversations();
+        let conv = list.find((c) => c && c.id === convId) || null;
+        const sum = getReduxSummary(convId);
+        if (!conv && sum) {
+          conv = {
+            id: convId,
+            projectId: (sum.trajectoryMetadata && sum.trajectoryMetadata.projectId) || '',
+            title: (sum.annotations && sum.annotations.title) || sum.summary || '未命名对话',
+            archived: Boolean(sum.annotations && sum.annotations.archived),
+            pinned: Boolean(sum.annotations && sum.annotations.pinned),
+            runState: sum.status === 2 ? 'RUN_STATE_RUNNING' : 'RUN_STATE_IDLE',
+            isUnread: isConversationUnread(convId, sum, getActiveConversationId())
+          };
+        }
+        const pid = (conv && conv.projectId) || (sum && sum.trajectoryMetadata && sum.trajectoryMetadata.projectId) || '';
+        const pState = pid ? getNativeProjectState(pid) : null;
+        const projectName =
+          (pid && poConfig.projectNames[pid]) ||
+          (pState && pState.project && pState.project.name) ||
+          '';
+        return { conv, projectName, sum };
+      }
+
+      function isConversationArchivingSupported() {
+        try {
+          const registry = findFeatureRegistry();
+          const cfg = registry && typeof registry.get === 'function' ? registry.get('conversationArchiving') : null;
+          if (cfg && cfg.enabled === false) return false;
+        } catch {}
+        return true;
+      }
+
+      function buildConversationMenuItems(conv, projectName, sum) {
+        if (!conv || !conv.id) return [];
+        const cid = conv.id;
+        const pid = conv.projectId || '';
+        const readOnly = isConversationReadOnly(cid);
+        const isPinned = Boolean(conv.pinned);
+        const isUnread = Boolean(conv.isUnread);
+        const isRunning = isRunningState(conv.runState);
+        const canPinProject = Boolean(pid && pid !== 'outside-of-project' && findStorageService());
+        const isProjectPinned = canPinProject && getPinnedProjectIds().includes(pid);
+        const items = [];
+
+        items.push({
+          id: 'rename',
+          label: '重命名',
+          icon: CONV_MENU_ICONS.rename,
+          disabled: readOnly,
+          onClick: () => startConversationRename(cid)
+        });
+
+        items.push({
+          id: 'pin',
+          label: canPinProject ? (isPinned ? '取消置顶此会话' : '置顶此会话') : isPinned ? '取消固定' : '固定',
+          icon: isPinned ? CONV_MENU_ICONS.unpin : CONV_MENU_ICONS.pin,
+          disabled: readOnly,
+          onClick: () => {
+            void togglePinConversation(cid, !isPinned);
+          }
+        });
+
+        if (canPinProject) {
+          items.push({
+            id: 'pin-workspace',
+            label: isProjectPinned ? '取消置顶项目' : '置顶整个项目',
+            icon: isProjectPinned ? CONV_MENU_ICONS.unpin : CONV_MENU_ICONS.pin,
+            onClick: () => {
+              togglePinProject(pid);
+            }
+          });
+        }
+
+        items.push({
+          id: 'mark-read',
+          label: isUnread ? '标为已读' : '标为未读',
+          icon: isUnread ? CONV_MENU_ICONS.read : CONV_MENU_ICONS.unread,
+          disabled: !isUnread && readOnly,
+          onClick: () => {
+            if (isUnread) void markConversationRead(cid);
+            else void markConversationUnread(cid);
+          }
+        });
+
+        // Copy submenu
+        const copySub = [];
+        if (conv.title) {
+          copySub.push({
+            id: 'copy-0',
+            label: '对话名称',
+            onClick: () => copyTextToClipboard(conv.title)
+          });
+        }
+        copySub.push({
+          id: 'copy-1',
+          label: '会话 ID',
+          onClick: () => copyTextToClipboard(getNativeConversationId(cid))
+        });
+        const wsName = getConversationWorkspaceName(cid, sum);
+        if (wsName) {
+          copySub.push({
+            id: 'copy-ws',
+            label: '工作区名称',
+            onClick: () => copyTextToClipboard(wsName)
+          });
+        }
+        if (projectName) {
+          copySub.push({
+            id: 'copy-2',
+            label: '项目名称',
+            onClick: () => copyTextToClipboard(projectName)
+          });
+        }
+
+        // Fork submenu
+        let forkSub = [];
+        let forkingEnabled = true;
+        try {
+          const registry = findFeatureRegistry();
+          const cv = registry && typeof registry.get === 'function' ? registry.get('conversationView') : null;
+          if (cv && cv.conversationForkingEnabled === false) forkingEnabled = false;
+        } catch {}
+        const agent = findAgentService();
+        if (forkingEnabled && agent && typeof agent.forkConversation === 'function') {
+          forkSub.push({
+            id: 'fork-0',
+            label: '在当前文件夹派生分支',
+            onClick: () => {
+              void forkConversationAction(cid, 1);
+            }
+          });
+          if (canForkConversationInWorktree(cid, pid, sum)) {
+            forkSub.push({
+              id: 'fork-1',
+              label: '在新建 Git Worktree 中派生分支',
+              onClick: () => {
+                void forkConversationAction(cid, 2);
+              }
+            });
+          }
+        }
+
+        // Split submenu
+        const splitSub = getSplitMenuActions(cid);
+
+        if (copySub.length > 0 || forkSub.length > 0 || splitSub.length > 0) {
+          items.push({ type: 'separator', id: 'sep-1' });
+        }
+        if (copySub.length > 0) {
+          items.push({
+            id: 'copy',
+            type: 'submenu',
+            label: '复制',
+            icon: CONV_MENU_ICONS.copy,
+            items: copySub
+          });
+        }
+        if (forkSub.length > 0) {
+          items.push({
+            id: 'fork',
+            type: 'submenu',
+            label: '分叉',
+            icon: CONV_MENU_ICONS.fork,
+            items: forkSub
+          });
+        }
+        if (splitSub.length > 0) {
+          items.push({
+            id: 'split',
+            type: 'submenu',
+            label: '分屏',
+            icon: CONV_MENU_ICONS.split,
+            items: splitSub
+          });
+        }
+
+        items.push({ type: 'separator', id: 'sep-2' });
+
+        if (isRunning && agent && typeof agent.forceStopCascadeTree === 'function') {
+          items.push({
+            id: 'stop',
+            label: '停止',
+            icon: CONV_MENU_ICONS.stop,
+            disabled: readOnly,
+            onClick: () => {
+              void stopConversation(cid);
+            }
+          });
+        }
+
+        if (isConversationArchivingSupported()) {
+          items.push({
+            id: 'archive',
+            label: '归档',
+            icon: CONV_MENU_ICONS.archive,
+            disabled: readOnly,
+            onClick: () => {
+              void archiveConversation(cid, pid);
+            }
+          });
+        }
+
+        items.push({
+          id: 'delete',
+          label: '删除',
+          icon: CONV_MENU_ICONS.delete,
+          destructive: true,
+          disabled: readOnly,
+          onClick: () => openDeleteConfirmDialog(conv)
+        });
+
+        return items;
+      }
+
+      function shouldUseNativeContextMenu() {
+        if (!window.electronNative || typeof window.electronNative.showContextMenu !== 'function') return false;
+        try {
+          const registry = findFeatureRegistry();
+          const cms = registry && typeof registry.get === 'function' ? registry.get('contextMenuSystem') : null;
+          if (cms && (cms.enabled === false || cms.useNativeMenu === false)) return false;
+        } catch {}
+        return true;
+      }
+
+      function serializeNativeContextMenuItems(items, cbMap, prefix = 'agpo') {
+        return items.map((it, idx) => {
+          const id = it.id || prefix + '-' + idx;
+          if (it.type === 'separator') {
+            return { id, type: 'separator' };
+          }
+          if (typeof it.onClick === 'function' && !it.disabled) {
+            cbMap.set(id, it.onClick);
+          }
+          const out = {
+            id,
+            label: it.label,
+            type: it.type === 'submenu' ? 'submenu' : it.type === 'checkbox' ? 'checkbox' : 'normal',
+            disabled: Boolean(it.disabled)
+          };
+          if (it.checked !== undefined) out.checked = Boolean(it.checked);
+          if (it.accelerator) out.accelerator = it.accelerator;
+          if (Array.isArray(it.items) && it.items.length > 0) {
+            out.submenu = serializeNativeContextMenuItems(it.items, cbMap, id + '-sub');
+          }
+          return out;
+        });
+      }
+
+      function openNativeElectronContextMenu(items, rowEl) {
+        const cbMap = new Map();
+        const serialized = serializeNativeContextMenuItems(items, cbMap);
+        if (rowEl) rowEl.setAttribute('data-menu-open', '1');
+        try {
+          const promise = window.electronNative.showContextMenu(serialized);
+          Promise.resolve(promise)
+            .then((selectedId) => {
+              if (rowEl) rowEl.removeAttribute('data-menu-open');
+              if (selectedId && cbMap.has(selectedId)) {
+                try {
+                  cbMap.get(selectedId)();
+                } catch {}
+              }
+            })
+            .catch(() => {
+              if (rowEl) rowEl.removeAttribute('data-menu-open');
+            });
+          return true;
+        } catch {
+          if (rowEl) rowEl.removeAttribute('data-menu-open');
+          return false;
+        }
+      }
+
+      function openConversationSubmenu(parentItem, triggerEl) {
+        if (!parentItem || !Array.isArray(parentItem.items) || parentItem.items.length === 0) return;
+        if (submenuCloseTimer) {
+          clearTimeout(submenuCloseTimer);
+          submenuCloseTimer = null;
+        }
+        if (activeSubmenuParentId === parentItem.id && document.getElementById('ag-po-submenu')) {
+          return;
+        }
+        closeSubmenu();
+        activeSubmenuParentId = parentItem.id;
+        if (triggerEl) triggerEl.setAttribute('data-sub-open', '1');
+
+        const sub = document.createElement('div');
+        sub.id = 'ag-po-submenu';
+        sub.setAttribute('role', 'menu');
+        sub.setAttribute('data-ag-i18n-ignore', '1');
+        const subMap = new Map();
+        let html = '';
+        for (let i = 0; i < parentItem.items.length; i++) {
+          const it = parentItem.items[i];
+          if (it.type === 'separator') {
+            html += '<div class="ag-po-menu-div"></div>';
+            continue;
+          }
+          const subId = it.id || 'sub-' + i;
+          subMap.set(subId, it);
+          html +=
+            '<button type="button" class="ag-po-menu-item" data-sub-act="' +
+            escHtml(subId) +
+            '"' +
+            (it.destructive ? ' data-danger="1"' : '') +
+            (it.disabled ? ' disabled' : '') +
+            '>' +
+            '<span class="ag-po-menu-label">' +
+            escHtml(it.label) +
+            '</span>' +
+            '</button>';
+        }
+        sub.innerHTML = html;
+        sub.addEventListener('mouseenter', () => {
+          if (submenuCloseTimer) {
+            clearTimeout(submenuCloseTimer);
+            submenuCloseTimer = null;
+          }
+        });
+        sub.addEventListener('mouseleave', () => {
+          if (submenuCloseTimer) clearTimeout(submenuCloseTimer);
+          submenuCloseTimer = setTimeout(() => {
+            closeSubmenu();
+          }, 180);
+        });
+        sub.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          const btn = ev.target && ev.target.closest ? ev.target.closest('[data-sub-act]') : null;
+          if (!btn || btn.disabled) return;
+          const it = subMap.get(btn.getAttribute('data-sub-act') || '');
+          closeMenu();
+          if (it && typeof it.onClick === 'function') it.onClick();
+        });
+        document.body.appendChild(sub);
+        positionSubmenu(sub, triggerEl);
+      }
+
+      function openConversationMenu(convId, { anchorEl = null, rowEl = null, point = null, preferNative = false } = {}) {
+        if (!preferNative && openMenu && openMenu.type === 'conversation' && openMenu.id === convId) {
+          closeMenu();
+          return;
+        }
+        closeMenu();
+        const { conv, projectName, sum } = resolveConversationRecord(convId);
+        if (!conv) return;
+        const items = buildConversationMenuItems(conv, projectName, sum);
+        if (items.length === 0) return;
+
+        if (preferNative && shouldUseNativeContextMenu()) {
+          if (openNativeElectronContextMenu(items, rowEl)) return;
+        }
+
+        const menu = document.createElement('div');
+        menu.id = 'ag-po-menu';
+        menu.setAttribute('role', 'menu');
+        menu.setAttribute('data-ag-i18n-ignore', '1');
+
+        const itemMap = new Map();
+        let html = '';
+        for (let i = 0; i < items.length; i++) {
+          const it = items[i];
+          if (it.type === 'separator') {
+            html += '<div class="ag-po-menu-div"></div>';
+            continue;
+          }
+          const itemId = it.id || 'item-' + i;
+          itemMap.set(itemId, it);
+          const hasSub = it.type === 'submenu' && Array.isArray(it.items) && it.items.length > 0;
+          html +=
+            '<button type="button" class="ag-po-menu-item" data-conv-act="' +
+            escHtml(itemId) +
+            '"' +
+            (hasSub ? ' data-has-sub="1"' : '') +
+            (it.destructive ? ' data-danger="1"' : '') +
+            (it.disabled ? ' disabled' : '') +
+            '>' +
+            '<span class="ag-po-menu-icon">' +
+            (it.icon || '') +
+            '</span>' +
+            '<span class="ag-po-menu-label">' +
+            escHtml(it.label) +
+            '</span>' +
+            (hasSub ? '<span class="ag-po-menu-sub-arrow">' + CONV_MENU_ICONS.chev + '</span>' : '') +
+            '</button>';
+        }
+        menu.innerHTML = html;
+
+        menu.addEventListener('mouseover', (ev) => {
+          const btn = ev.target && ev.target.closest ? ev.target.closest('[data-conv-act]') : null;
+          if (!btn) return;
+          const it = itemMap.get(btn.getAttribute('data-conv-act') || '');
+          if (it && it.type === 'submenu' && Array.isArray(it.items) && it.items.length > 0) {
+            openConversationSubmenu(it, btn);
+          } else if (activeSubmenuParentId) {
+            if (submenuCloseTimer) clearTimeout(submenuCloseTimer);
+            submenuCloseTimer = setTimeout(() => {
+              closeSubmenu();
+            }, 140);
+          }
+        });
+
+        menu.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          const btn = ev.target && ev.target.closest ? ev.target.closest('[data-conv-act]') : null;
+          if (!btn || btn.disabled) return;
+          const it = itemMap.get(btn.getAttribute('data-conv-act') || '');
+          if (!it) return;
+          if (it.type === 'submenu' && Array.isArray(it.items) && it.items.length > 0) {
+            openConversationSubmenu(it, btn);
+            return;
+          }
+          closeMenu();
+          if (typeof it.onClick === 'function') it.onClick();
+        });
+
+        if (rowEl) rowEl.setAttribute('data-menu-open', '1');
+        document.body.appendChild(menu);
+        positionMenu(menu, anchorEl, rowEl, point);
+        openMenu = { type: 'conversation', id: convId, anchorEl, rowEl };
+      }
+
       function focusInlineInput(id, selectAll = false) {
         requestAnimationFrame(() => {
           const inp = document.getElementById(id);
@@ -824,22 +2774,45 @@
       const SVG_CHEV =
         '<svg class="ag-po-chev" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4l4 4-4 4"/></svg>';
       const SVG_CAT_FOLDER =
-        '<svg class="ag-po-cat-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h2.7l1.3 1.5h5A1.5 1.5 0 0 1 14 6v6a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 12V4.5z"/></svg>';
+        '<svg class="ag-po-cat-icon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M1.75 4.25A1.75 1.75 0 0 1 3.5 2.5h2.55c.44 0 .86.17 1.17.48l.9.9c.14.14.33.22.53.22H12.5A1.75 1.75 0 0 1 14.25 5.85v6.4A1.75 1.75 0 0 1 12.5 14h-9A1.75 1.75 0 0 1 1.75 12.25v-8z"/></svg>';
       const SVG_PROJ_FOLDER =
-        '<svg class="ag-po-proj-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.2 4.6A1.4 1.4 0 0 1 3.6 3.2h2.5l1.2 1.3h5.1a1.4 1.4 0 0 1 1.4 1.4v5.7a1.4 1.4 0 0 1-1.4 1.4H3.6a1.4 1.4 0 0 1-1.4-1.4V4.6z"/></svg>';
+        '<svg class="ag-po-proj-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.2 13.4 5.2v5.6L8 13.8 2.6 10.8V5.2L8 2.2Z"/><path d="M2.6 5.2 8 8.1l5.4-2.9M8 8.1v5.7"/></svg>';
       const SVG_PLUS =
         '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M8 3.2v9.6M3.2 8h9.6"/></svg>';
       const SVG_MORE =
         '<svg width="13" height="13" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><circle cx="3.5" cy="8" r="1.2"/><circle cx="8" cy="8" r="1.2"/><circle cx="12.5" cy="8" r="1.2"/></svg>';
+      const SVG_MORE_VERT =
+        '<svg width="14" height="14" viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true"><path d="M480-189.23q-24.75 0-42.37-17.62T420-249.23t17.62-42.37T480-309.23t42.37 17.62T540-249.23t-17.62 42.37T480-189.23ZM480-420q-24.75 0-42.37-17.62T420-480t17.62-42.37T480-540t42.37 17.62T540-480t-17.62 42.37T480-420Zm0-230.77q-24.75 0-42.37-17.62T420-710.77t17.62-42.37T480-770.77t42.37 17.62T540-710.77t-17.62 42.37T480-650.77Z"/></svg>';
       const SVG_REFRESH =
         '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.67M13.5 2.5v2.8h-2.8"/></svg>';
 
       function renderProjectNode(proj, { isHibernated = false, origCatName = '', activeConvId = '' } = {}) {
         const expanded = poConfig.expandedProjectIds.includes(proj.id);
         const containsActive = Boolean(activeConvId && (proj.convs || []).some((c) => c.id === activeConvId));
-        const rel = proj.hasRunning ? '运行中' : formatRelTime(proj.lastUpdateMs);
         const chevHtml = SVG_CHEV.replace('class="ag-po-chev"', 'class="ag-po-chev" data-open="' + (expanded ? '1' : '0') + '"');
         const subText = isHibernated && origCatName ? '原属：' + origCatName : '';
+        const runBadgeState = proj.runBadgeState || '';
+
+        let metaHtml = '';
+        if (proj.hasRunning) {
+          metaHtml =
+            '<span class="ag-po-dot" data-state="running"></span>' +
+            '<span class="ag-po-status-text" data-state="running">' +
+            escHtml(proj.runningCount > 1 ? proj.runningCount + ' 运行中' : '运行中') +
+            '</span>' +
+            (proj.hasCompleted
+              ? '<span class="ag-po-dot" data-state="completed" title="另有已完成的对话"></span>'
+              : '');
+        } else if (proj.hasCompleted) {
+          metaHtml =
+            '<span class="ag-po-dot" data-state="completed"></span>' +
+            '<span class="ag-po-status-text" data-state="completed">' +
+            escHtml(proj.completedCount > 1 ? proj.completedCount + ' 已完成' : '已完成') +
+            '</span>';
+        } else {
+          const rel = formatRelTime(proj.lastUpdateMs);
+          metaHtml = '<span>' + escHtml(rel || (proj.totalCount ? proj.totalCount + ' 条' : '')) + '</span>';
+        }
 
         let html =
           '<div class="ag-po-proj" data-project-id="' +
@@ -847,7 +2820,10 @@
           '">' +
           '<div class="ag-po-proj-head" data-proj-toggle="' +
           escHtml(proj.id) +
+          '" data-open="' +
+          (expanded ? '1' : '0') +
           '"' +
+          (runBadgeState ? ' data-run-state="' + runBadgeState + '"' : '') +
           (containsActive ? ' data-contains-active="1"' : '') +
           (subText ? ' data-has-sub="1"' : '') +
           '>' +
@@ -862,10 +2838,7 @@
           (subText ? '<span class="ag-po-proj-sub">' + escHtml(subText) + '</span>' : '') +
           '</div>' +
           '<span class="ag-po-proj-meta">' +
-          (proj.hasRunning ? '<span class="ag-po-dot" data-state="running"></span>' : '') +
-          '<span>' +
-          escHtml(rel || (proj.totalCount ? proj.totalCount + ' 条' : '')) +
-          '</span>' +
+          metaHtml +
           '</span>' +
           '<span class="ag-po-proj-actions">';
 
@@ -883,7 +2856,7 @@
           '</button>' +
           '<button type="button" class="ag-po-mini-btn" data-proj-menu="' +
           escHtml(proj.id) +
-          '" title="归类 / 休眠">' +
+          '" title="项目操作">' +
           SVG_MORE +
           '</button>' +
           '</span>' +
@@ -902,17 +2875,39 @@
           } else {
             for (let i = 0; i < visibleConvs.length; i++) {
               const c = visibleConvs[i];
+              if (renamingConvId === c.id) {
+                html +=
+                  '<form class="ag-po-inline-form ag-po-conv-rename-form" id="ag-po-conv-rename-form" data-rename-conv-id="' +
+                  escHtml(c.id) +
+                  '">' +
+                  '<input type="text" id="ag-po-conv-rename-input" class="ag-po-inline-input" maxlength="200" autocomplete="off" spellcheck="false" value="' +
+                  escHtml(c.title) +
+                  '" />' +
+                  '<button type="submit" class="ag-po-inline-ok">保存</button>' +
+                  '<button type="button" class="ag-po-inline-cancel" data-po-cancel-conv-rename="1">取消</button>' +
+                  '</form>';
+                continue;
+              }
               const isAct = activeConvId && c.id === activeConvId;
-              const dotState =
-                c.runState === 'RUN_STATE_RUNNING' ? 'running' : c.pinned ? 'pinned' : 'idle';
-              const cTime = c.runState === 'RUN_STATE_RUNNING' ? '进行中' : formatRelTime(c.updateTimeMs);
+              const convRunState = isRunningState(c.runState) ? 'running' : c.isCompleted ? 'completed' : '';
+              const dotState = convRunState || (c.pinned ? 'pinned' : c.isUnread ? 'unread' : 'idle');
+              const cTime =
+                convRunState === 'running'
+                  ? '运行中'
+                  : convRunState === 'completed'
+                    ? '已完成'
+                    : formatRelTime(c.updateTimeMs);
               html +=
-                '<a class="ag-po-conv" href="/c/' +
-                escHtml(c.id) +
-                '" data-conv-id="' +
+                '<div class="ag-po-conv" data-conv-id="' +
                 escHtml(c.id) +
                 '" data-active="' +
                 (isAct ? '1' : '0') +
+                '"' +
+                (convRunState ? ' data-run-state="' + convRunState + '"' : '') +
+                (c.pinned ? ' data-pinned="1"' : '') +
+                (c.isUnread && !convRunState ? ' data-unread="1"' : '') +
+                ' data-conv-project="' +
+                escHtml(c.projectId || proj.id) +
                 '" title="' +
                 escHtml(c.title) +
                 '">' +
@@ -923,7 +2918,14 @@
                 escHtml(c.title) +
                 '</span>' +
                 (cTime ? '<span class="ag-po-conv-time">' + escHtml(cTime) + '</span>' : '') +
-                '</a>';
+                '<span class="ag-po-conv-actions">' +
+                '<button type="button" class="ag-po-mini-btn" data-conv-menu="' +
+                escHtml(c.id) +
+                '" title="更多选项" aria-label="更多选项">' +
+                SVG_MORE_VERT +
+                '</button>' +
+                '</span>' +
+                '</div>';
             }
             if (allConvs.length > CONV_DEFAULT_LIMIT) {
               const rest = allConvs.length - CONV_DEFAULT_LIMIT;
@@ -942,11 +2944,56 @@
         return html;
       }
 
+      function renderCategoryStatusHtml(items, hideOnHover) {
+        let runningCount = 0;
+        let completedCount = 0;
+        for (let i = 0; i < items.length; i++) {
+          runningCount += items[i].runningCount || 0;
+          completedCount += items[i].completedCount || 0;
+        }
+        const catRunState = runningCount > 0 ? 'running' : completedCount > 0 ? 'completed' : '';
+        if (!catRunState) return { catRunState: '', statusHtml: '' };
+        const hideAttr = hideOnHover ? ' data-hide-on-hover="1"' : '';
+        let statusHtml = '';
+        if (runningCount > 0 && completedCount > 0) {
+          statusHtml =
+            '<span class="ag-po-cat-status" data-state="running"' +
+            hideAttr +
+            '>' +
+            '<span class="ag-po-dot" data-state="running"></span>' +
+            '<span class="ag-po-dot" data-state="completed"></span>' +
+            '<span>' +
+            runningCount +
+            '跑·' +
+            completedCount +
+            '完</span></span>';
+        } else if (runningCount > 0) {
+          statusHtml =
+            '<span class="ag-po-cat-status" data-state="running"' +
+            hideAttr +
+            '>' +
+            '<span class="ag-po-dot" data-state="running"></span>' +
+            '<span>' +
+            (runningCount > 1 ? runningCount + ' 运行中' : '运行中') +
+            '</span></span>';
+        } else {
+          statusHtml =
+            '<span class="ag-po-cat-status" data-state="completed"' +
+            hideAttr +
+            '>' +
+            '<span class="ag-po-dot" data-state="completed"></span>' +
+            '<span>' +
+            (completedCount > 1 ? completedCount + ' 已完成' : '已完成') +
+            '</span></span>';
+        }
+        return { catRunState, statusHtml };
+      }
+
       function renderToolbar(hibCount) {
         const bar = document.getElementById('ag-project-organizer-bar');
         if (!bar) return;
         const mode = poConfig.viewMode;
-        bar.innerHTML =
+        const nextBarHtml =
           '<div class="ag-po-tabs" role="tablist">' +
           '<button type="button" class="ag-po-tab" role="tab" data-po-tab="categories" data-active="' +
           (mode === 'categories' ? '1' : '0') +
@@ -965,20 +3012,28 @@
           SVG_PLUS +
           '</button>' +
           '<button type="button" id="ag-po-refresh-btn" class="ag-po-icon-btn' +
-          (isRefreshing ? ' is-spinning' : '') +
+          (isRefreshing && refreshIsManual ? ' is-spinning' : '') +
           '" title="刷新项目与会话时间">' +
           SVG_REFRESH +
           '</button>' +
           '</div>';
+        if (nextBarHtml === lastRenderedBarHtml && bar.innerHTML) return;
+        lastRenderedBarHtml = nextBarHtml;
+        bar.innerHTML = nextBarHtml;
       }
 
-      function renderOrganizer() {
+      function renderOrganizer(opts = {}) {
         if (disposed) return;
+        const fromSilentRefresh = Boolean(opts && opts.fromSilentRefresh);
+        if (fromSilentRefresh && (creatingCategory || renamingCatId || renamingConvId)) return;
         const body = document.getElementById('ag-project-organizer-body');
         const bar = document.getElementById('ag-project-organizer-bar');
         if (!body || !bar) return;
 
-        const catalog = buildProjectCatalog();
+        const effectiveConvs = Array.isArray(opts && opts.precomputedConvs)
+          ? opts.precomputedConvs
+          : buildEffectiveConversations();
+        const catalog = buildProjectCatalog(effectiveConvs);
         const hibSet = new Set(poConfig.hibernatedProjectIds);
         const activeProjects = [];
         const hibernatedProjects = [];
@@ -996,6 +3051,7 @@
 
         const prevScroll = body.scrollTop || 0;
         const activeConvId = getActiveConversationId();
+        lastLiveSig = buildLiveSignature(effectiveConvs, activeConvId);
         const catNameById = new Map(poConfig.categories.map((c) => [c.id, c.name]));
 
         let html = '';
@@ -1042,6 +3098,7 @@
             const items = sortProjects(byCat.get(cat.id) || []);
             const isOpen = !cat.collapsed;
             const chevHtml = SVG_CHEV.replace('class="ag-po-chev"', 'class="ag-po-chev" data-open="' + (isOpen ? '1' : '0') + '"');
+            const { catRunState, statusHtml } = renderCategoryStatusHtml(items, true);
 
             html += '<div class="ag-po-cat" data-cat-id="' + escHtml(cat.id) + '">';
             if (renamingCatId === cat.id) {
@@ -1059,7 +3116,11 @@
               html +=
                 '<div class="ag-po-cat-head" data-cat-toggle="' +
                 escHtml(cat.id) +
-                '">' +
+                '" data-open="' +
+                (isOpen ? '1' : '0') +
+                '"' +
+                (catRunState ? ' data-run-state="' + catRunState + '"' : '') +
+                '>' +
                 chevHtml +
                 SVG_CAT_FOLDER +
                 '<span class="ag-po-cat-name" title="' +
@@ -1067,6 +3128,7 @@
                 '">' +
                 escHtml(cat.name) +
                 '</span>' +
+                statusHtml +
                 '<span class="ag-po-cat-count" data-hide-on-hover="1">' +
                 items.length +
                 '</span>' +
@@ -1099,11 +3161,17 @@
             const sortedUncat = sortProjects(uncat);
             const isOpen = !poConfig.uncategorizedCollapsed;
             const chevHtml = SVG_CHEV.replace('class="ag-po-chev"', 'class="ag-po-chev" data-open="' + (isOpen ? '1' : '0') + '"');
+            const { catRunState, statusHtml } = renderCategoryStatusHtml(sortedUncat, false);
             html +=
               '<div class="ag-po-cat" data-uncat="1">' +
-              '<div class="ag-po-cat-head" data-cat-toggle="__uncat__">' +
+              '<div class="ag-po-cat-head" data-cat-toggle="__uncat__" data-open="' +
+              (isOpen ? '1' : '0') +
+              '"' +
+              (catRunState ? ' data-run-state="' + catRunState + '"' : '') +
+              '>' +
               chevHtml +
               '<span class="ag-po-cat-name">未分类</span>' +
+              statusHtml +
               '<span class="ag-po-cat-count">' +
               sortedUncat.length +
               '</span>' +
@@ -1139,6 +3207,8 @@
           }
         }
 
+        if (html === lastRenderedBodyHtml && body.innerHTML) return;
+        lastRenderedBodyHtml = html;
         body.innerHTML = html;
         body.scrollTop = prevScroll;
       }
@@ -1210,20 +3280,61 @@
             renamingCatId = '';
             renameCategory(catId, inp ? inp.value : '');
             renderOrganizer();
+            return;
+          }
+          const convRenameForm = ev.target && ev.target.id === 'ag-po-conv-rename-form' ? ev.target : null;
+          if (convRenameForm) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            const inp = document.getElementById('ag-po-conv-rename-input');
+            const convId = convRenameForm.getAttribute('data-rename-conv-id') || '';
+            const nextTitle = inp ? inp.value : '';
+            renamingConvId = '';
+            void renameConversation(convId, nextTitle);
+            renderOrganizer();
           }
         });
 
         body.addEventListener('keydown', (ev) => {
           if (ev.key === 'Escape') {
-            if (creatingCategory || renamingCatId) {
+            if (creatingCategory || renamingCatId || renamingConvId) {
               ev.preventDefault();
               ev.stopPropagation();
               creatingCategory = false;
               createAssignProjectId = '';
               renamingCatId = '';
+              renamingConvId = '';
               renderOrganizer();
             }
           }
+        });
+
+        body.addEventListener('contextmenu', (ev) => {
+          const target = ev.target;
+          if (!target || !target.closest) return;
+          if (target.closest('#ag-po-conv-rename-form')) return;
+          const convRow = target.closest('.ag-po-conv[data-conv-id]');
+          if (!convRow) return;
+          ev.preventDefault();
+          ev.stopPropagation();
+          const cid = convRow.getAttribute('data-conv-id') || '';
+          openConversationMenu(cid, {
+            rowEl: convRow,
+            point: { x: ev.clientX, y: ev.clientY },
+            preferNative: true
+          });
+        });
+
+        body.addEventListener('dblclick', (ev) => {
+          const target = ev.target;
+          if (!target || !target.closest) return;
+          if (target.closest('.ag-po-conv-actions') || target.closest('.ag-po-inline-form')) return;
+          const convRow = target.closest('.ag-po-conv[data-conv-id]');
+          if (!convRow) return;
+          ev.preventDefault();
+          ev.stopPropagation();
+          const cid = convRow.getAttribute('data-conv-id') || '';
+          startConversationRename(cid);
         });
 
         body.addEventListener('click', (ev) => {
@@ -1243,6 +3354,26 @@
             ev.stopPropagation();
             renamingCatId = '';
             renderOrganizer();
+            return;
+          }
+          if (target.closest('[data-po-cancel-conv-rename]')) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            renamingConvId = '';
+            renderOrganizer();
+            return;
+          }
+          if (target.closest('#ag-po-conv-rename-form')) {
+            return;
+          }
+
+          const convMenuBtn = target.closest('[data-conv-menu]');
+          if (convMenuBtn) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            const cid = convMenuBtn.getAttribute('data-conv-menu') || '';
+            const rowEl = convMenuBtn.closest('.ag-po-conv');
+            openConversationMenu(cid, { anchorEl: convMenuBtn, rowEl, preferNative: false });
             return;
           }
 
@@ -1327,6 +3458,32 @@
         }, { passive: true });
       }
 
+      function attachNativeSidebarObserver(list) {
+        if (!list || typeof MutationObserver !== 'function') return;
+        if (nativeObservedEl === list && nativeSidebarObserver) return;
+        if (nativeSidebarObserver) {
+          try { nativeSidebarObserver.disconnect(); } catch {}
+          nativeSidebarObserver = null;
+        }
+        nativeObservedEl = list;
+        nativeSidebarObserver = new MutationObserver(() => {
+          if (disposed || document.hidden || poConfig.viewMode === 'native') return;
+          if (nativeObsTimer) return;
+          nativeObsTimer = setTimeout(() => {
+            nativeObsTimer = null;
+            liveProbeTick(true);
+          }, 120);
+        });
+        try {
+          nativeSidebarObserver.observe(list, {
+            childList: true,
+            subtree: true,
+            attributes: true,
+            attributeFilter: ['data-testid', 'class', 'data-state']
+          });
+        } catch {}
+      }
+
       function ensureMounted() {
         if (disposed) return false;
         const list = document.querySelector('[data-testid="conversation-list-sidebar"]');
@@ -1361,10 +3518,13 @@
           freshlyMounted = true;
         }
 
+        attachNativeSidebarObserver(list);
         applyHostMode();
         if (freshlyMounted) {
+          lastRenderedBarHtml = '';
+          lastRenderedBodyHtml = '';
           renderOrganizer();
-          void fetchOrganizerData(false);
+          void fetchOrganizerData(true, { silent: conversations.length > 0 });
         }
         return true;
       }
@@ -1372,27 +3532,42 @@
       const onDocClick = (ev) => {
         if (!openMenu) return;
         const menu = document.getElementById('ag-po-menu');
+        const sub = document.getElementById('ag-po-submenu');
         if (menu && menu.contains(ev.target)) return;
+        if (sub && sub.contains(ev.target)) return;
         if (openMenu.anchorEl && openMenu.anchorEl.contains(ev.target)) return;
         closeMenu();
       };
 
       const onDocKeydown = (ev) => {
-        if (ev.key === 'Escape' && openMenu) {
-          closeMenu();
+        if (ev.key === 'Escape') {
+          if (document.getElementById('ag-po-confirm-backdrop')) {
+            closeDeleteConfirmDialog();
+            return;
+          }
+          if (openMenu) {
+            closeMenu();
+          }
         }
       };
 
       const onPopState = () => {
         if (disposed) return;
         lastPathname = window.location.pathname || '';
+        const curCid = getActiveConversationId();
+        if (curCid !== lastActiveConvId) {
+          acknowledgeActiveConversation(curCid, lastActiveConvId);
+          lastActiveConvId = curCid;
+        }
         renderOrganizer();
       };
 
       const onVisChange = () => {
         if (disposed || document.hidden) return;
+        onWindowBecameVisible();
         if (poConfig.viewMode !== 'native') {
-          void fetchOrganizerData(false);
+          liveProbeTick(false);
+          void fetchOrganizerData(true, { silent: true });
         }
       };
 
@@ -1401,6 +3576,8 @@
       window.addEventListener('popstate', onPopState);
       document.addEventListener('visibilitychange', onVisChange);
 
+      lastPathname = window.location.pathname || '';
+      lastActiveConvId = getActiveConversationId();
       ensureMounted();
 
       if (typeof MutationObserver === 'function') {
@@ -1416,30 +3593,35 @@
         } catch {}
       }
 
-      lastPathname = window.location.pathname || '';
       routeTimer = setInterval(() => {
         if (disposed) return;
         const cur = window.location.pathname || '';
         if (cur !== lastPathname) {
           lastPathname = cur;
+          const curCid = getActiveConversationId();
+          if (curCid !== lastActiveConvId) {
+            acknowledgeActiveConversation(curCid, lastActiveConvId);
+            lastActiveConvId = curCid;
+          }
           renderOrganizer();
           if (poConfig.viewMode !== 'native') {
-            void fetchOrganizerData(false);
+            void fetchOrganizerData(true, { silent: true });
           }
         }
-      }, 650);
+      }, 400);
 
-      refreshTimer = setInterval(() => {
-        if (disposed || document.hidden) return;
-        if (poConfig.viewMode !== 'native' && document.getElementById('ag-project-organizer-body')) {
-          void fetchOrganizerData(false);
-        }
-      }, REFRESH_INTERVAL_MS);
+      liveProbeTimer = setInterval(() => {
+        liveProbeTick(false);
+      }, LIVE_PROBE_INTERVAL_MS);
+
+      scheduleNextRefresh();
 
       if (Array.isArray(window.__ag_cleanup_fns)) {
         window.__ag_cleanup_fns.push(() => {
           disposed = true;
           closeMenu();
+          closeDeleteConfirmDialog();
+          localConvOverrides.clear();
           if (mountObserver) {
             try { mountObserver.disconnect(); } catch {}
             mountObserver = null;
@@ -1448,9 +3630,22 @@
             try { cancelAnimationFrame(mountRaf); } catch {}
             mountRaf = 0;
           }
+          if (nativeSidebarObserver) {
+            try { nativeSidebarObserver.disconnect(); } catch {}
+            nativeSidebarObserver = null;
+          }
+          nativeObservedEl = null;
+          if (nativeObsTimer) {
+            clearTimeout(nativeObsTimer);
+            nativeObsTimer = null;
+          }
           if (refreshTimer) {
-            clearInterval(refreshTimer);
+            clearTimeout(refreshTimer);
             refreshTimer = null;
+          }
+          if (liveProbeTimer) {
+            clearInterval(liveProbeTimer);
+            liveProbeTimer = null;
           }
           if (routeTimer) {
             clearInterval(routeTimer);

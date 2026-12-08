@@ -659,6 +659,19 @@
         return true;
       }
 
+      function isPaneDictating(pane) {
+        if (!pane || !pane.editor) return false;
+        const composer =
+          (pane.editor.closest && pane.editor.closest('#antigravity\\.agentSidePanelInputBox, .surface-composer, [data-testid="agent-input-box"]')) ||
+          pane.container;
+        if (!composer || !composer.querySelector) return false;
+        return Boolean(
+          composer.querySelector(
+            'button[aria-label="Stop recording"], button[aria-label="停止录音"], [data-testid="chat-composer-dictation-finalizing"], [data-tooltip-id="input-send-button-finalizing-tooltip"]'
+          )
+        );
+      }
+
       function isPaneGenerating(pane) {
         if (!pane || !pane.container || !pane.container.querySelectorAll) return false;
         const buttons = pane.container.querySelectorAll(CANCEL_BTN_SELECTOR);
@@ -969,6 +982,7 @@
             state.currentFingerprint &&
             !dismissedFingerprints.has(state.currentFingerprint) &&
             !isComposing &&
+            !isPaneDictating(pane) &&
             isEditorEmpty(editor)
           ) {
             if (pane.turn === undefined || pane.generating === undefined) {
@@ -984,7 +998,11 @@
           }
 
           if (!activeText) {
-            if (overlay) overlay.hidden = true;
+            if (overlay) {
+              overlay.hidden = true;
+              const staleTextEl = overlay.querySelector('.ag-prompt-ghost-text');
+              if (staleTextEl && staleTextEl.textContent) staleTextEl.textContent = '';
+            }
             host.removeAttribute(HAS_SUGGESTION_ATTR);
             continue;
           }

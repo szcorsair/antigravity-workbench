@@ -14,6 +14,9 @@
       const url = new URL(window.location.href);
       url.searchParams.delete('settingsOpen');
       url.searchParams.delete('settingsScreen');
+      url.searchParams.delete('settingsProjectId');
+      url.searchParams.delete('settingsSection');
+      url.searchParams.delete('settingsLocationId');
       window.history.replaceState(window.history.state, '', url.toString());
     }
   };

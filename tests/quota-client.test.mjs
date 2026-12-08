@@ -253,6 +253,26 @@ test('parseHostContextUsage normalizes 8-category tokenGroups and createQuotaCli
     ['systemPrompt', 'rules', 'tools', 'chatMessages']
   );
 
+  // Antigravity 2.39.0 added TOKEN_TYPE_WORKFLOWS and TOKEN_TYPE_FLOWS
+  const hostCtx239 = parseHostContextUsage({
+    update: {
+      contextWindowUsage: {
+        estimatedTokensUsed: 185000,
+        maxContextTokens: 512000,
+        tokenGroups: [
+          { name: 'Workflows', type: 'TOKEN_TYPE_WORKFLOWS', numTokens: 1200 },
+          { name: 'Flows', type: 'TOKEN_TYPE_FLOWS', numTokens: 800 },
+          { name: 'Chat Messages', type: 'TOKEN_TYPE_CHAT_MESSAGES', numTokens: 183000 }
+        ]
+      }
+    }
+  });
+  assert.ok(hostCtx239);
+  assert.deepEqual(
+    hostCtx239.groups.map((g) => g.key),
+    ['workflows', 'flows', 'chatMessages']
+  );
+
   // Offline LS graceful degradation (no crash, honest source='unavailable')
   const offlineClient = createQuotaClient({
     discoverProcessesFn: async () => []

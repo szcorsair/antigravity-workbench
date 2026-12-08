@@ -122,6 +122,7 @@
       let activeDlg = null;
       let activeSidebar = null;
       let boundSidebarClick = null;
+      let boundSidebarKeydown = null;
 
       const bootUserCfg = boot.userConfig && typeof boot.userConfig === 'object' ? boot.userConfig : {};
       const uiState = {
@@ -1641,8 +1642,12 @@
             if (activeSidebar && boundSidebarClick) {
               try { activeSidebar.removeEventListener('click', boundSidebarClick, true); } catch {}
             }
+            if (activeSidebar && boundSidebarKeydown) {
+              try { activeSidebar.removeEventListener('keydown', boundSidebarKeydown, true); } catch {}
+            }
             activeSidebar = null;
             boundSidebarClick = null;
+            boundSidebarKeydown = null;
             window.__ag_settings_tab_open = false;
             window.__ag_settings_scroll_top = 0;
             hideModelMenus({ restoreFocus: false });
@@ -1656,8 +1661,28 @@
           listRoot &&
           (Array.from(listRoot.children).find((el) => el.querySelector && el.querySelector('[data-testid^="settings-nav-item-"]')) ||
             listRoot.children[1]);
-        const splitRow = sidebar.closest('.relative.flex.w-full.h-full') || (dlg.querySelector('.relative.flex.w-full.h-full'));
-        const rightPane = splitRow && splitRow.children && splitRow.children[1];
+        const splitRow =
+          sidebar.closest('[data-split-root="true"]') ||
+          sidebar.closest('.relative.flex.w-full.h-full') ||
+          dlg.querySelector('[data-split-root="true"]') ||
+          dlg.querySelector('.relative.flex.w-full.h-full');
+        let rightPane = null;
+        const containsSidebar = (node) =>
+          Boolean(node && (node === sidebar || (typeof node.contains === 'function' && node.contains(sidebar))));
+        const mainScroller = dlg.querySelector('[data-testid="settings-main-scroller"]');
+        if (mainScroller && splitRow && typeof splitRow.contains === 'function' && splitRow.contains(mainScroller)) {
+          let cur = mainScroller;
+          while (cur && cur.parentElement && cur.parentElement !== splitRow) {
+            cur = cur.parentElement;
+          }
+          if (cur && cur.parentElement === splitRow && !containsSidebar(cur)) {
+            rightPane = cur;
+          }
+        }
+        if (!rightPane && splitRow && splitRow.children && splitRow.children.length > 0) {
+          const lastChild = splitRow.children[splitRow.children.length - 1];
+          rightPane = lastChild && !containsSidebar(lastChild) ? lastChild : splitRow.children[1];
+        }
         if (!firstNavGroup || !rightPane) return;
 
         let justMounted = activeDlg !== dlg;
@@ -1668,6 +1693,9 @@
           if (activeSidebar && boundSidebarClick) {
             try { activeSidebar.removeEventListener('click', boundSidebarClick, true); } catch {}
           }
+          if (activeSidebar && boundSidebarKeydown) {
+            try { activeSidebar.removeEventListener('keydown', boundSidebarKeydown, true); } catch {}
+          }
           activeSidebar = sidebar;
           boundSidebarClick = (ev) => {
             const btn = ev.target && ev.target.closest ? ev.target.closest('button') : null;
@@ -1675,7 +1703,18 @@
               setCodexTabOpen(false);
             }
           };
+          boundSidebarKeydown = (ev) => {
+            if (!window.__ag_settings_tab_open || ev.isComposing || ev.key !== 'Enter') return;
+            const searchInput =
+              ev.target && ev.target.closest
+                ? ev.target.closest('input[data-settings-search="true"], [data-testid="settings-search-input"]')
+                : null;
+            if (searchInput && String(searchInput.value || '').trim()) {
+              setCodexTabOpen(false);
+            }
+          };
           sidebar.addEventListener('click', boundSidebarClick, true);
+          sidebar.addEventListener('keydown', boundSidebarKeydown, true);
         }
 
         let divider = document.getElementById('ag-settings-nav-divider');
@@ -1828,6 +1867,9 @@
           document.removeEventListener('click', onDocClick, true);
           if (activeSidebar && boundSidebarClick) {
             try { activeSidebar.removeEventListener('click', boundSidebarClick, true); } catch {}
+          }
+          if (activeSidebar && boundSidebarKeydown) {
+            try { activeSidebar.removeEventListener('keydown', boundSidebarKeydown, true); } catch {}
           }
           hideModelMenus({ restoreFocus: false });
           const oldPopovers = [
