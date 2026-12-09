@@ -83,7 +83,7 @@ test('parseAgyModelsOutput parses Antigravity 2.36.0 single-Tab agy models outpu
 
   const families = parseAgyModelsOutput(tabRaw);
   assert.equal(families.length, 4, 'Header and Orchestrator should be skipped, leaving 4 families');
-  assert.equal(families[0].name, 'Gemini 4 Carbon');
+  assert.equal(families[0].name, 'Gemini 4 Hydrogen');
   assert.equal(families[0].recommended, true);
   const hydrogen = families.find((f) => f.name === 'Gemini 4 Hydrogen');
   assert.ok(hydrogen, 'Gemini 4 Hydrogen should be parsed from single-tab output');

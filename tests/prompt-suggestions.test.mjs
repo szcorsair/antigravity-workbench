@@ -9,6 +9,8 @@ import vm from 'node:vm';
 import { EventEmitter } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import {
+  DEFAULT_PROMPT_SUGGESTION_MODEL,
+  PROMPT_SUGGEST_AGY_SETTINGS,
   PROMPT_SUGGEST_SYSTEM_INSTRUCTION,
   buildPromptSuggestionPrompt,
   cleanPromptSuggestionText,
@@ -1254,9 +1256,10 @@ test('frontend switching from Session A to already-ended Session B immediately h
   pane.userEl.textContent = '帮我发布项目B的文档';
   pane.assistantEl.textContent = '项目B的文档已经发布完毕。';
 
-  // Even BEFORE debounced tick runs, MutationObserver immediately hides Session A's ghost text!
+  // Even BEFORE debounced tick runs, MutationObserver schedules rAF fast-reconcile to hide Session A's ghost text!
   h.observers[0].trigger([{ type: 'attributes', attributeName: 'data-cascade-id', target: pane.view }]);
-  assert.equal(h.getVisibleOverlayText(pane.host), '', 'Session A overlay must vanish immediately upon switch');
+  h.flushRafs();
+  assert.equal(h.getVisibleOverlayText(pane.host), '', 'Session A overlay must vanish on next rAF upon switch');
   assert.equal(pane.host.getAttribute('data-ag-has-suggestion'), null);
 
   // Pressing Tab while Session B is in-flight must NOT insert Session A's text
@@ -1376,6 +1379,7 @@ test('frontend split-screen dual-pane and nested Side Question panes stay strict
   sideCancelBtn.setAttribute('data-testid', 'input-cancel-button');
   sidePane.composer.appendChild(sideCancelBtn);
   h.observers[0].trigger([{ type: 'childList', target: sidePane.composer, addedNodes: [sideCancelBtn], removedNodes: [] }]);
+  h.flushRafs();
   assert.equal(h.getVisibleOverlayText(sidePane.host), '', 'generating side pane must hide its own overlay');
   assert.equal(
     h.getVisibleOverlayText(leftPane.host),
@@ -1510,11 +1514,12 @@ test('frontend fast-reconcile avoids layout thrash on idle mutations/typing and 
   assert.equal(editorRectReads, 0, 'editor-only mutation must skip synchronous fast reconcile');
   assert.equal(tailRectReads, 0);
 
-  // Scope change (data-cascade-id switch) must fast-clear overlay WITHOUT scanning messages
+  // Scope change (data-cascade-id switch) must fast-clear overlay on rAF WITHOUT scanning messages
   pane.view.setAttribute('data-cascade-id', 'conv-perf-2');
   h.observers[0].trigger([
     { type: 'attributes', attributeName: 'data-cascade-id', target: pane.view }
   ]);
+  h.flushRafs();
   assert.equal(h.getVisibleOverlayText(pane.host), '', 'scope change must still immediately hide overlay');
   assert.equal(tailRectReads, 0, 'scope change fast-clear must not scan messages');
 
@@ -1892,7 +1897,7 @@ test('16-B frontend: completed=false or ok=false never locks currentFingerprint,
   for (const fn of h.window.__ag_cleanup_fns) fn();
 });
 
-test('16-C frontend: 35s inflight timeout clears dropped CDP request so pane is never permanently locked', () => {
+test('16-C frontend: 90s inflight timeout clears dropped CDP request and schedules automatic retry', () => {
   const h = createPromptSuggestionsHarness();
   const pane = h.makePane({
     cascadeId: 'conv-timeout-16c',
@@ -1903,18 +1908,18 @@ test('16-C frontend: 35s inflight timeout clears dropped CDP request so pane is 
 
   h.flushTimers({ maxDelay: 1000 });
   assert.equal(h.requests.length, 1);
-  assert.equal(h.timers.size, 1, '35s inflight watchdog timer should be active');
+  assert.equal(h.timers.size, 1, '90s inflight watchdog timer should be active');
 
-  // While still in-flight before 35s, ticks do not send duplicate request
+  // While still in-flight before 90s, ticks do not send duplicate request
   h.observers[0].trigger([{ type: 'childList', target: pane.view, addedNodes: [], removedNodes: [] }]);
-  h.advanceTime(1000);
-  assert.equal(h.requests.length, 1);
-
-  // Advance past 35s with NO response -> watchdog clears inflightReqId & inflightFingerprint
   h.advanceTime(35000);
-  assert.equal(h.timers.size, 0, 'inflight timer should have fired and cleared itself');
+  assert.equal(h.requests.length, 1, 'must stay in-flight past 35s up to 90s');
 
-  // Because inflightReqId is cleared and no overlay is visible, needsFastReconcile() is false -> 0 sync layout reads on idle mutation
+  // Advance past 90s with NO response -> watchdog clears inflightReqId and schedules one 250ms auto-retry
+  h.advanceTime(56000);
+  assert.equal(h.timers.size, 1, 'timeout should schedule a single automatic retry timer');
+
+  // Before the 250ms retry fires, needsFastReconcile() is false -> 0 sync layout reads on idle mutation
   let editorRectReads = 0;
   const origRect = pane.editor.getBoundingClientRect.bind(pane.editor);
   pane.editor.getBoundingClientRect = () => {
@@ -1922,11 +1927,12 @@ test('16-C frontend: 35s inflight timeout clears dropped CDP request so pane is 
     return origRect();
   };
   h.observers[0].trigger([{ type: 'childList', target: h.body, addedNodes: [], removedNodes: [] }]);
+  h.flushRafs();
   assert.equal(editorRectReads, 0, 'needsFastReconcile() must be false after inflight timeout');
 
-  // Debounced tick after timeout cleanly retries the request and renders response
-  h.advanceTime(500);
-  assert.equal(h.requests.length, 2, 'dropped request must be retried on next tick after 35s timeout');
+  // Auto-retry timer fires cleanly and renders response
+  h.advanceTime(300);
+  assert.equal(h.requests.length, 2, 'dropped request must be retried automatically after 90s timeout');
   h.window.__ag_on_prompt_suggestion(h.requests[1].reqId, {
     ok: true,
     completed: true,
@@ -2017,6 +2023,7 @@ test('16-F frontend: subagent-tab-composer is isolated as subagent pane and neve
   subCancel.setAttribute('data-testid', 'input-cancel-button');
   subagentPane.composer.appendChild(subCancel);
   h.observers[0].trigger([{ type: 'childList', target: subagentPane.composer, addedNodes: [subCancel], removedNodes: [] }]);
+  h.flushRafs();
   assert.equal(h.getVisibleOverlayText(subagentPane.host), '');
   assert.equal(h.getVisibleOverlayText(mainPane.host), '合并主分支改动');
 
@@ -2102,4 +2109,277 @@ test('worker fast-crash circuit breaker captures stderr and stops busy-looping a
   } finally {
     console.warn = origWarn;
   }
+});
+
+test('hardening: default model is gemini-4-hydrogen-low, --settings denies tools, and English 90-char cap applies', () => {
+  assert.equal(DEFAULT_PROMPT_SUGGESTION_MODEL, 'gemini-4-hydrogen-low');
+  assert.equal(PROMPT_SUGGEST_AGY_SETTINGS.toolPermission, 'strict');
+  assert.equal(PROMPT_SUGGEST_AGY_SETTINGS.allowNonWorkspaceAccess, false);
+  assert.ok(PROMPT_SUGGEST_AGY_SETTINGS.permissions.deny.includes('command(*)'));
+  assert.ok(PROMPT_SUGGEST_AGY_SETTINGS.permissions.deny.includes('mcp(*)'));
+  assert.doesNotMatch(PROMPT_SUGGEST_SYSTEM_INSTRUCTION, /完整句号/);
+
+  const longEn = 'Run the integration test suite and verify the staging deployment logs now';
+  assert.ok(longEn.length > 60 && longEn.length <= 90);
+  assert.equal(cleanPromptSuggestionText(longEn), longEn);
+  assert.equal(cleanPromptSuggestionText('a'.repeat(91)), '');
+  assert.equal(cleanPromptSuggestionText('中'.repeat(61)), '');
+});
+
+test('hardening: model-scoped cache re-queries after model switch, tool step aborts worker, and cleans conversation', async () => {
+  const spawned = [];
+  const cleanedCids = [];
+  const cfg = {
+    enabled: true,
+    promptSuggestionModel: 'gemini-4-neon-medium',
+    modules: { promptSuggestions: true }
+  };
+  const engine = createPromptSuggestionEngine({
+    getConfig: () => cfg,
+    resolveBin: () => '/usr/local/bin/agy',
+    spawnImpl: (bin, args) => {
+      const c = createMockChild(bin, args);
+      spawned.push(c);
+      return c;
+    },
+    cleanConversationImpl: (cid) => cleanedCids.push(cid),
+    stopKillTimeoutMs: 100,
+    restartGraceMs: 15
+  });
+
+  engine.syncState();
+  const w1 = spawned[0];
+  const settingsIdx = w1.args.indexOf('--settings');
+  assert.ok(settingsIdx > -1, '--settings flag must be passed to agy');
+  assert.deepEqual(JSON.parse(w1.args[settingsIdx + 1]), PROMPT_SUGGEST_AGY_SETTINGS);
+
+  const cid1 = '11111111-2222-3333-4444-555555555555';
+  w1.emitStdout({ event: 'init', conversation_id: cid1 });
+  w1.emitStdout({ event: 'result', result: { response: 'OK' } });
+
+  // Model A caches genuine NONE
+  const p1 = engine.suggestWithMeta({
+    fingerprint: 'fp-shared',
+    conversationId: 'conv-1',
+    scopeId: 'target:1|main:0',
+    lastUser: '推送到 GitHub',
+    lastAssistant: '已推送完成。'
+  });
+  w1.emitStdout({ event: 'result', result: { response: 'NONE' } });
+  assert.deepEqual(await p1, { completed: true, suggestion: '' });
+
+  // Switch to Model B -> MUST NOT return Model A's cached empty suggestion
+  cfg.promptSuggestionModel = 'gemini-4-hydrogen-low';
+  engine.syncState();
+  w1.finishExit(0, 'SIGTERM');
+  assert.deepEqual(cleanedCids, [cid1], 'retired worker conversation must be cleaned');
+
+  await wait(35);
+  assert.equal(spawned.length, 2);
+  const w2 = spawned[1];
+  const cid2 = '66666666-7777-8888-9999-aaaaaaaaaaaa';
+  w2.emitStdout({ event: 'init', conversation_id: cid2 });
+  w2.emitStdout({ event: 'result', result: { response: 'OK' } });
+
+  const p2 = engine.suggestWithMeta({
+    fingerprint: 'fp-shared',
+    conversationId: 'conv-1',
+    scopeId: 'target:1|main:0',
+    lastUser: '推送到 GitHub',
+    lastAssistant: '已推送完成。'
+  });
+  assert.equal(w2.written.length, 2, 'new model must re-query worker instead of hitting old model cache');
+  w2.emitStdout({ event: 'result', result: { response: '检查一下远端提交记录' } });
+  assert.deepEqual(await p2, { completed: true, suggestion: '检查一下远端提交记录' });
+
+  // Disallowed tool step aborts current worker and restarts cleanly while preserving queued request
+  const pTool = engine.suggestWithMeta({
+    fingerprint: 'fp-tool',
+    conversationId: 'conv-2',
+    scopeId: 'target:1|main:0',
+    lastUser: '查日志',
+    lastAssistant: '日志如下'
+  });
+  const pQueued = engine.suggestWithMeta({
+    fingerprint: 'fp-after-tool',
+    conversationId: 'conv-3',
+    scopeId: 'target:1|main:1',
+    lastUser: '查状态',
+    lastAssistant: '状态正常'
+  });
+  w2.emitStdout({ event: 'step_update', step_update: { step_type: 'tool', state: 'ACTIVE' } });
+  assert.deepEqual(await pTool, { completed: false, suggestion: '' });
+  w2.finishExit(0, 'SIGTERM');
+  await wait(35);
+  assert.equal(spawned.length, 3);
+  const w3 = spawned[2];
+  w3.emitStdout({ event: 'init' });
+  w3.emitStdout({ event: 'result', result: { response: 'OK' } });
+  assert.equal(w3.written.length, 2, 'queued request should survive tool-abort rotation');
+  w3.emitStdout({ event: 'result', result: { response: '检查服务运行状态' } });
+  assert.deepEqual(await pQueued, { completed: true, suggestion: '检查服务运行状态' });
+
+  engine.stop();
+  w3.finishExit(0, 'SIGTERM');
+});
+
+test('hardening: pane-slot scopeId supersedes stale queued conversations in same pane without dropping split pane', async () => {
+  const spawned = [];
+  const engine = createPromptSuggestionEngine({
+    getConfig: () => ({ enabled: true, modules: { promptSuggestions: true } }),
+    resolveBin: () => '/usr/local/bin/agy',
+    spawnImpl: (bin, args) => {
+      const c = createMockChild(bin, args);
+      spawned.push(c);
+      return c;
+    }
+  });
+
+  engine.syncState();
+  const w = spawned[0];
+  w.emitStdout({ event: 'init' });
+
+  // Same main:0 slot switches conv-A -> conv-B while warming up; split main:1 queues conv-S
+  const pA = engine.suggestWithMeta({
+    fingerprint: 'fp-a',
+    conversationId: 'conv-A',
+    scopeId: 'target:1|main:0',
+    lastUser: 'A',
+    lastAssistant: 'A done'
+  });
+  const pSplit = engine.suggestWithMeta({
+    fingerprint: 'fp-s',
+    conversationId: 'conv-S',
+    scopeId: 'target:1|main:1',
+    lastUser: 'S',
+    lastAssistant: 'S done'
+  });
+  const pB = engine.suggestWithMeta({
+    fingerprint: 'fp-b',
+    conversationId: 'conv-B',
+    scopeId: 'target:1|main:0',
+    lastUser: 'B',
+    lastAssistant: 'B done'
+  });
+
+  assert.deepEqual(await pA, { completed: false, suggestion: '' }, 'older conversation in same main:0 slot must be superseded');
+  w.emitStdout({ event: 'result', result: { response: 'OK' } });
+
+  assert.equal(w.written.length, 2);
+  assert.ok(w.written[1].includes('conv-S'));
+  w.emitStdout({ event: 'result', result: { response: '继续检查分屏结果' } });
+  assert.deepEqual(await pSplit, { completed: true, suggestion: '继续检查分屏结果' });
+
+  assert.equal(w.written.length, 3);
+  assert.ok(w.written[2].includes('conv-B'));
+  w.emitStdout({ event: 'result', result: { response: '验证 B 会话改动' } });
+  assert.deepEqual(await pB, { completed: true, suggestion: '验证 B 会话改动' });
+
+  engine.stop();
+  w.finishExit(0, 'SIGTERM');
+});
+
+test('hardening: warmup transient network error retries once and Windows retirement uses stdin.end + tree kill escalation', async () => {
+  const spawned = [];
+  const treeKills = [];
+  const engine = createPromptSuggestionEngine({
+    getConfig: () => ({ enabled: true, modules: { promptSuggestions: true } }),
+    platform: 'win32',
+    resolveBin: () => 'C:\\Users\\test\\.local\\bin\\agy.exe',
+    spawnImpl: (bin, args) => {
+      const c = createMockChild(bin, args);
+      c.pid = 1000 + spawned.length;
+      spawned.push(c);
+      return c;
+    },
+    winTreeKillImpl: (pid, opts) => {
+      treeKills.push({ pid, sync: Boolean(opts && opts.sync) });
+      return true;
+    },
+    stopKillTimeoutMs: 30,
+    restartGraceMs: 10,
+    transientStartupRetryDelayMs: 15
+  });
+
+  const pReq = engine.suggestWithMeta({
+    fingerprint: 'fp-win-1',
+    conversationId: 'conv-win',
+    lastUser: '测试',
+    lastAssistant: '已完成。'
+  });
+  assert.equal(spawned.length, 1);
+  const w1 = spawned[0];
+  w1.emitStdout({ event: 'init' });
+  w1.emitStdout({ event: 'result', result: { status: 'ERROR', error: 'unexpected EOF' } });
+
+  // On win32, graceful retire ends stdin first without immediate SIGTERM/TerminateProcess
+  assert.equal(w1.stdin.ended, true);
+  assert.deepEqual(w1.signals, []);
+  w1.finishExit(0, null);
+
+  await wait(45);
+  assert.equal(spawned.length, 2, 'transient warmup EOF should auto-retry once');
+  const w2 = spawned[1];
+  w2.emitStdout({ event: 'init' });
+  w2.emitStdout({ event: 'result', result: { status: 'SUCCESS', response: 'OK' } });
+  w2.emitStdout({ event: 'result', result: { status: 'SUCCESS', response: '运行校验脚本' } });
+  assert.deepEqual(await pReq, { completed: true, suggestion: '运行校验脚本' });
+
+  // Shutdown with terminateAll on win32 synchronously kills process tree
+  engine.stop({ terminateAll: true });
+  assert.ok(
+    treeKills.some((k) => k.pid === w2.pid && k.sync === true),
+    'terminateAll on win32 must synchronously terminate worker process tree'
+  );
+  w2.finishExit(0, null);
+});
+
+test('hardening frontend: head+tail truncation, code-block preview exclusion, paneSlot payload, and Tab failure rollback', () => {
+  const h = createPromptSuggestionsHarness();
+  const longAssistant = 'HEAD_PART_' + '前'.repeat(500) + 'MIDDLE_SKIP_' + '中'.repeat(500) + '尾'.repeat(1100) + '_TAIL_END';
+  const pane = h.makePane({
+    cascadeId: 'conv-hard-fe',
+    userText: '总结这次改动',
+    assistantText: longAssistant
+  });
+
+  // Append a code-block preview containing its own [data-markdown-root] AFTER the real assistant reply
+  const codePreview = h.document.createElement('DIV');
+  codePreview.setAttribute('data-testid', 'markdown-code-block-preview');
+  const previewMd = h.document.createElement('DIV');
+  previewMd.setAttribute('data-markdown-root', '');
+  previewMd.textContent = 'fake preview markdown inside code block';
+  codePreview.appendChild(previewMd);
+  pane.view.removeChild(pane.composer);
+  pane.view.appendChild(codePreview);
+  pane.view.appendChild(pane.composer);
+
+  // Append a nested [data-markdown-root] inside real assistantEl
+  const nestedMd = h.document.createElement('DIV');
+  nestedMd.setAttribute('data-markdown-root', '');
+  nestedMd.textContent = 'nested markdown child';
+  pane.assistantEl.appendChild(nestedMd);
+
+  h.body.appendChild(pane.view);
+  h.flushTimers({ maxDelay: 1000 });
+  assert.equal(h.requests.length, 1);
+  const req = h.requests[0];
+  assert.equal(req.paneSlot, 'main:0');
+  assert.ok(req.lastAssistant.startsWith('HEAD_PART_'), 'must preserve leading 400 chars');
+  assert.ok(req.lastAssistant.includes('\n...\n'), 'must join head and tail with ellipsis');
+  assert.ok(req.lastAssistant.endsWith('_TAIL_END'), 'must preserve trailing 1000 chars');
+  assert.ok(!req.lastAssistant.includes('fake preview markdown'), 'must exclude markdown-code-block-preview');
+
+  // Deliver suggestion, then simulate Lexical failing to accept text (editor stays empty) -> ghost text must restore!
+  h.window.__ag_on_prompt_suggestion(req.reqId, { ok: true, completed: true, suggestion: '运行回归测试验证' });
+  assert.equal(h.getVisibleOverlayText(pane.host), '运行回归测试验证');
+
+  pane.editor.focus();
+  const tabEv = h.document.dispatchEvent('keydown', { key: 'Tab' });
+  assert.equal(tabEv.defaultPrevented, true);
+  // Editor remains empty after beforeinput + paste fallback -> flushRafs restores suggestion instead of swallowing it
+  h.flushRafs();
+  assert.equal(h.getVisibleOverlayText(pane.host), '运行回归测试验证', 'failed Tab insertion must restore ghost overlay');
+
+  for (const fn of h.window.__ag_cleanup_fns) fn();
 });

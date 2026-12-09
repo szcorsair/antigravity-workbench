@@ -343,7 +343,7 @@ export function createBundleController({ safeMode = false, cliChannel = null, ha
     contextLimit: 'auto',
     manualContextLimit: 0,
     fallbackContextLimit: 256000,
-    promptSuggestionModel: 'gemini-4-carbon-low',
+    promptSuggestionModel: 'gemini-4-hydrogen-low',
     modules: {
       theme: true,
       i18n: true,
@@ -498,7 +498,7 @@ export function createBundleController({ safeMode = false, cliChannel = null, ha
     const promptSuggestionModel =
       rawPromptModel && !rawPromptModel.startsWith('-') && /^[a-zA-Z0-9._:/-]+$/.test(rawPromptModel)
         ? rawPromptModel
-        : 'gemini-4-carbon-low';
+        : 'gemini-4-hydrogen-low';
 
     const projectOrganizer = safeMode
       ? normalizeProjectOrganizerConfig(DEFAULT_PROJECT_ORGANIZER)

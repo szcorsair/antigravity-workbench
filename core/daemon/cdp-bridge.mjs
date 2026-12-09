@@ -113,6 +113,17 @@ function getTargetOriginKey(urlStr) {
   }
 }
 
+function sliceTailUtf16(raw, maxChars) {
+  const str = String(raw || '').trim();
+  if (str.length <= maxChars) return str;
+  let start = str.length - maxChars;
+  const code = str.charCodeAt(start);
+  if (code >= 0xdc00 && code <= 0xdfff) {
+    start += 1;
+  }
+  return str.slice(start);
+}
+
 function isLoopbackHttpUrl(urlStr) {
   try {
     const u = new URL(String(urlStr || ''));
@@ -1179,9 +1190,12 @@ export function createCdpManager({
               }
               const fingerprint = String(req?.fingerprint || '').trim();
               const conversationId = String(req?.conversationId || '').trim().slice(0, 128);
-              const scopeId = conversationId || (target && target.id ? `target:${target.id}` : '');
-              const lastUser = String(req?.lastUser || '').trim().slice(-600);
-              const lastAssistant = String(req?.lastAssistant || '').trim().slice(-1400);
+              const paneSlotRaw = typeof req?.paneSlot === 'string' ? req.paneSlot.trim().toLowerCase() : '';
+              const paneSlot = /^[a-z]+:\d+$/.test(paneSlotRaw) ? paneSlotRaw : '';
+              const targetKey = target && target.id ? `target:${target.id}` : 'target:default';
+              const scopeId = paneSlot ? `${targetKey}|${paneSlot}` : conversationId || targetKey;
+              const lastUser = sliceTailUtf16(req?.lastUser, 600);
+              const lastAssistant = sliceTailUtf16(req?.lastAssistant, 1420);
               void (async () => {
                 let out;
                 try {

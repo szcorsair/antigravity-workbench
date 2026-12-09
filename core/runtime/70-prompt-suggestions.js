@@ -39,7 +39,10 @@
       const CONV_VIEW_SELECTOR = '[data-testid="conversation-view"]';
       const USER_MSG_SELECTOR = '[data-testid="user-message-content"], .agy-user-bubble';
       const MAX_DISMISSED_CACHE = 64;
-      const INFLIGHT_TIMEOUT_MS = 35000;
+      const ASSISTANT_MAX_CHARS = 1400;
+      const ASSISTANT_HEAD_CHARS = 400;
+      const ASSISTANT_TAIL_CHARS = 1000;
+      const INFLIGHT_TIMEOUT_MS = 90000;
       const RETRY_BACKOFF_MS = 2500;
       const CASCADE_PLACEHOLDER_RE =
         /^(?:conversation|new|draft|empty|none|null|undefined|unknown|placeholder|default|pending)$/i;
@@ -119,6 +122,7 @@
       let isComposing = false;
       let isAccepting = false;
       let scanTimer = null;
+      let fastReconcileRafId = null;
       const paneStates = new Map();
       const dismissedFingerprints = new Set();
       const createdOverlays = new Set();
@@ -138,6 +142,21 @@
           const oldest = dismissedFingerprints.values().next().value;
           dismissedFingerprints.delete(oldest);
         }
+      }
+
+      function truncateAssistantText(text) {
+        if (!text || text.length <= ASSISTANT_MAX_CHARS) return text;
+        let headEnd = ASSISTANT_HEAD_CHARS;
+        const lastHeadCode = text.charCodeAt(headEnd - 1);
+        if (lastHeadCode >= 0xd800 && lastHeadCode <= 0xdbff) {
+          headEnd -= 1;
+        }
+        let tailStart = text.length - ASSISTANT_TAIL_CHARS;
+        const firstTailCode = text.charCodeAt(tailStart);
+        if (firstTailCode >= 0xdc00 && firstTailCode <= 0xdfff) {
+          tailStart += 1;
+        }
+        return `${text.slice(0, headEnd)}\n...\n${text.slice(tailStart)}`;
       }
 
       function createPaneState(scopeKey) {
@@ -563,6 +582,7 @@
           const scopeKey = buildPaneScopeKey('main', cascadeId, i);
           panes.push({
             kind: 'main',
+            paneSlot: `main:${i}`,
             editor: entry.editor,
             container,
             cascadeId,
@@ -579,6 +599,7 @@
           const scopeKey = buildPaneScopeKey('side', cascadeId, i);
           panes.push({
             kind: 'side',
+            paneSlot: `side:${i}`,
             editor: entry.editor,
             container: entry.container,
             cascadeId,
@@ -595,6 +616,7 @@
           const scopeKey = buildPaneScopeKey('subagent', cascadeId, i);
           panes.push({
             kind: 'subagent',
+            paneSlot: `subagent:${i}`,
             editor: entry.editor,
             container: entry.container,
             cascadeId,
@@ -712,7 +734,13 @@
         for (let i = rawAssistantNodes.length - 1; i >= 0; i--) {
           const el = rawAssistantNodes[i];
           if (!belongsToPane(el, pane)) continue;
-          if (el.closest && el.closest(USER_MSG_SELECTOR + ', [data-lexical-editor="true"]')) {
+          if (
+            el.closest &&
+            el.closest(USER_MSG_SELECTOR + ', [data-lexical-editor="true"], [data-testid="markdown-code-block-preview"]')
+          ) {
+            continue;
+          }
+          if (el.parentElement && el.parentElement.closest && el.parentElement.closest('[data-markdown-root]')) {
             continue;
           }
           if (!isVisibleNode(el)) continue;
@@ -749,9 +777,10 @@
         return {
           fingerprint,
           conversationId: pane.conversationId,
+          paneSlot: pane.paneSlot || `${pane.kind || 'main'}:0`,
           scopeKey: pane.scopeKey,
           lastUser: lastUser.slice(-600),
-          lastAssistant: lastAssistant.slice(-1400)
+          lastAssistant: truncateAssistantText(lastAssistant)
         };
       }
 
@@ -879,8 +908,12 @@
         state.inflightTimer = setTimeout(() => {
           state.inflightTimer = null;
           if (state.inflightReqId !== reqId) return;
+          const timedOutFp = state.inflightFingerprint;
           state.inflightReqId = '';
           state.inflightFingerprint = '';
+          if (timedOutFp && !disposed) {
+            scheduleRetryAfterBackoff(state, timedOutFp, 250);
+          }
         }, INFLIGHT_TIMEOUT_MS);
         try {
           window.__agRequestPromptSuggestion(
@@ -888,6 +921,7 @@
               reqId,
               fingerprint: turn.fingerprint,
               conversationId: turn.conversationId,
+              paneSlot: turn.paneSlot || pane.paneSlot || `${pane.kind || 'main'}:0`,
               lastUser: turn.lastUser,
               lastAssistant: turn.lastAssistant
             })
@@ -1090,16 +1124,64 @@
           return false;
         }
 
+        const fp = state.currentFingerprint;
         const text = state.currentSuggestion;
-        markDismissed(state.currentFingerprint);
         state.currentSuggestion = '';
         syncOverlays(panes);
-        return insertTextIntoLexical(editor, text, () => {
+        const started = insertTextIntoLexical(editor, text, (inserted) => {
+          if (disposed) return;
+          if (inserted) {
+            markDismissed(fp);
+          } else if (
+            paneStates.get(editor) === state &&
+            state.currentFingerprint === fp &&
+            !state.currentSuggestion
+          ) {
+            state.currentSuggestion = text;
+          }
           syncOverlays();
         });
+        if (!started) {
+          state.currentSuggestion = text;
+          syncOverlays(panes);
+        }
+        return started;
+      }
+
+      function cancelScheduledFastReconcile() {
+        if (fastReconcileRafId === null) return;
+        const rafId = fastReconcileRafId;
+        fastReconcileRafId = null;
+        pendingRafs.delete(rafId);
+        try {
+          if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafId);
+        } catch {}
+      }
+
+      function scheduleFastReconcile() {
+        if (disposed || fastReconcileRafId !== null) return;
+        if (typeof requestAnimationFrame !== 'function') {
+          reconcileAllPanesFast();
+          return;
+        }
+        let rafId = null;
+        let settled = false;
+        rafId = requestAnimationFrame(() => {
+          settled = true;
+          if (rafId !== null) pendingRafs.delete(rafId);
+          if (fastReconcileRafId === rafId || rafId === null) {
+            fastReconcileRafId = null;
+          }
+          reconcileAllPanesFast();
+        });
+        if (!settled) {
+          fastReconcileRafId = rafId;
+          pendingRafs.add(rafId);
+        }
       }
 
       function reconcileAllPanesFast() {
+        cancelScheduledFastReconcile();
         if (disposed) return;
         const panes = discoverPanes();
         prunePaneStates(panes);
@@ -1119,6 +1201,7 @@
       }
 
       function tick() {
+        cancelScheduledFastReconcile();
         if (disposed) return;
         const panes = discoverPanes();
         prunePaneStates(panes);
@@ -1278,7 +1361,7 @@
           ? new MutationObserver((records) => {
               if (disposed || isOwnOverlayMutation(records)) return;
               if (!isEditorOnlyMutation(records) && needsFastReconcile()) {
-                reconcileAllPanesFast();
+                scheduleFastReconcile();
               }
               scheduleTick(280);
             })
@@ -1344,6 +1427,7 @@
           clearTimeout(scanTimer);
           scanTimer = null;
         }
+        cancelScheduledFastReconcile();
         for (const rafId of pendingRafs) {
           try {
             if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafId);

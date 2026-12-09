@@ -6,9 +6,21 @@
  */
   const AG_SETTINGS_FALLBACK_FAMILIES = [
     {
+      key: 'gemini-4-hydrogen',
+      name: 'Gemini 4 Hydrogen',
+      recommended: true,
+      defaultEffort: 'Low',
+      efforts: [
+        { label: 'Low', id: 'gemini-4-hydrogen-low' },
+        { label: 'Medium', id: 'gemini-4-hydrogen-medium' },
+        { label: 'High', id: 'gemini-4-hydrogen-high' },
+        { label: 'Extra High', id: 'gemini-4-hydrogen-xhigh' }
+      ]
+    },
+    {
       key: 'gemini-4-carbon',
       name: 'Gemini 4 Carbon',
-      recommended: true,
+      recommended: false,
       defaultEffort: 'Low',
       efforts: [
         { label: 'Low', id: 'gemini-4-carbon-low' },
@@ -29,15 +41,14 @@
       ]
     },
     {
-      key: 'gemini-4-hydrogen',
-      name: 'Gemini 4 Hydrogen',
+      key: 'claude-sonnet-5-5',
+      name: 'Claude Sonnet 5.5',
       recommended: false,
       defaultEffort: 'Medium',
       efforts: [
-        { label: 'Low', id: 'gemini-4-hydrogen-low' },
-        { label: 'Medium', id: 'gemini-4-hydrogen-medium' },
-        { label: 'High', id: 'gemini-4-hydrogen-high' },
-        { label: 'Extra High', id: 'gemini-4-hydrogen-xhigh' }
+        { label: 'Low', id: 'claude-sonnet-5-5-low' },
+        { label: 'Medium', id: 'claude-sonnet-5-5-medium' },
+        { label: 'High', id: 'claude-sonnet-5-5-high' }
       ]
     },
     {
@@ -49,17 +60,6 @@
         { label: 'Low', id: 'claude-opus-5-5-low' },
         { label: 'Medium', id: 'claude-opus-5-5-medium' },
         { label: 'High', id: 'claude-opus-5-5-high' }
-      ]
-    },
-    {
-      key: 'claude-sonnet-5-5',
-      name: 'Claude Sonnet 5.5',
-      recommended: false,
-      defaultEffort: 'Medium',
-      efforts: [
-        { label: 'Low', id: 'claude-sonnet-5-5-low' },
-        { label: 'Medium', id: 'claude-sonnet-5-5-medium' },
-        { label: 'High', id: 'claude-sonnet-5-5-high' }
       ]
     }
   ];
@@ -130,7 +130,7 @@
           telemetryLayout: bootUserCfg.telemetryLayout || boot.telemetryLayout || 'compact',
           telemetrySpeedView: bootUserCfg.telemetrySpeedView || boot.telemetrySpeedView || 'waveform',
           telemetryQuotaDisplay: bootUserCfg.telemetryQuotaDisplay || boot.telemetryQuotaDisplay || 'both',
-          promptSuggestionModel: bootUserCfg.promptSuggestionModel || 'gemini-4-carbon-low',
+          promptSuggestionModel: bootUserCfg.promptSuggestionModel || 'gemini-4-hydrogen-low',
           sshHosts: Array.isArray(bootUserCfg.sshHosts) ? bootUserCfg.sshHosts.slice() : [],
           modules: Object.assign(
             { topbarCapsules: true, bottomStatusBar: true, turnMetrics: true },

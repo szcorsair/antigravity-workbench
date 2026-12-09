@@ -9,8 +9,8 @@
       "bytes": 7729
     },
     "daemon/cdp-bridge.mjs": {
-      "sha256": "f7a76b8275e26d3abc2fe5233d408bf2cf1f7484cc00b3c0fe77c1e87003aa0e",
-      "bytes": 75568
+      "sha256": "a4fbf5f75e800d1a941389c35aa53bc34db45dadb1f8d213bb432573c1072027",
+      "bytes": 76123
     },
     "daemon/cdp-relaunch.mjs": {
       "sha256": "8cc26a2c519a329245c2fa3744dbd99b0807c171196ae76c7f7cb349e9788b3b",
@@ -21,12 +21,12 @@
       "bytes": 2123
     },
     "daemon/paths.mjs": {
-      "sha256": "7ff6f020d12d43963f6316eeb19b717909dded59ac59ab4abbff24116c264e64",
-      "bytes": 26482
+      "sha256": "bd70651f2fcfa4b43da9cc6fb87be314ea2e33b987769477cd8b4c446a78677b",
+      "bytes": 26486
     },
     "daemon/prompt-suggest.mjs": {
-      "sha256": "a059f58f0d5bbfff0ee1c7857992b5bf92888bbcc6b825574830a712c1fe3285",
-      "bytes": 33168
+      "sha256": "cb548c620da19a653399e12276d28d4badd937f8fa8d64e0fd10bf53bed3427b",
+      "bytes": 53331
     },
     "daemon/protobuf.mjs": {
       "sha256": "4ae054110508d05f76da2832dd3dc5d77ba1e1cc78a18a3a9ec898079e8ba864",
@@ -121,12 +121,12 @@
       "bytes": 124830
     },
     "runtime/70-prompt-suggestions.js": {
-      "sha256": "ca32b45e12fb86be00d4d1b65b0ea3d05c74fa9586cb56fd21e8729e3486cfbf",
-      "bytes": 51447
+      "sha256": "4488ce60ea604f61e4a6629905f07cb8540a5fa2ecb3f80dbfd63730352ecbbc",
+      "bytes": 54496
     },
     "runtime/75-settings-ui.js": {
-      "sha256": "97021e41d3a05d8eda4f19673ab7e0ad690ce731701ca1edaba2ee6402a2fafb",
-      "bytes": 83721
+      "sha256": "52e680aeaab19625465864cbd97be56a2dc0535d45a7510a8440fe7e648da845",
+      "bytes": 83720
     },
     "runtime/90-tail.js": {
       "sha256": "20a01bb8bc000c91312970e6d81e3490f4cf47f1c08d6552c898ba66128fed44",
