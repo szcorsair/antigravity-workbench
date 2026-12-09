@@ -35,7 +35,7 @@
 
   const DEFAULT_PRESET = boot.preset || 'codex-pure-white';
   const DEFAULT_EXCLUDE_I18N =
-    'code, pre, kbd, samp, textarea, input, style, script, noscript, [contenteditable="true"], [contenteditable]:not([contenteditable="false"]), [data-lexical-editor="true"], [role="textbox"], [data-markdown-root], [data-testid="user-message-content"], .agy-user-bubble, .monaco-editor, .monaco-diff-editor, .xterm, [class*="onyx-key"], .prose, .markdown, [class*="chat-message"], [class*="group/file-title"], [data-testid="conversation-row-sidebar"] a[href^="/c/"], [data-testid="conversation-row-sidebar"] span.truncate, [data-testid="conversation-row-history"] a[href^="/c/"], [data-testid="conversation-row-history"] span.truncate, [data-testid="conversation-navigator-turn"], #ag-live-metrics-pill, .ag-live-metrics-pill, #ag-live-metrics-tooltip, #ag-turn-metrics-tooltip, .ag-turn-metrics, .workbench-context-bar, .workbench-context-tooltip, .ag-prompt-ghost-overlay, .ag-prompt-ghost-text, .ag-prompt-ghost-kbd, #ag-project-organizer-bar, #ag-project-organizer-body, #ag-po-menu, #ag-po-submenu, #ag-po-confirm-backdrop, #ag-sq-header-status, .ag-po-side-chip, #ag-settings-nav-wrap, #ag-settings-pane, #ag-settings-model-menu, #ag-settings-effort-menu';
+    'code, pre, kbd, samp, textarea, input, style, script, noscript, [contenteditable="true"], [contenteditable]:not([contenteditable="false"]), [data-lexical-editor="true"], [role="textbox"], [data-markdown-root], [data-testid="user-message-content"], .agy-user-bubble, .monaco-editor, .monaco-diff-editor, .xterm, [class*="onyx-key"], .prose, .markdown, [class*="chat-message"], [class*="group/file-title"], [data-testid="conversation-row-sidebar"] a[href^="/c/"], [data-testid="conversation-row-sidebar"] span.truncate, [data-testid="conversation-row-history"] a[href^="/c/"], [data-testid="conversation-row-history"] span.truncate, [data-testid="conversation-navigator-turn"], #ag-live-metrics-pill, .ag-live-metrics-pill, #ag-live-metrics-tooltip, #ag-turn-metrics-tooltip, .ag-turn-metrics, .workbench-context-bar, .workbench-context-tooltip, .ag-prompt-ghost-overlay, .ag-prompt-ghost-text, .ag-prompt-ghost-kbd, #ag-project-organizer-bar, #ag-project-organizer-body, #ag-po-menu, #ag-po-submenu, #ag-po-confirm-backdrop, #ag-po-drag-ghost, #ag-po-drop-line, #ag-sq-header-status, .ag-po-side-chip, #ag-settings-nav-wrap, #ag-settings-pane, #ag-settings-model-menu, #ag-settings-effort-menu';
 
   const SELECTORS = Object.assign(
     {
@@ -220,11 +220,14 @@
       'ag-po-menu',
       'ag-po-submenu',
       'ag-po-confirm-backdrop',
+      'ag-po-drag-ghost',
+      'ag-po-drop-line',
       'ag-sq-header-status'
     ]) {
       const el = document.getElementById(id);
       if (el) el.remove();
     }
+    document.documentElement.removeAttribute('data-ag-po-dragging');
     document.querySelectorAll('[data-ag-po-host]').forEach((el) => {
       el.removeAttribute('data-ag-po-host');
       el.removeAttribute('data-ag-po-mode');

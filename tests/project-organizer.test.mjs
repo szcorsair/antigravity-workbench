@@ -32,6 +32,7 @@ test('normalizeProjectOrganizerConfig validates fields, drops orphan categories,
       'proj-2': 'cat_deleted',
       'proj-3': 'cat_ops'
     },
+    projectOrder: ['proj-3', 'proj-1', 'proj-3', 'bad id!'],
     hibernatedProjectIds: ['proj-1', 'proj-1', 'invalid id!'],
     expandedProjectIds: ['proj-3'],
     uncategorizedCollapsed: true,
@@ -50,6 +51,7 @@ test('normalizeProjectOrganizerConfig validates fields, drops orphan categories,
     'proj-1': 'cat_dev',
     'proj-3': 'cat_ops'
   });
+  assert.deepEqual(res.projectOrder, ['proj-3', 'proj-1']);
   assert.deepEqual(res.hibernatedProjectIds, ['proj-1']);
   assert.deepEqual(res.expandedProjectIds, ['proj-3']);
   assert.equal(res.uncategorizedCollapsed, true);
@@ -1140,7 +1142,7 @@ test('Project organizer renders mixed running/completed category badge, acknowle
   await Promise.resolve();
   await Promise.resolve();
 
-  // c2 finishes while c1 is still running -> category shows mixed "1跑·1完", p1 sorted above p2
+  // c2 finishes while c1 is still running -> category shows mixed "1跑·1完", project order stays fixed (no jumping)
   triggerRefresh();
   sandbox.__ag_on_project_organizer_data(lastReqId, {
     ok: true,
@@ -1157,7 +1159,7 @@ test('Project organizer renders mixed running/completed category badge, acknowle
   assert.ok(organizerBody.innerHTML.includes('1跑·1完'), 'Category header should summarize mixed running and completed counts');
   assert.ok(
     organizerBody.innerHTML.indexOf('data-project-id="p1"') < organizerBody.innerHTML.indexOf('data-project-id="p2"'),
-    'Running project should sort ahead of completed project'
+    'Project order should remain fixed in its seeded order'
   );
 
   // Clicking completed conversation c2 acknowledges and clears its unread completed state
@@ -2032,4 +2034,471 @@ test('Side question (/btw) tracks running & completed states across aux tabs, he
   assert.equal(elementsById.get('ag-sq-header-status'), undefined, 'Cleanup must remove #ag-sq-header-status');
   assert.equal(tab1Wrap.getAttribute('data-ag-sq-state'), null, 'Cleanup must clear data-ag-sq-state');
   assert.equal(toggleAuxBtn.getAttribute('data-ag-sq-aux-state'), null, 'Cleanup must clear data-ag-sq-aux-state');
+});
+
+test('Project organizer keeps project order fixed while running and supports long-press drag reorder for projects and categories', async () => {
+  const runtimeDir = path.join(ROOT_DIR, 'core', 'runtime');
+  const script = ['00-head.js', '68-project-organizer.js', '90-tail.js']
+    .map((f) => fs.readFileSync(path.join(runtimeDir, f), 'utf8'))
+    .join('\n');
+
+  const elementsById = new Map();
+  const docListeners = new Map();
+  const winListeners = new Map();
+  let nextTimerId = 1;
+  const fakeTimers = new Map();
+
+  const makeEl = (tag) => {
+    const attrs = new Map();
+    const listeners = new Map();
+    const el = {
+      tagName: String(tag || 'DIV').toUpperCase(),
+      id: '',
+      children: [],
+      parentElement: null,
+      parentNode: null,
+      textContent: '',
+      innerHTML: '',
+      scrollTop: 0,
+      scrollHeight: 600,
+      clientHeight: 600,
+      style: {
+        display: '',
+        left: '',
+        top: '',
+        width: '',
+        removeProperty() {},
+        setProperty() {}
+      },
+      classList: { toggle() {}, add() {}, remove() {} },
+      _rect: { left: 0, top: 0, right: 260, bottom: 500, width: 260, height: 500 },
+      getBoundingClientRect() {
+        return this._rect;
+      },
+      setAttribute(k, v) {
+        attrs.set(k, String(v));
+        if (k === 'id') {
+          this.id = String(v);
+          elementsById.set(this.id, this);
+        }
+      },
+      getAttribute(k) {
+        return attrs.has(k) ? attrs.get(k) : null;
+      },
+      hasAttribute(k) {
+        return attrs.has(k);
+      },
+      removeAttribute(k) {
+        attrs.delete(k);
+      },
+      appendChild(child) {
+        child.parentElement = this;
+        child.parentNode = this;
+        if (child.id) elementsById.set(child.id, child);
+        this.children.push(child);
+        return child;
+      },
+      insertBefore(child, ref) {
+        child.parentElement = this;
+        child.parentNode = this;
+        if (child.id) elementsById.set(child.id, child);
+        const idx = this.children.indexOf(ref);
+        if (idx >= 0) this.children.splice(idx, 0, child);
+        else this.children.push(child);
+        return child;
+      },
+      remove() {
+        if (this.id && elementsById.get(this.id) === this) elementsById.delete(this.id);
+        if (this.parentElement) {
+          const idx = this.parentElement.children.indexOf(this);
+          if (idx >= 0) this.parentElement.children.splice(idx, 1);
+        }
+        this.parentElement = null;
+        this.parentNode = null;
+      },
+      addEventListener(evt, fn) {
+        if (!listeners.has(evt)) listeners.set(evt, []);
+        listeners.get(evt).push(fn);
+      },
+      removeEventListener(evt, fn) {
+        const arr = listeners.get(evt);
+        if (!arr) return;
+        const idx = arr.indexOf(fn);
+        if (idx >= 0) arr.splice(idx, 1);
+      },
+      dispatch(evt, evObj) {
+        for (const fn of (listeners.get(evt) || []).slice()) fn(evObj);
+      },
+      closest() {
+        return null;
+      },
+      querySelector() {
+        return null;
+      },
+      querySelectorAll() {
+        return [];
+      },
+      contains() {
+        return false;
+      }
+    };
+    return el;
+  };
+
+  const host = makeEl('div');
+  const nativeList = makeEl('div');
+  nativeList.setAttribute('data-testid', 'conversation-list-sidebar');
+  const nativeItems = [
+    { type: 'header', id: 'header-p1', label: '我的手机', count: 2 },
+    { type: 'header', id: 'header-p2', label: '网络设置', count: 3 },
+    { type: 'header', id: 'header-p3', label: '环境与浏览器', count: 1 },
+    { type: 'header', id: 'header-p4', label: '工具项目', count: 1 }
+  ];
+  nativeList.__reactFiber$test = {
+    memoizedProps: { items: nativeItems },
+    return: null
+  };
+  host.appendChild(nativeList);
+
+  const head = makeEl('head');
+  const body = makeEl('body');
+  body.appendChild(host);
+  const docEl = makeEl('html');
+
+  const doc = {
+    head,
+    body,
+    documentElement: docEl,
+    readyState: 'complete',
+    hidden: false,
+    createElement: (tag) => makeEl(tag),
+    getElementById: (id) => elementsById.get(id) || null,
+    getElementsByTagName: (tag) => (tag === 'head' ? [head] : []),
+    querySelector: (sel) => (sel === '[data-testid="conversation-list-sidebar"]' ? nativeList : null),
+    querySelectorAll: (sel) => (sel === '[data-ag-po-host]' && host.hasAttribute('data-ag-po-host') ? [host] : []),
+    addEventListener(evt, fn) {
+      if (!docListeners.has(evt)) docListeners.set(evt, []);
+      docListeners.get(evt).push(fn);
+    },
+    removeEventListener(evt, fn) {
+      const arr = docListeners.get(evt);
+      if (!arr) return;
+      const idx = arr.indexOf(fn);
+      if (idx >= 0) arr.splice(idx, 1);
+    },
+    createTreeWalker: () => ({ nextNode: () => false })
+  };
+
+  let lastReqId = '';
+  const savedConfigs = [];
+
+  const sandbox = {
+    console,
+    setTimeout(fn, delay) {
+      const id = nextTimerId++;
+      fakeTimers.set(id, { fn, delay: Number(delay) || 0 });
+      return id;
+    },
+    clearTimeout(id) {
+      fakeTimers.delete(id);
+    },
+    setInterval: () => 1,
+    clearInterval() {},
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame() {},
+    navigator: { platform: 'MacIntel' },
+    document: doc,
+    location: { pathname: '/c/conv-1', search: '', protocol: 'https:', hostname: '127.0.0.1' },
+    addEventListener(evt, fn) {
+      if (!winListeners.has(evt)) winListeners.set(evt, []);
+      winListeners.get(evt).push(fn);
+    },
+    removeEventListener(evt, fn) {
+      const arr = winListeners.get(evt);
+      if (!arr) return;
+      const idx = arr.indexOf(fn);
+      if (idx >= 0) arr.splice(idx, 1);
+    },
+    __agGetProjectOrganizerData(raw) {
+      const parsed = JSON.parse(raw);
+      lastReqId = parsed.reqId;
+    },
+    __agSaveProjectOrganizerConfig(raw) {
+      const parsed = JSON.parse(raw);
+      savedConfigs.push(parsed.projectOrganizer);
+    }
+  };
+  sandbox.window = sandbox;
+  sandbox.window.top = sandbox;
+
+  const dispatchWin = (evt, evObj) => {
+    for (const fn of (winListeners.get(evt) || []).slice()) fn(evObj);
+  };
+  const dispatchDoc = (evt, evObj) => {
+    for (const fn of (docListeners.get(evt) || []).slice()) fn(evObj);
+  };
+  const fireDragTimer = () => {
+    for (const [id, t] of Array.from(fakeTimers.entries())) {
+      if (t.delay === 240) {
+        fakeTimers.delete(id);
+        t.fn();
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const bootPayload = {
+    version: '1.4.1-test',
+    enabled: true,
+    modules: { theme: false, i18n: false, metrics: false, projectOrganizer: true },
+    projectOrganizer: {
+      viewMode: 'categories',
+      categories: [
+        { id: 'cat_ops', name: '设备与运维', collapsed: false },
+        { id: 'cat_tools', name: '工具软件', collapsed: false },
+        { id: 'cat_idle', name: '归档分类', collapsed: true }
+      ],
+      projectCategory: { p1: 'cat_ops', p2: 'cat_ops', p3: 'cat_ops', p4: 'cat_tools' },
+      projectOrder: ['p1', 'p2', 'p3', 'p4'],
+      hibernatedProjectIds: [],
+      expandedProjectIds: [],
+      uncategorizedCollapsed: false,
+      projectNames: { p1: '我的手机', p2: '网络设置', p3: '环境与浏览器', p4: '工具项目' }
+    }
+  };
+
+  vm.runInNewContext(script.replace('})(__AG_BOOT_PAYLOAD__);', `})(${JSON.stringify(bootPayload)});`), sandbox);
+
+  // 1) p3 starts running with newest updateTimeMs AND nativeItems flips order -> p1, p2, p3 MUST stay fixed!
+  nativeItems.reverse();
+  sandbox.__ag_on_project_organizer_data(lastReqId, {
+    ok: true,
+    lsAvailable: true,
+    conversations: [
+      { id: 'c1', projectId: 'p1', title: '任务1', runState: 'RUN_STATE_IDLE', updateTimeMs: 1000 },
+      { id: 'c2', projectId: 'p2', title: '任务2', runState: 'RUN_STATE_IDLE', updateTimeMs: 2000 },
+      { id: 'c3', projectId: 'p3', title: '任务3', runState: 'RUN_STATE_RUNNING', updateTimeMs: 99999999 }
+    ]
+  });
+  await Promise.resolve();
+  await Promise.resolve();
+
+  const organizerBody = elementsById.get('ag-project-organizer-body');
+  const idxP1 = organizerBody.innerHTML.indexOf('data-project-id="p1"');
+  const idxP2 = organizerBody.innerHTML.indexOf('data-project-id="p2"');
+  const idxP3 = organizerBody.innerHTML.indexOf('data-project-id="p3"');
+  assert.ok(idxP1 < idxP2 && idxP2 < idxP3, 'Running project & native sidebar reorder must NOT make projects jump');
+
+  // Helper to attach mock geometric tree onto organizerBody matching current rendered structure
+  const buildMockGeometry = (catSpec) => {
+    organizerBody._rect = { left: 0, top: 0, right: 260, bottom: 520, width: 260, height: 520 };
+    const catEls = [];
+    const projEls = new Map();
+    const projHeadEls = new Map();
+    const catHeadEls = new Map();
+
+    let y = 10;
+    for (const spec of catSpec) {
+      const catEl = makeEl('div');
+      if (spec.id) catEl.setAttribute('data-cat-id', spec.id);
+      else catEl.setAttribute('data-uncat', '1');
+
+      const headEl = makeEl('div');
+      headEl.setAttribute('data-cat-toggle', spec.id || '__uncat__');
+      headEl._rect = { left: 8, top: y, right: 252, bottom: y + 31, width: 244, height: 31 };
+      const nameEl = makeEl('span');
+      nameEl.textContent = spec.name;
+      headEl.querySelector = (sel) => (sel === '.ag-po-cat-name' ? nameEl : null);
+      headEl.closest = (sel) => {
+        if (sel === '.ag-po-cat-head[data-cat-toggle]') return headEl;
+        if (sel === '.ag-po-cat[data-cat-id]') return spec.id ? catEl : null;
+        if (sel === '.ag-po-cat') return catEl;
+        return null;
+      };
+      catHeadEls.set(spec.id || '__uncat__', headEl);
+
+      const topY = y;
+      y += 35;
+
+      let listEl = null;
+      const childProjEls = [];
+      if (!spec.collapsed) {
+        listEl = makeEl('div');
+        const listTop = y;
+        for (const p of spec.projects) {
+          const pEl = makeEl('div');
+          pEl.setAttribute('data-project-id', p.id);
+          pEl._rect = { left: 26, top: y, right: 252, bottom: y + 32, width: 226, height: 32 };
+          pEl.closest = (sel) => (sel === '.ag-po-cat' ? catEl : sel === '.ag-po-proj[data-project-id]' ? pEl : null);
+
+          const pHead = makeEl('div');
+          pHead.setAttribute('data-proj-toggle', p.id);
+          pHead._rect = pEl._rect;
+          const pName = makeEl('span');
+          pName.textContent = p.name;
+          pHead.querySelector = (sel) => (sel === '.ag-po-proj-name' ? pName : null);
+          pHead.closest = (sel) => {
+            if (sel === '.ag-po-proj-head[data-proj-toggle]' || sel === '[data-proj-toggle]') return pHead;
+            if (sel === '.ag-po-proj[data-project-id]') return pEl;
+            if (sel === '.ag-po-cat') return catEl;
+            return null;
+          };
+          childProjEls.push(pEl);
+          projEls.set(p.id, pEl);
+          projHeadEls.set(p.id, pHead);
+          y += 34;
+        }
+        listEl._rect = { left: 18, top: listTop, right: 252, bottom: Math.max(listTop + 20, y), width: 234, height: Math.max(20, y - listTop) };
+        listEl.querySelectorAll = (sel) => (sel === '.ag-po-proj[data-project-id]' ? childProjEls : []);
+      }
+
+      catEl._rect = { left: 8, top: topY, right: 252, bottom: y, width: 244, height: y - topY };
+      catEl.querySelector = (sel) => {
+        if (sel === '.ag-po-cat-head') return headEl;
+        if (sel === '.ag-po-cat-list') return listEl;
+        return null;
+      };
+      catEl.querySelectorAll = (sel) => (sel === '.ag-po-proj[data-project-id]' ? childProjEls : []);
+      catEls.push(catEl);
+      y += 9;
+    }
+
+    organizerBody.querySelectorAll = (sel) => {
+      if (sel === '.ag-po-cat[data-cat-id]') return catEls.filter((el) => el.hasAttribute('data-cat-id'));
+      if (sel === '.ag-po-cat') return catEls;
+      if (sel === '.ag-po-proj[data-project-id]') return Array.from(projEls.values());
+      return [];
+    };
+
+    return { catEls, projEls, projHeadEls, catHeadEls };
+  };
+
+  let geom = buildMockGeometry([
+    {
+      id: 'cat_ops',
+      name: '设备与运维',
+      collapsed: false,
+      projects: [
+        { id: 'p1', name: '我的手机' },
+        { id: 'p2', name: '网络设置' },
+        { id: 'p3', name: '环境与浏览器' }
+      ]
+    },
+    { id: 'cat_tools', name: '工具软件', collapsed: false, projects: [{ id: 'p4', name: '工具项目' }] },
+    { id: 'cat_idle', name: '归档分类', collapsed: true, projects: [] }
+  ]);
+
+  // 2) Short click (<240ms) cancels arming and toggles project expansion normally
+  const p1Head = geom.projHeadEls.get('p1');
+  organizerBody.dispatch('pointerdown', { button: 0, pointerId: 1, clientX: 60, clientY: 50, target: p1Head });
+  assert.equal(p1Head.getAttribute('data-press-arming'), '1', 'Pointerdown should arm long-press');
+  dispatchWin('pointerup', { pointerId: 1, clientX: 60, clientY: 50 });
+  assert.equal(elementsById.get('ag-po-drag-ghost'), undefined, 'Quick release must not activate drag ghost');
+  assert.equal(p1Head.getAttribute('data-press-arming'), null);
+  organizerBody.dispatch('click', { target: p1Head, preventDefault() {}, stopPropagation() {} });
+  assert.ok(savedConfigs.length >= 1 && savedConfigs[savedConfigs.length - 1].expandedProjectIds.includes('p1'), 'Quick click must still toggle project expand');
+
+  // 3) Moving > 6px before 240ms cancels arming
+  const p2Head = geom.projHeadEls.get('p2');
+  organizerBody.dispatch('pointerdown', { button: 0, pointerId: 2, clientX: 60, clientY: 90, target: p2Head });
+  dispatchWin('pointermove', { pointerId: 2, clientX: 60, clientY: 105 });
+  assert.equal(p2Head.getAttribute('data-press-arming'), null, 'Moving past slop before long-press must cancel arming');
+  assert.equal(fireDragTimer(), false, 'Cancelled arming timer must be cleared');
+
+  // 4) Long-press p3 and drag above p1 within cat_ops -> projectOrder becomes [p3, p1, p2, p4], trailing click suppressed
+  const p3Head = geom.projHeadEls.get('p3');
+  const prevSavedCount = savedConfigs.length;
+  organizerBody.dispatch('pointerdown', { button: 0, pointerId: 3, clientX: 60, clientY: 125, target: p3Head });
+  assert.equal(fireDragTimer(), true, 'Holding 240ms should activate drag');
+  assert.ok(elementsById.get('ag-po-drag-ghost'), 'Active drag should render #ag-po-drag-ghost');
+  assert.equal(docEl.getAttribute('data-ag-po-dragging'), 'project');
+  // Move above p1 (p1 is at y=45..77, mid=61 -> y=48 places insertIndex=0)
+  dispatchWin('pointermove', { pointerId: 3, clientX: 60, clientY: 48, preventDefault() {} });
+  assert.equal(elementsById.get('ag-po-drop-line').style.display, 'block', 'Drop indicator line should be visible');
+  dispatchWin('pointerup', { pointerId: 3, clientX: 60, clientY: 48 });
+
+  assert.equal(elementsById.get('ag-po-drag-ghost'), undefined, 'Ghost should be removed after drop');
+  assert.equal(docEl.getAttribute('data-ag-po-dragging'), null, 'Dragging attribute should clear after drop');
+  assert.equal(savedConfigs.length, prevSavedCount + 1, 'Project reorder should persist config');
+  assert.deepEqual(savedConfigs[savedConfigs.length - 1].projectOrder, ['p3', 'p1', 'p2', 'p4']);
+  assert.equal(savedConfigs[savedConfigs.length - 1].projectCategory.p3, 'cat_ops');
+
+  // Trailing synthetic click immediately after drag release must be swallowed (must NOT toggle p3 expand)
+  let clickPrevented = false;
+  organizerBody.dispatch('click', {
+    target: p3Head,
+    preventDefault() { clickPrevented = true; },
+    stopPropagation() {}
+  });
+  assert.equal(clickPrevented, true, 'Trailing click after long-press drag must be suppressed');
+  assert.equal(savedConfigs[savedConfigs.length - 1].expandedProjectIds.includes('p3'), false);
+
+  // 5) Long-press p2 and drag onto collapsed category header cat_idle -> moves p2 into cat_idle
+  geom = buildMockGeometry([
+    {
+      id: 'cat_ops',
+      name: '设备与运维',
+      collapsed: false,
+      projects: [
+        { id: 'p3', name: '环境与浏览器' },
+        { id: 'p1', name: '我的手机' },
+        { id: 'p2', name: '网络设置' }
+      ]
+    },
+    { id: 'cat_tools', name: '工具软件', collapsed: false, projects: [{ id: 'p4', name: '工具项目' }] },
+    { id: 'cat_idle', name: '归档分类', collapsed: true, projects: [] }
+  ]);
+  const idleHead = geom.catHeadEls.get('cat_idle');
+  const idleMidY = (idleHead._rect.top + idleHead._rect.bottom) / 2;
+  organizerBody.dispatch('pointerdown', { button: 0, pointerId: 4, clientX: 60, clientY: 120, target: geom.projHeadEls.get('p2') });
+  assert.equal(fireDragTimer(), true);
+  dispatchWin('pointermove', { pointerId: 4, clientX: 60, clientY: idleMidY, preventDefault() {} });
+  assert.equal(idleHead.getAttribute('data-drop-into'), '1', 'Hovering collapsed category should highlight drop-into target');
+  dispatchWin('pointerup', { pointerId: 4, clientX: 60, clientY: idleMidY });
+  assert.equal(savedConfigs[savedConfigs.length - 1].projectCategory.p2, 'cat_idle', 'Project should move into collapsed target category');
+
+  // 6) Long-press category cat_tools and drag above cat_ops -> categories reordered
+  geom = buildMockGeometry([
+    {
+      id: 'cat_ops',
+      name: '设备与运维',
+      collapsed: false,
+      projects: [
+        { id: 'p3', name: '环境与浏览器' },
+        { id: 'p1', name: '我的手机' }
+      ]
+    },
+    { id: 'cat_tools', name: '工具软件', collapsed: false, projects: [{ id: 'p4', name: '工具项目' }] },
+    { id: 'cat_idle', name: '归档分类', collapsed: true, projects: [] }
+  ]);
+  const toolsHead = geom.catHeadEls.get('cat_tools');
+  organizerBody.dispatch('pointerdown', {
+    button: 0,
+    pointerId: 5,
+    clientX: 60,
+    clientY: toolsHead._rect.top + 10,
+    target: toolsHead
+  });
+  assert.equal(fireDragTimer(), true, 'Long-press on category header should activate category drag');
+  assert.equal(docEl.getAttribute('data-ag-po-dragging'), 'category');
+  dispatchWin('pointermove', { pointerId: 5, clientX: 60, clientY: 18, preventDefault() {} });
+  dispatchWin('pointerup', { pointerId: 5, clientX: 60, clientY: 18 });
+  assert.deepEqual(
+    savedConfigs[savedConfigs.length - 1].categories.map((c) => c.id),
+    ['cat_tools', 'cat_ops', 'cat_idle'],
+    'Dragging category upward should persist reordered categories'
+  );
+
+  // 7) Escape cancels active drag without saving
+  const savedBeforeEsc = savedConfigs.length;
+  const opsHead = geom.catHeadEls.get('cat_ops');
+  organizerBody.dispatch('pointerdown', { button: 0, pointerId: 6, clientX: 60, clientY: 30, target: opsHead });
+  assert.equal(fireDragTimer(), true);
+  dispatchDoc('keydown', { key: 'Escape', preventDefault() {}, stopPropagation() {} });
+  assert.equal(elementsById.get('ag-po-drag-ghost'), undefined, 'Escape should cancel active drag and remove ghost');
+  assert.equal(docEl.getAttribute('data-ag-po-dragging'), null);
+  assert.equal(savedConfigs.length, savedBeforeEsc, 'Cancelled drag must not persist config');
+
+  for (const fn of sandbox.__ag_cleanup_fns) fn();
 });

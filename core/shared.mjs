@@ -50,6 +50,7 @@ export const DEFAULT_PROJECT_ORGANIZER = Object.freeze({
   viewMode: 'categories',
   categories: [],
   projectCategory: {},
+  projectOrder: [],
   hibernatedProjectIds: [],
   expandedProjectIds: [],
   uncategorizedCollapsed: false,
@@ -103,6 +104,7 @@ export function normalizeProjectOrganizerConfig(raw) {
     return out;
   };
 
+  const projectOrder = normalizeIdList(src.projectOrder, 512);
   const hibernatedProjectIds = normalizeIdList(src.hibernatedProjectIds, 256);
   const expandedProjectIds = normalizeIdList(src.expandedProjectIds, 128);
   const uncategorizedCollapsed = Boolean(src.uncategorizedCollapsed);
@@ -124,6 +126,7 @@ export function normalizeProjectOrganizerConfig(raw) {
     viewMode,
     categories,
     projectCategory,
+    projectOrder,
     hibernatedProjectIds,
     expandedProjectIds,
     uncategorizedCollapsed,

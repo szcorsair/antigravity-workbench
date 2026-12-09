@@ -12,10 +12,15 @@
         'ag-po-menu',
         'ag-po-submenu',
         'ag-po-confirm-backdrop',
+        'ag-po-drag-ghost',
+        'ag-po-drop-line',
         'ag-sq-header-status'
       ]) {
         const el = document.getElementById(id);
         if (el) el.remove();
+      }
+      if (document.documentElement) {
+        document.documentElement.removeAttribute('data-ag-po-dragging');
       }
       document.querySelectorAll('[data-ag-po-host]').forEach((el) => {
         el.removeAttribute('data-ag-po-host');
@@ -45,6 +50,9 @@
       const SIDE_FORK_TRACK_WINDOW_MS = 15 * 60 * 1000;
       const SIDE_MAX_SUBS = 12;
       const RECENT_TRANSITION_WINDOW_MS = 10000;
+      const LONG_PRESS_MS = 240;
+      const PRESS_MOVE_SLOP = 6;
+      const AUTO_SCROLL_EDGE = 36;
       const VALID_ID_RE = /^[a-zA-Z0-9._:-]{1,128}$/;
 
       const runtimeState =
@@ -127,6 +135,13 @@
       let activeSubmenuParentId = '';
       const showAllConvsForProject = new Set();
       const localConvOverrides = new Map(); // convId -> { title?, pinned?, archived?, markedAsUnread?, deleted?, expiresAt }
+      let dragState = null;
+      let suppressClickUntil = 0;
+      let pendingSyncConfig = null;
+
+      function isDragActive() {
+        return Boolean(dragState && dragState.phase === 'active');
+      }
 
       function normalizeLocalConfig(raw) {
         const src = raw && typeof raw === 'object' ? raw : {};
@@ -181,6 +196,7 @@
           viewMode,
           categories,
           projectCategory,
+          projectOrder: dedupIds(src.projectOrder, 512),
           hibernatedProjectIds: dedupIds(src.hibernatedProjectIds, 256),
           expandedProjectIds: dedupIds(src.expandedProjectIds, 128),
           uncategorizedCollapsed: Boolean(src.uncategorizedCollapsed),
@@ -2289,6 +2305,7 @@
         } else {
           // Fallback when native sidebar is grouped by Status or None
           const allPids = new Set([
+            ...poConfig.projectOrder,
             ...Object.keys(poConfig.projectNames),
             ...Object.keys(poConfig.projectCategory),
             ...poConfig.hibernatedProjectIds,
@@ -2305,18 +2322,43 @@
           }
         }
 
-        if (namesDirty) scheduleProjectNamesSave();
+        // Freeze newly discovered projects into persistent projectOrder so running/updates never shuffle them
+        let orderDirty = false;
+        if (projects.length > 0) {
+          const existingOrder = new Set(poConfig.projectOrder);
+          const missing = [];
+          for (let i = 0; i < projects.length; i++) {
+            const pid = projects[i].id;
+            if (pid && !existingOrder.has(pid)) {
+              existingOrder.add(pid);
+              missing.push(projects[i]);
+            }
+          }
+          if (missing.length > 0) {
+            missing.sort((a, b) => (a.nativeOrder || 0) - (b.nativeOrder || 0));
+            for (let i = 0; i < missing.length; i++) {
+              poConfig.projectOrder.push(missing[i].id);
+            }
+            if (poConfig.projectOrder.length > 512) {
+              poConfig.projectOrder = poConfig.projectOrder.slice(0, 512);
+            }
+            orderDirty = true;
+          }
+        }
+
+        if (namesDirty || orderDirty) scheduleProjectNamesSave();
         return projects;
       }
 
       function sortProjects(list) {
+        const rank = new Map();
+        for (let i = 0; i < poConfig.projectOrder.length; i++) {
+          rank.set(poConfig.projectOrder[i], i);
+        }
         return list.slice().sort((a, b) => {
-          const aPri = a.hasRunning ? 2 : a.hasCompleted ? 1 : 0;
-          const bPri = b.hasRunning ? 2 : b.hasCompleted ? 1 : 0;
-          if (aPri !== bPri) return bPri - aPri;
-          if ((b.lastUpdateMs || 0) !== (a.lastUpdateMs || 0)) {
-            return (b.lastUpdateMs || 0) - (a.lastUpdateMs || 0);
-          }
+          const ai = rank.has(a.id) ? rank.get(a.id) : 1e9;
+          const bi = rank.has(b.id) ? rank.get(b.id) : 1e9;
+          if (ai !== bi) return ai - bi;
           return (a.nativeOrder || 0) - (b.nativeOrder || 0);
         });
       }
@@ -2365,6 +2407,10 @@
 
       window.__ag_on_project_organizer_sync = (nextCfg) => {
         if (disposed || !nextCfg || typeof nextCfg !== 'object') return;
+        if (isDragActive()) {
+          pendingSyncConfig = nextCfg;
+          return;
+        }
         poConfig = normalizeLocalConfig(nextCfg);
         applyHostMode();
         renderOrganizer();
@@ -2444,10 +2490,22 @@
               reqVer === localConfigVersion &&
               !creatingCategory &&
               !renamingCatId &&
-              !renamingConvId
+              !renamingConvId &&
+              !isDragActive()
             ) {
               const mergedNames = Object.assign({}, res.config.projectNames || {}, poConfig.projectNames || {});
-              poConfig = normalizeLocalConfig(Object.assign({}, res.config, { projectNames: mergedNames }));
+              const mergedOrder = Array.isArray(res.config.projectOrder) ? res.config.projectOrder.slice() : [];
+              const orderSeen = new Set(mergedOrder);
+              for (let i = 0; i < poConfig.projectOrder.length; i++) {
+                const pid = poConfig.projectOrder[i];
+                if (!orderSeen.has(pid)) {
+                  orderSeen.add(pid);
+                  mergedOrder.push(pid);
+                }
+              }
+              poConfig = normalizeLocalConfig(
+                Object.assign({}, res.config, { projectNames: mergedNames, projectOrder: mergedOrder })
+              );
               applyHostMode();
             }
           }
@@ -2541,6 +2599,7 @@
         if (assignPid && VALID_ID_RE.test(assignPid)) {
           poConfig.projectCategory[assignPid] = targetId;
           poConfig.hibernatedProjectIds = poConfig.hibernatedProjectIds.filter((id) => id !== assignPid);
+          placeProjectAtCategoryEnd(assignPid, targetId);
         }
         poConfig.viewMode = 'categories';
         applyHostMode();
@@ -2578,15 +2637,109 @@
         renderOrganizer();
       }
 
+      function placeProjectAtCategoryEnd(projectId, catId) {
+        if (!projectId) return;
+        const targetCat = catId || '';
+        const nextOrder = poConfig.projectOrder.filter((id) => id !== projectId);
+        let insertAfter = -1;
+        for (let i = 0; i < nextOrder.length; i++) {
+          const pid = nextOrder[i];
+          const pCat = poConfig.projectCategory[pid] || '';
+          if (pCat === targetCat) insertAfter = i;
+        }
+        if (insertAfter >= 0) {
+          nextOrder.splice(insertAfter + 1, 0, projectId);
+        } else {
+          nextOrder.push(projectId);
+        }
+        poConfig.projectOrder = nextOrder;
+      }
+
+      function reorderCategoryToIndex(catId, insertIndex) {
+        const fromIdx = poConfig.categories.findIndex((c) => c.id === catId);
+        if (fromIdx < 0) return false;
+        let toIdx = insertIndex > fromIdx ? insertIndex - 1 : insertIndex;
+        if (toIdx < 0) toIdx = 0;
+        if (toIdx >= poConfig.categories.length) toIdx = poConfig.categories.length - 1;
+        if (toIdx === fromIdx) return false;
+        const [item] = poConfig.categories.splice(fromIdx, 1);
+        poConfig.categories.splice(toIdx, 0, item);
+        persistConfig();
+        renderOrganizer();
+        return true;
+      }
+
+      function reorderProjectDrop(projectId, drop) {
+        if (!projectId || !drop || drop.isNoop) return false;
+        const curCatId = poConfig.projectCategory[projectId] || '';
+        if (drop.mode === 'into-category') {
+          const targetCatId = drop.targetCatId || '';
+          if (curCatId === targetCatId) return false;
+          if (targetCatId) {
+            poConfig.projectCategory[projectId] = targetCatId;
+          } else {
+            delete poConfig.projectCategory[projectId];
+          }
+          placeProjectAtCategoryEnd(projectId, targetCatId);
+          persistConfig();
+          renderOrganizer();
+          return true;
+        }
+        if (drop.mode === 'insert-project') {
+          const targetCatId = drop.targetCatId || '';
+          const groupIds = Array.isArray(drop.groupIds) ? drop.groupIds : [];
+          const oldIdx = groupIds.indexOf(projectId);
+          const sameCat = !drop.updateCategory || curCatId === targetCatId;
+          if (sameCat && oldIdx >= 0 && (drop.insertIndex === oldIdx || drop.insertIndex === oldIdx + 1)) {
+            return false;
+          }
+          if (drop.updateCategory) {
+            if (targetCatId) {
+              poConfig.projectCategory[projectId] = targetCatId;
+            } else {
+              delete poConfig.projectCategory[projectId];
+            }
+          }
+          const groupWithout = groupIds.filter((id) => id !== projectId);
+          const adjIdx = oldIdx >= 0 && drop.insertIndex > oldIdx ? drop.insertIndex - 1 : drop.insertIndex;
+          const nextOrder = poConfig.projectOrder.filter((id) => id !== projectId);
+          for (let i = 0; i < groupWithout.length; i++) {
+            if (!nextOrder.includes(groupWithout[i])) nextOrder.push(groupWithout[i]);
+          }
+          if (groupWithout.length === 0) {
+            nextOrder.push(projectId);
+          } else if (adjIdx <= 0) {
+            const pos = nextOrder.indexOf(groupWithout[0]);
+            nextOrder.splice(pos >= 0 ? pos : 0, 0, projectId);
+          } else if (adjIdx < groupWithout.length) {
+            const pos = nextOrder.indexOf(groupWithout[adjIdx]);
+            nextOrder.splice(pos >= 0 ? pos : nextOrder.length, 0, projectId);
+          } else {
+            const pos = nextOrder.indexOf(groupWithout[groupWithout.length - 1]);
+            nextOrder.splice(pos >= 0 ? pos + 1 : nextOrder.length, 0, projectId);
+          }
+          poConfig.projectOrder = nextOrder;
+          persistConfig();
+          renderOrganizer();
+          return true;
+        }
+        return false;
+      }
+
       function assignProjectToCategory(projectId, catId) {
         if (!projectId) return;
-        if (catId) {
-          poConfig.projectCategory[projectId] = catId;
-          const cat = poConfig.categories.find((c) => c.id === catId);
+        const prevCatId = poConfig.projectCategory[projectId] || '';
+        const nextCatId = catId || '';
+        if (nextCatId) {
+          poConfig.projectCategory[projectId] = nextCatId;
+          const cat = poConfig.categories.find((c) => c.id === nextCatId);
           if (cat) cat.collapsed = false;
         } else {
           delete poConfig.projectCategory[projectId];
           poConfig.uncategorizedCollapsed = false;
+        }
+        if (prevCatId !== nextCatId) {
+          placeProjectAtCategoryEnd(projectId, nextCatId);
         }
         persistConfig();
         renderOrganizer();
@@ -3379,6 +3532,8 @@
         '<svg width="14" height="14" viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true"><path d="M480-189.23q-24.75 0-42.37-17.62T420-249.23t17.62-42.37T480-309.23t42.37 17.62T540-249.23t-17.62 42.37T480-189.23ZM480-420q-24.75 0-42.37-17.62T420-480t17.62-42.37T480-540t42.37 17.62T540-480t-17.62 42.37T480-420Zm0-230.77q-24.75 0-42.37-17.62T420-710.77t17.62-42.37T480-770.77t42.37 17.62T540-710.77t-17.62 42.37T480-650.77Z"/></svg>';
       const SVG_REFRESH =
         '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.67M13.5 2.5v2.8h-2.8"/></svg>';
+      const SVG_DRAG_GRIP =
+        '<svg class="ag-po-drag-grip" width="12" height="12" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><circle cx="5.5" cy="3.5" r="1.25"/><circle cx="10.5" cy="3.5" r="1.25"/><circle cx="5.5" cy="8" r="1.25"/><circle cx="10.5" cy="8" r="1.25"/><circle cx="5.5" cy="12.5" r="1.25"/><circle cx="10.5" cy="12.5" r="1.25"/></svg>';
 
       function renderProjectNode(proj, { isHibernated = false, origCatName = '', activeConvId = '' } = {}) {
         const expanded = poConfig.expandedProjectIds.includes(proj.id);
@@ -3635,7 +3790,7 @@
       function renderOrganizer(opts = {}) {
         if (disposed) return;
         const fromSilentRefresh = Boolean(opts && opts.fromSilentRefresh);
-        if (fromSilentRefresh && (creatingCategory || renamingCatId || renamingConvId)) return;
+        if (fromSilentRefresh && (creatingCategory || renamingCatId || renamingConvId || isDragActive())) return;
         const body = document.getElementById('ag-project-organizer-body');
         const bar = document.getElementById('ag-project-organizer-bar');
         if (!body || !bar) return;
@@ -3866,7 +4021,503 @@
         });
       }
 
+      function clearDragHighlight() {
+        if (dragState && dragState.highlightedHeadEl) {
+          dragState.highlightedHeadEl.removeAttribute('data-drop-into');
+          dragState.highlightedHeadEl.removeAttribute('data-drop-cat');
+          dragState.highlightedHeadEl = null;
+        }
+      }
+
+      function detachGlobalDragListeners() {
+        window.removeEventListener('pointermove', onDragPointerMove, true);
+        window.removeEventListener('pointerup', onDragPointerUp, true);
+        window.removeEventListener('pointercancel', onDragPointerCancel, true);
+        window.removeEventListener('blur', onDragWindowBlur);
+      }
+
+      function cleanupDragUi() {
+        if (!dragState) return;
+        const st = dragState;
+        dragState = null;
+        if (st.timer) {
+          clearTimeout(st.timer);
+          st.timer = null;
+        }
+        if (st.autoScrollRaf) {
+          try { cancelAnimationFrame(st.autoScrollRaf); } catch {}
+          st.autoScrollRaf = 0;
+        }
+        if (st.headEl) st.headEl.removeAttribute('data-press-arming');
+        if (st.itemEl) st.itemEl.removeAttribute('data-dragging');
+        if (st.highlightedHeadEl) {
+          st.highlightedHeadEl.removeAttribute('data-drop-into');
+          st.highlightedHeadEl.removeAttribute('data-drop-cat');
+        }
+        if (st.bodyEl) {
+          st.bodyEl.removeAttribute('data-ag-po-dragging');
+          if (st.capturedPointerId !== undefined && typeof st.bodyEl.releasePointerCapture === 'function') {
+            try { st.bodyEl.releasePointerCapture(st.capturedPointerId); } catch {}
+          }
+        }
+        if (document.documentElement) document.documentElement.removeAttribute('data-ag-po-dragging');
+        if (st.ghostEl) st.ghostEl.remove();
+        if (st.dropLineEl) st.dropLineEl.remove();
+        const staleGhost = document.getElementById('ag-po-drag-ghost');
+        if (staleGhost) staleGhost.remove();
+        const staleLine = document.getElementById('ag-po-drop-line');
+        if (staleLine) staleLine.remove();
+        detachGlobalDragListeners();
+      }
+
+      function flushPendingSyncOrRender(shouldRender) {
+        if (disposed) return;
+        if (pendingSyncConfig) {
+          const next = pendingSyncConfig;
+          pendingSyncConfig = null;
+          poConfig = normalizeLocalConfig(next);
+          applyHostMode();
+          renderOrganizer();
+          return;
+        }
+        if (shouldRender) renderOrganizer();
+      }
+
+      function cancelDrag() {
+        if (!dragState) return;
+        const wasActive = dragState.phase === 'active';
+        cleanupDragUi();
+        if (wasActive) {
+          suppressClickUntil = Date.now() + 400;
+          flushPendingSyncOrRender(true);
+        }
+      }
+
+      function showDropLine(lineEl, left, top, width) {
+        if (!lineEl) return;
+        lineEl.style.display = 'block';
+        lineEl.style.left = Math.round(left) + 'px';
+        lineEl.style.top = Math.round(top) + 'px';
+        lineEl.style.width = Math.max(60, Math.round(width)) + 'px';
+      }
+
+      function hideDropLine(lineEl) {
+        if (lineEl) lineEl.style.display = 'none';
+      }
+
+      function updateDragPosition(clientX, clientY) {
+        if (!dragState || dragState.phase !== 'active') return;
+        const body = dragState.bodyEl;
+        if (!body || typeof body.getBoundingClientRect !== 'function') return;
+        const bodyRect = body.getBoundingClientRect();
+        const ghost = dragState.ghostEl;
+        if (ghost) {
+          ghost.style.left = Math.round(bodyRect.left + 8) + 'px';
+          ghost.style.top = Math.round(clientY - 16) + 'px';
+          ghost.style.width = Math.max(120, Math.round(bodyRect.width - 16)) + 'px';
+        }
+
+        clearDragHighlight();
+        const line = dragState.dropLineEl;
+        if (!dragState.hasMoved) {
+          dragState.dropTarget = { isNoop: true };
+          hideDropLine(line);
+          return;
+        }
+        const clampY = (y) => Math.max(bodyRect.top + 2, Math.min(bodyRect.bottom - 2, y));
+
+        if (dragState.type === 'category') {
+          const catEls = Array.from(body.querySelectorAll('.ag-po-cat[data-cat-id]'));
+          if (catEls.length < 2) {
+            dragState.dropTarget = { insertIndex: dragState.sourceIdxInGroup, isNoop: true };
+            hideDropLine(line);
+            return;
+          }
+          let insertIndex = catEls.length;
+          for (let i = 0; i < catEls.length; i++) {
+            const r = catEls[i].getBoundingClientRect();
+            if (clientY < r.top + r.height / 2) {
+              insertIndex = i;
+              break;
+            }
+          }
+          const isNoop =
+            insertIndex === dragState.sourceIdxInGroup || insertIndex === dragState.sourceIdxInGroup + 1;
+          dragState.dropTarget = { insertIndex, isNoop };
+          if (isNoop) {
+            hideDropLine(line);
+          } else {
+            let lineY;
+            if (insertIndex === 0) {
+              lineY = catEls[0].getBoundingClientRect().top - 4;
+            } else if (insertIndex < catEls.length) {
+              lineY =
+                (catEls[insertIndex - 1].getBoundingClientRect().bottom +
+                  catEls[insertIndex].getBoundingClientRect().top) /
+                2;
+            } else {
+              lineY = catEls[catEls.length - 1].getBoundingClientRect().bottom + 4;
+            }
+            showDropLine(line, bodyRect.left + 10, clampY(lineY), bodyRect.width - 20);
+          }
+          return;
+        }
+
+        // Project drag
+        if (poConfig.viewMode === 'hibernated') {
+          const projEls = Array.from(body.querySelectorAll('.ag-po-proj[data-project-id]'));
+          if (projEls.length < 2) {
+            dragState.dropTarget = { isNoop: true };
+            hideDropLine(line);
+            return;
+          }
+          let insertIndex = projEls.length;
+          for (let i = 0; i < projEls.length; i++) {
+            const r = projEls[i].getBoundingClientRect();
+            if (clientY < r.top + r.height / 2) {
+              insertIndex = i;
+              break;
+            }
+          }
+          const groupIds = projEls.map((el) => el.getAttribute('data-project-id') || '').filter(Boolean);
+          const isNoop =
+            insertIndex === dragState.sourceIdxInGroup || insertIndex === dragState.sourceIdxInGroup + 1;
+          dragState.dropTarget = {
+            mode: 'insert-project',
+            targetCatId: '',
+            insertIndex,
+            groupIds,
+            updateCategory: false,
+            isNoop
+          };
+          if (isNoop) {
+            hideDropLine(line);
+          } else {
+            let lineY;
+            if (insertIndex === 0) {
+              lineY = projEls[0].getBoundingClientRect().top - 1;
+            } else if (insertIndex < projEls.length) {
+              lineY =
+                (projEls[insertIndex - 1].getBoundingClientRect().bottom +
+                  projEls[insertIndex].getBoundingClientRect().top) /
+                2;
+            } else {
+              lineY = projEls[projEls.length - 1].getBoundingClientRect().bottom + 1;
+            }
+            showDropLine(line, bodyRect.left + 10, clampY(lineY), bodyRect.width - 20);
+          }
+          return;
+        }
+
+        // Categories view: within-category & cross-category drop
+        const allCatEls = Array.from(body.querySelectorAll('.ag-po-cat'));
+        if (allCatEls.length === 0) {
+          dragState.dropTarget = { isNoop: true };
+          hideDropLine(line);
+          return;
+        }
+        let targetCatEl = allCatEls[allCatEls.length - 1];
+        for (let i = 0; i < allCatEls.length; i++) {
+          const r = allCatEls[i].getBoundingClientRect();
+          if (clientY <= r.bottom + 5) {
+            targetCatEl = allCatEls[i];
+            break;
+          }
+        }
+        const targetCatId = targetCatEl.getAttribute('data-cat-id') || '';
+        const catHead = targetCatEl.querySelector('.ag-po-cat-head');
+        const catList = targetCatEl.querySelector('.ag-po-cat-list');
+        const projEls = catList ? Array.from(catList.querySelectorAll('.ag-po-proj[data-project-id]')) : [];
+
+        if (!catList || projEls.length === 0) {
+          const isNoop = targetCatId === dragState.sourceCatId;
+          dragState.dropTarget = { mode: 'into-category', targetCatId, isNoop };
+          hideDropLine(line);
+          if (!isNoop && catHead) {
+            catHead.setAttribute('data-drop-into', '1');
+            dragState.highlightedHeadEl = catHead;
+          }
+          return;
+        }
+
+        const groupIds = projEls.map((el) => el.getAttribute('data-project-id') || '').filter(Boolean);
+        const headRect = catHead && typeof catHead.getBoundingClientRect === 'function' ? catHead.getBoundingClientRect() : null;
+        let insertIndex = projEls.length;
+        if (headRect && clientY <= headRect.bottom) {
+          insertIndex = 0;
+        } else {
+          for (let i = 0; i < projEls.length; i++) {
+            const r = projEls[i].getBoundingClientRect();
+            if (clientY < r.top + r.height / 2) {
+              insertIndex = i;
+              break;
+            }
+          }
+        }
+        const isNoop =
+          targetCatId === dragState.sourceCatId &&
+          (insertIndex === dragState.sourceIdxInGroup || insertIndex === dragState.sourceIdxInGroup + 1);
+        dragState.dropTarget = {
+          mode: 'insert-project',
+          targetCatId,
+          insertIndex,
+          groupIds,
+          updateCategory: true,
+          isNoop
+        };
+        if (isNoop) {
+          hideDropLine(line);
+        } else {
+          let lineY;
+          if (insertIndex === 0) {
+            lineY = projEls[0].getBoundingClientRect().top - 1;
+          } else if (insertIndex < projEls.length) {
+            lineY =
+              (projEls[insertIndex - 1].getBoundingClientRect().bottom +
+                projEls[insertIndex].getBoundingClientRect().top) /
+              2;
+          } else {
+            lineY = projEls[projEls.length - 1].getBoundingClientRect().bottom + 1;
+          }
+          const listRect = catList.getBoundingClientRect();
+          showDropLine(line, listRect.left + 8, clampY(lineY), Math.max(80, listRect.width - 12));
+          if (targetCatId !== dragState.sourceCatId && catHead) {
+            catHead.setAttribute('data-drop-cat', '1');
+            dragState.highlightedHeadEl = catHead;
+          }
+        }
+      }
+
+      function startDragAutoScroll() {
+        if (!dragState || dragState.phase !== 'active' || dragState.autoScrollRaf) return;
+        const step = () => {
+          if (!dragState || dragState.phase !== 'active' || disposed) return;
+          const body = dragState.bodyEl;
+          if (body && typeof body.getBoundingClientRect === 'function') {
+            const rect = body.getBoundingClientRect();
+            const y = dragState.lastY;
+            let delta = 0;
+            if (y < rect.top + AUTO_SCROLL_EDGE && body.scrollTop > 0) {
+              const ratio = Math.min(1, (rect.top + AUTO_SCROLL_EDGE - y) / AUTO_SCROLL_EDGE);
+              delta = -Math.max(2, Math.round(10 * ratio));
+            } else if (
+              y > rect.bottom - AUTO_SCROLL_EDGE &&
+              body.scrollTop + body.clientHeight < body.scrollHeight
+            ) {
+              const ratio = Math.min(1, (y - (rect.bottom - AUTO_SCROLL_EDGE)) / AUTO_SCROLL_EDGE);
+              delta = Math.max(2, Math.round(10 * ratio));
+            }
+            if (delta !== 0) {
+              body.scrollTop += delta;
+              updateDragPosition(dragState.lastX, dragState.lastY);
+            }
+          }
+          dragState.autoScrollRaf = requestAnimationFrame(step);
+        };
+        dragState.autoScrollRaf = requestAnimationFrame(step);
+      }
+
+      function activateDrag() {
+        if (!dragState || dragState.phase !== 'armed' || disposed) return;
+        dragState.timer = null;
+        dragState.phase = 'active';
+        dragState.activeStartX = dragState.lastX;
+        dragState.activeStartY = dragState.lastY;
+        dragState.hasMoved = false;
+        closeMenu();
+        if (dragState.headEl) dragState.headEl.removeAttribute('data-press-arming');
+        if (dragState.itemEl) dragState.itemEl.setAttribute('data-dragging', '1');
+        if (dragState.bodyEl) {
+          dragState.bodyEl.setAttribute('data-ag-po-dragging', dragState.type);
+          if (dragState.pointerId !== undefined && typeof dragState.bodyEl.setPointerCapture === 'function') {
+            try {
+              dragState.bodyEl.setPointerCapture(dragState.pointerId);
+              dragState.capturedPointerId = dragState.pointerId;
+            } catch {}
+          }
+        }
+        if (document.documentElement) document.documentElement.setAttribute('data-ag-po-dragging', dragState.type);
+
+        const ghost = document.createElement('div');
+        ghost.id = 'ag-po-drag-ghost';
+        ghost.setAttribute('data-ag-i18n-ignore', '1');
+        ghost.setAttribute('data-drag-type', dragState.type);
+        ghost.innerHTML =
+          SVG_DRAG_GRIP +
+          (dragState.type === 'category' ? SVG_CAT_FOLDER : SVG_PROJ_FOLDER) +
+          '<span class="ag-po-drag-ghost-label">' +
+          escHtml(dragState.label) +
+          '</span>';
+        document.body.appendChild(ghost);
+        dragState.ghostEl = ghost;
+
+        const line = document.createElement('div');
+        line.id = 'ag-po-drop-line';
+        line.setAttribute('data-ag-i18n-ignore', '1');
+        line.style.display = 'none';
+        document.body.appendChild(line);
+        dragState.dropLineEl = line;
+
+        updateDragPosition(dragState.lastX, dragState.lastY);
+        startDragAutoScroll();
+      }
+
+      function onDragPointerMove(ev) {
+        if (!dragState) return;
+        if (dragState.pointerId !== undefined && ev.pointerId !== undefined && ev.pointerId !== dragState.pointerId) {
+          return;
+        }
+        const cx = Number.isFinite(ev.clientX) ? ev.clientX : dragState.lastX;
+        const cy = Number.isFinite(ev.clientY) ? ev.clientY : dragState.lastY;
+        dragState.lastX = cx;
+        dragState.lastY = cy;
+        if (dragState.phase === 'armed') {
+          const dx = cx - dragState.startX;
+          const dy = cy - dragState.startY;
+          if (dx * dx + dy * dy > PRESS_MOVE_SLOP * PRESS_MOVE_SLOP) {
+            cancelDrag();
+          }
+          return;
+        }
+        if (dragState.phase === 'active') {
+          if (typeof ev.preventDefault === 'function') ev.preventDefault();
+          if (!dragState.hasMoved) {
+            const dx = cx - dragState.activeStartX;
+            const dy = cy - dragState.activeStartY;
+            if (dx * dx + dy * dy >= 9) {
+              dragState.hasMoved = true;
+            }
+          }
+          updateDragPosition(cx, cy);
+        }
+      }
+
+      function onDragPointerUp(ev) {
+        if (!dragState) return;
+        if (dragState.pointerId !== undefined && ev.pointerId !== undefined && ev.pointerId !== dragState.pointerId) {
+          return;
+        }
+        if (dragState.phase === 'armed') {
+          cleanupDragUi();
+          return;
+        }
+        const { type, id, dropTarget } = dragState;
+        suppressClickUntil = Date.now() + 420;
+        cleanupDragUi();
+        let mutated = false;
+        if (type === 'category' && dropTarget && !dropTarget.isNoop) {
+          mutated = reorderCategoryToIndex(id, dropTarget.insertIndex);
+        } else if (type === 'project' && dropTarget && !dropTarget.isNoop) {
+          mutated = reorderProjectDrop(id, dropTarget);
+        }
+        if (mutated) {
+          pendingSyncConfig = null;
+        } else {
+          flushPendingSyncOrRender(true);
+        }
+      }
+
+      function onDragPointerCancel() {
+        cancelDrag();
+      }
+
+      function onDragWindowBlur() {
+        cancelDrag();
+      }
+
+      function armLongPressDrag(body, ev) {
+        if (disposed || poConfig.viewMode === 'native') return;
+        if (creatingCategory || renamingCatId || renamingConvId) return;
+        if (ev.button !== 0 || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+        const target = ev.target;
+        if (!target || !target.closest) return;
+        if (
+          target.closest('button, input, form, .ag-po-proj-actions, .ag-po-cat-actions, .ag-po-inline-form')
+        ) {
+          return;
+        }
+
+        let type = '';
+        let id = '';
+        let headEl = null;
+        let itemEl = null;
+        let label = '';
+        let sourceCatId = '';
+        let sourceIdxInGroup = -1;
+
+        const projHead = target.closest('.ag-po-proj-head[data-proj-toggle]');
+        const catHead = !projHead ? target.closest('.ag-po-cat-head[data-cat-toggle]') : null;
+
+        if (projHead) {
+          id = projHead.getAttribute('data-proj-toggle') || '';
+          itemEl = projHead.closest('.ag-po-proj[data-project-id]');
+          if (!id || !itemEl) return;
+          type = 'project';
+          headEl = projHead;
+          const catEl = itemEl.closest('.ag-po-cat');
+          sourceCatId = catEl ? catEl.getAttribute('data-cat-id') || '' : '';
+          const siblings = catEl
+            ? Array.from(catEl.querySelectorAll('.ag-po-proj[data-project-id]'))
+            : Array.from(body.querySelectorAll('.ag-po-proj[data-project-id]'));
+          sourceIdxInGroup = siblings.indexOf(itemEl);
+          const nameEl = projHead.querySelector('.ag-po-proj-name');
+          label = (nameEl && nameEl.textContent ? nameEl.textContent.trim() : '') || poConfig.projectNames[id] || '项目';
+        } else if (catHead) {
+          id = catHead.getAttribute('data-cat-toggle') || '';
+          if (!id || id === '__uncat__' || poConfig.categories.length < 2) return;
+          itemEl = catHead.closest('.ag-po-cat[data-cat-id]');
+          if (!itemEl) return;
+          type = 'category';
+          headEl = catHead;
+          const siblings = Array.from(body.querySelectorAll('.ag-po-cat[data-cat-id]'));
+          sourceIdxInGroup = siblings.indexOf(itemEl);
+          const nameEl = catHead.querySelector('.ag-po-cat-name');
+          label = (nameEl && nameEl.textContent ? nameEl.textContent.trim() : '') || '分类';
+        } else {
+          return;
+        }
+
+        if (dragState) cleanupDragUi();
+        headEl.setAttribute('data-press-arming', '1');
+        const startX = Number.isFinite(ev.clientX) ? ev.clientX : 0;
+        const startY = Number.isFinite(ev.clientY) ? ev.clientY : 0;
+        dragState = {
+          phase: 'armed',
+          type,
+          id,
+          pointerId: ev.pointerId,
+          startX,
+          startY,
+          lastX: startX,
+          lastY: startY,
+          bodyEl: body,
+          headEl,
+          itemEl,
+          label,
+          sourceCatId,
+          sourceIdxInGroup,
+          timer: setTimeout(activateDrag, LONG_PRESS_MS),
+          ghostEl: null,
+          dropLineEl: null,
+          highlightedHeadEl: null,
+          dropTarget: null,
+          autoScrollRaf: 0
+        };
+        window.addEventListener('pointermove', onDragPointerMove, true);
+        window.addEventListener('pointerup', onDragPointerUp, true);
+        window.addEventListener('pointercancel', onDragPointerCancel, true);
+        window.addEventListener('blur', onDragWindowBlur);
+      }
+
       function attachListenersToBody(body) {
+        body.addEventListener('pointerdown', (ev) => {
+          suppressClickUntil = 0;
+          armLongPressDrag(body, ev);
+        });
+
+        body.addEventListener('dragstart', (ev) => {
+          if (dragState) ev.preventDefault();
+        });
         body.addEventListener('submit', (ev) => {
           const createForm = ev.target && ev.target.id === 'ag-po-create-form' ? ev.target : null;
           if (createForm) {
@@ -3948,6 +4599,12 @@
         });
 
         body.addEventListener('click', (ev) => {
+          if (Date.now() < suppressClickUntil) {
+            suppressClickUntil = 0;
+            ev.preventDefault();
+            ev.stopPropagation();
+            return;
+          }
           const target = ev.target;
           if (!target || !target.closest) return;
 
@@ -4164,6 +4821,12 @@
 
       const onDocKeydown = (ev) => {
         if (ev.key === 'Escape') {
+          if (dragState) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            cancelDrag();
+            return;
+          }
           if (document.getElementById('ag-po-confirm-backdrop')) {
             closeDeleteConfirmDialog();
             return;
@@ -4245,6 +4908,8 @@
       if (Array.isArray(window.__ag_cleanup_fns)) {
         window.__ag_cleanup_fns.push(() => {
           disposed = true;
+          cleanupDragUi();
+          pendingSyncConfig = null;
           disposeAllSideQuestionSubs();
           closeMenu();
           closeDeleteConfirmDialog();
