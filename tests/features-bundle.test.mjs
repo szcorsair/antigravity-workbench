@@ -25,7 +25,8 @@ test('parseFeatureSelection resolves --only and --without flags cleanly', () => 
     i18n: true,
     metrics: true,
     fixes: true,
-    suggest: false
+    suggest: false,
+    analytics: true
   });
 
   const onlyI18n = parseFeatureSelection({ onlyArg: 'i18n,metrics' });
@@ -35,7 +36,8 @@ test('parseFeatureSelection resolves --only and --without flags cleanly', () => 
     i18n: true,
     metrics: true,
     fixes: false,
-    suggest: false
+    suggest: false,
+    analytics: false
   });
   assert.deepEqual(onlyI18n.modulesPatch, {
     theme: false,
@@ -46,7 +48,8 @@ test('parseFeatureSelection resolves --only and --without flags cleanly', () => 
     turnMetrics: true,
     deadlockHealer: false,
     zoomShortcuts: false,
-    promptSuggestions: false
+    promptSuggestions: false,
+    usageAnalytics: false
   });
 
   const onlySuggest = parseFeatureSelection({ onlyArg: 'i18n,suggest' });
@@ -60,7 +63,8 @@ test('parseFeatureSelection resolves --only and --without flags cleanly', () => 
     i18n: true,
     metrics: false,
     fixes: false,
-    suggest: false
+    suggest: false,
+    analytics: true
   });
 
   assert.throws(() => parseFeatureSelection({ onlyArg: 'nonexistent' }), /Unknown feature/);
@@ -86,7 +90,15 @@ test('getSparseCheckoutPaths and getExcludedCoreRelPaths partition modules accur
   assert.ok(excluded.includes('styles/10-light-codex.css'));
   assert.ok(excluded.includes('runtime/50-telemetry-ui.js'));
   assert.ok(excluded.includes('daemon/quota-client.mjs'));
+  assert.ok(excluded.includes('daemon/protobuf.mjs'));
+  assert.ok(excluded.includes('daemon/usage-analytics.mjs'));
   assert.ok(!excluded.includes('i18n.json'));
+
+  const onlyAnalytics = parseFeatureSelection({ onlyArg: 'analytics' });
+  const analyticsExcluded = getExcludedCoreRelPaths(onlyAnalytics.selected);
+  assert.ok(!analyticsExcluded.includes('daemon/protobuf.mjs'), '--only analytics must retain shared daemon/protobuf.mjs');
+  assert.ok(!analyticsExcluded.includes('daemon/usage-analytics.mjs'));
+  assert.ok(analyticsExcluded.includes('runtime/50-telemetry-ui.js'));
 });
 
 test('Assembled partial runtime bundles execute without ReferenceError when optional parts are omitted', () => {
@@ -117,7 +129,12 @@ test('Assembled partial runtime bundles execute without ReferenceError when opti
     {
       name: 'settings-ui',
       parts: ['00-head.js', '75-settings-ui.js', '90-tail.js'],
-      modules: { theme: false, i18n: true, metrics: false, promptSuggestions: false, deadlockHealer: false, zoomShortcuts: false }
+      modules: { theme: false, i18n: true, metrics: false, promptSuggestions: false, usageAnalytics: false, deadlockHealer: false, zoomShortcuts: false }
+    },
+    {
+      name: 'analytics-only',
+      parts: ['00-head.js', '69-usage-analytics.js', '90-tail.js'],
+      modules: { theme: false, i18n: true, metrics: false, promptSuggestions: false, usageAnalytics: true, deadlockHealer: false, zoomShortcuts: false }
     }
   ];
 

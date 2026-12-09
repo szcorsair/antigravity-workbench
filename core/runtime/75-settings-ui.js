@@ -193,6 +193,9 @@
             modMetricsDesc: '统一驱动顶栏三胶囊、底栏融合状态栏与每轮尾标，关闭后隐藏全部遥测展示',
             modProjectOrganizer: '侧边栏项目分类与休眠',
             modProjectOrganizerDesc: '在左侧项目管理增加「分类 → 项目 → 对话」折叠树与项目休眠区，绝不删除客户端项目和历史对话',
+            modAnalytics: '用量与分析（含模型路由检测）',
+            modAnalyticsDesc: '在设置页查看双池配额、趋势图、活跃热力图、逐次请求日志与模型路由降级预测',
+            openAnalyticsBtn: '打开 ↗',
             secTelemetry: '遥测展示与状态栏偏好',
             secTelemetryMutedHint: '遥测总开关已关闭',
             modTopbar: '顶栏三胶囊',
@@ -284,6 +287,9 @@
           modMetricsDesc: 'Drives topbar 3 capsules, fused composer status bar, and per-turn trailing badges from one snapshot',
           modProjectOrganizer: 'Sidebar Project Categories & Hibernation',
           modProjectOrganizerDesc: 'Adds a collapsible Category → Project → Conversation tree and Hibernation tab without deleting native projects or chats',
+          modAnalytics: 'Usage & Analytics (with Routing Check)',
+          modAnalyticsDesc: 'Inspect dual-pool quotas, usage trends, heatmaps, per-request trace logs, and model routing/downgrade risk in Settings',
+          openAnalyticsBtn: 'Open ↗',
           secTelemetry: 'Telemetry & Status Bar Preferences',
           secTelemetryMutedHint: 'Master telemetry switch is off',
           modTopbar: 'Topbar Three Capsules',
@@ -1175,6 +1181,25 @@
           (mods.projectOrganizer !== false ? 'checked' : '') +
           ' />' +
           '</div></div>' +
+          '<div class="ag-s-row"><div class="ag-s-row-main">' +
+          '<div class="ag-s-row-info"><label class="ag-s-row-label" for="ag-s-sw-usage-analytics">' +
+          escHtml(s.modAnalytics) +
+          '</label><div class="ag-s-row-desc">' +
+          escHtml(s.modAnalyticsDesc) +
+          '</div></div>' +
+          '<div class="ag-s-row-actions">' +
+          (mods.usageAnalytics !== false && typeof window.__ag_open_usage_analytics === 'function'
+            ? '<button type="button" id="ag-s-open-analytics" class="ag-s-inline-btn">' +
+              escHtml(s.openAnalyticsBtn) +
+              '</button>'
+            : '') +
+          '<input id="ag-s-sw-usage-analytics" type="checkbox" switch role="switch" class="ag-s-switch" data-bind-mod="usageAnalytics" aria-label="' +
+          escHtml(s.modAnalytics) +
+          '" ' +
+          (mods.usageAnalytics !== false ? 'checked' : '') +
+          ' />' +
+          '</div>' +
+          '</div></div>' +
           '</div>' +
           '</div>' +
           // Group 2: Telemetry Display & Preferences (independent switches + layout/speed/quota prefs)
@@ -1512,6 +1537,10 @@
         window.__ag_settings_tab_open = Boolean(open);
         if (activeDlg) {
           if (open) {
+            window.__ag_analytics_tab_open = false;
+            activeDlg.removeAttribute('data-ag-analytics-open');
+            const analyticsNav = document.getElementById('ag-analytics-nav-btn');
+            if (analyticsNav) analyticsNav.setAttribute('aria-current', 'false');
             activeDlg.setAttribute('data-ag-codex-settings-open', '1');
           } else {
             activeDlg.removeAttribute('data-ag-codex-settings-open');
@@ -1544,6 +1573,16 @@
         });
 
         pane.addEventListener('click', (ev) => {
+          const openAnalytics = ev.target && ev.target.closest ? ev.target.closest('#ag-s-open-analytics') : null;
+          if (openAnalytics) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            if (typeof window.__ag_open_usage_analytics === 'function') {
+              window.__ag_open_usage_analytics();
+            }
+            return;
+          }
+
           const manualRef = ev.target && ev.target.closest ? ev.target.closest('#ag-s-manual-refresh') : null;
           if (manualRef) {
             ev.preventDefault();

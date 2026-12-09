@@ -33,7 +33,7 @@ const VALID_SSH_HOST_RE = /^[a-zA-Z0-9_@][a-zA-Z0-9._:@-]{0,127}$/;
 const VALID_SUGGEST_MODEL_RE = /^[a-zA-Z0-9._:/-]{2,80}$/;
 
 const SIDECAR_DEFAULT_EXCLUDE_I18N =
-  'code, pre, kbd, samp, textarea, input, style, script, noscript, [contenteditable="true"], [contenteditable]:not([contenteditable="false"]), [data-lexical-editor="true"], [role="textbox"], [data-markdown-root], [data-testid="user-message-content"], .agy-user-bubble, .monaco-editor, .monaco-diff-editor, .xterm, [class*="onyx-key"], .prose, .markdown, [class*="chat-message"], [class*="group/file-title"], #ag-topbar-capsules, #ag-topbar-tooltip, .ag-telemetry-card, #ag-live-metrics-pill, .ag-live-metrics-pill, #ag-live-metrics-tooltip, #ag-turn-metrics-tooltip, .ag-turn-metrics, #ag-project-organizer-bar, #ag-project-organizer-body, #ag-po-menu, [data-ag-i18n-ignore="1"], [data-ag-i18n-ignore="true"]';
+  'code, pre, kbd, samp, textarea, input, style, script, noscript, [contenteditable="true"], [contenteditable]:not([contenteditable="false"]), [data-lexical-editor="true"], [role="textbox"], [data-markdown-root], [data-testid="user-message-content"], .agy-user-bubble, .monaco-editor, .monaco-diff-editor, .xterm, [class*="onyx-key"], .prose, .markdown, [class*="chat-message"], [class*="group/file-title"], #ag-topbar-capsules, #ag-topbar-tooltip, .ag-telemetry-card, #ag-live-metrics-pill, .ag-live-metrics-pill, #ag-live-metrics-tooltip, #ag-turn-metrics-tooltip, .ag-turn-metrics, #ag-project-organizer-bar, #ag-project-organizer-body, #ag-po-menu, #ag-analytics-nav-btn, #ag-analytics-pane, [data-ag-i18n-ignore="1"], [data-ag-i18n-ignore="true"]';
 
 export function parseDaemonCliArgs(argv = process.argv.slice(2)) {
   const hasFlag = (f) => argv.some((a) => a === f || a.startsWith(f + '='));
@@ -352,6 +352,7 @@ export function createBundleController({ safeMode = false, cliChannel = null, ha
       bottomStatusBar: Boolean(hasSqlite),
       turnMetrics: Boolean(hasSqlite),
       projectOrganizer: true,
+      usageAnalytics: true,
       sshRemote: false,
       promptSuggestions: false,
       deadlockHealer: true,
@@ -424,6 +425,7 @@ export function createBundleController({ safeMode = false, cliChannel = null, ha
         bottomStatusBar: true,
         turnMetrics: true,
         projectOrganizer: true,
+        usageAnalytics: true,
         sshRemote: false,
         promptSuggestions: false,
         deadlockHealer: true,
@@ -447,6 +449,11 @@ export function createBundleController({ safeMode = false, cliChannel = null, ha
       fs.existsSync(path.join(RUNTIME_DIR, '70-prompt-suggestions.js')) &&
       fs.existsSync(path.join(CORE_DIR, 'daemon', 'prompt-suggest.mjs'));
     const hasProjectOrganizerFiles = fs.existsSync(path.join(RUNTIME_DIR, '68-project-organizer.js'));
+    const hasUsageAnalyticsFiles =
+      fs.existsSync(path.join(RUNTIME_DIR, '69-usage-analytics.js')) &&
+      fs.existsSync(path.join(STYLES_DIR, '43-usage-analytics.css')) &&
+      fs.existsSync(path.join(CORE_DIR, 'daemon', 'usage-analytics.mjs')) &&
+      fs.existsSync(path.join(CORE_DIR, 'daemon', 'protobuf.mjs'));
     const hasGuardsFile = fs.existsSync(path.join(RUNTIME_DIR, '10-guards.js'));
     if (!hasThemeFiles) modules.theme = false;
     if (!hasI18nFiles) modules.i18n = false;
@@ -459,6 +466,7 @@ export function createBundleController({ safeMode = false, cliChannel = null, ha
     }
     if (!hasPromptSuggestFiles) modules.promptSuggestions = false;
     if (!hasProjectOrganizerFiles) modules.projectOrganizer = false;
+    if (!hasUsageAnalyticsFiles) modules.usageAnalytics = false;
     if (!hasGuardsFile) {
       modules.deadlockHealer = false;
       modules.zoomShortcuts = false;
@@ -524,6 +532,7 @@ export function createBundleController({ safeMode = false, cliChannel = null, ha
       if (base === '30-telemetry.css') return anyTelemetrySurface;
       if (base === '40-prompt-suggestions.css') return Boolean(modules.promptSuggestions);
       if (base === '42-project-organizer.css') return Boolean(enabled && modules.projectOrganizer);
+      if (base === '43-usage-analytics.css') return Boolean(enabled && modules.usageAnalytics);
       if (base === '45-settings-ui.css') return Boolean(enabled);
       return modules.theme !== false;
     });

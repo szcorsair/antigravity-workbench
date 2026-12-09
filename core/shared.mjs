@@ -35,6 +35,7 @@ export const EDITABLE_MODULE_KEYS = Object.freeze([
   'bottomStatusBar',
   'turnMetrics',
   'projectOrganizer',
+  'usageAnalytics',
   'promptSuggestions',
   'sshRemote',
   'deadlockHealer',

@@ -14,6 +14,7 @@
     "bottomStatusBar": true,
     "turnMetrics": true,
     "projectOrganizer": true,
+    "usageAnalytics": true,
     "sshRemote": false,
     "promptSuggestions": false,
     "deadlockHealer": true,

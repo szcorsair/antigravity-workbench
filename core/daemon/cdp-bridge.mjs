@@ -464,6 +464,7 @@ export function createCdpManager({
   metricsReader,
   quotaClient = null,
   promptSuggester = null,
+  usageAnalyticsReader = null,
   hasSqlite,
   runOnce = false,
   safeMode = false,
@@ -864,6 +865,9 @@ export function createCdpManager({
           }
 
           const baseQuota = await resolveCurrentQuota({ force: forceQuota });
+          if (usageAnalyticsReader && typeof usageAnalyticsReader.recordQuotaSnapshot === 'function') {
+            usageAnalyticsReader.recordQuotaSnapshot(baseQuota);
+          }
           const quotaSig = `${baseQuota.source}:${baseQuota.fetchedAtMs || 0}:${baseQuota.pools?.gemini?.['5h']?.remainingPct ?? ''}:${baseQuota.pools?.claude?.['5h']?.remainingPct ?? ''}`;
 
           if (activeCascadeIds.length === 0 || !hasSqlite()) {
@@ -1055,6 +1059,7 @@ export function createCdpManager({
             await send('Runtime.addBinding', { name: '__agOpenExternalUrl' });
             await send('Runtime.addBinding', { name: '__agGetProjectOrganizerData' });
             await send('Runtime.addBinding', { name: '__agSaveProjectOrganizerConfig' });
+            await send('Runtime.addBinding', { name: '__agRequestUsageAnalytics' });
           }
           await updateNewDocScript();
           const ok = await inject();
@@ -1215,6 +1220,64 @@ export function createCdpManager({
                   };
                 }
                 await replyPromptSuggestion(out);
+              })();
+              return;
+            }
+            if (msg.method === 'Runtime.bindingCalled' && msg.params?.name === '__agRequestUsageAnalytics') {
+              if (isSubtarget || !hostConfirmed || ws.readyState !== WebSocket.OPEN) return;
+              let req;
+              try {
+                req = JSON.parse(msg.params.payload);
+              } catch {
+                return;
+              }
+              if (typeof req?.reqId !== 'string' || !req.reqId) return;
+              const reqId = req.reqId;
+              const replyUsageAnalytics = async (outObj) => {
+                if (ws.readyState !== WebSocket.OPEN) return;
+                const payloadJson = escapeJsonForEval(outObj);
+                try {
+                  await send('Runtime.evaluate', {
+                    expression: `if (typeof window.__ag_on_usage_analytics === 'function') { window.__ag_on_usage_analytics(${JSON.stringify(reqId)}, ${payloadJson}); }`,
+                    returnByValue: false
+                  });
+                } catch {}
+              };
+              const { activeConfig } = bundleCtrl.getState();
+              if (!usageAnalyticsReader || !activeConfig.enabled || !activeConfig.modules?.usageAnalytics) {
+                void replyUsageAnalytics({ ok: false, sqliteAvailable: Boolean(usageAnalyticsReader), error: 'disabled' });
+                return;
+              }
+              void (async () => {
+                try {
+                  const host = typeof req.host === 'string' ? req.host.trim() : '';
+                  let out;
+                  if (host) {
+                    out = await usageAnalyticsReader.getRemoteUsageAnalytics(
+                      host,
+                      (request) => sshRemoteCtrl.requestUsage?.(host, request, bundleCtrl.getState().activeConfig),
+                      req
+                    );
+                  } else {
+                    const localEnv = {
+                      promptSuggestionsEnabled: Boolean(activeConfig.modules?.promptSuggestions),
+                      promptSuggestionModel: activeConfig.promptSuggestionModel || ''
+                    };
+                    const quotaRes = await resolveCurrentQuota({ force: Boolean(req.forceQuota) }).catch(() => null);
+                    out = await usageAnalyticsReader.getUsageAnalytics(endpoint.conversationsDir, {
+                      ...req,
+                      localEnv,
+                      quota: quotaRes
+                    });
+                    if (out && typeof out === 'object' && quotaRes) {
+                      out.quota = quotaRes;
+                    }
+                  }
+                  await replyUsageAnalytics(out);
+                } catch (err) {
+                  console.warn(`[Daemon] Usage analytics request failed: ${err?.message || err}`);
+                  await replyUsageAnalytics({ ok: false, error: err?.message || 'Usage scan failed' });
+                }
               })();
               return;
             }
@@ -1569,11 +1632,15 @@ export function createCdpManager({
         }
       }
       const { activeConfig } = bundleCtrl.getState();
+      const sshEnabled = Boolean(activeConfig.enabled && activeConfig.modules?.sshRemote);
       if (sshRemoteCtrl && typeof sshRemoteCtrl.syncState === 'function') {
         sshRemoteCtrl.syncState({
-          enabled: Boolean(activeConfig.enabled && activeConfig.modules?.sshRemote),
+          enabled: sshEnabled,
           sshHosts: activeConfig.sshHosts
         });
+      }
+      if (usageAnalyticsReader && typeof usageAnalyticsReader.syncRemoteHosts === 'function') {
+        usageAnalyticsReader.syncRemoteHosts(sshEnabled ? activeConfig.sshHosts : []);
       }
       if (!activeConfig.enabled) {
         targetThemeModes.clear();

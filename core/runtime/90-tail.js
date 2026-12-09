@@ -74,6 +74,9 @@
     if (typeof mountCodexSettingsUi === 'function') {
       mountCodexSettingsUi();
     }
+    if (typeof mountUsageAnalytics === 'function') {
+      mountUsageAnalytics();
+    }
     ensureStylesAtEndOfHead();
   }
 

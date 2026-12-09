@@ -112,6 +112,25 @@ export const FEATURE_GROUPS = Object.freeze({
       'daemon/prompt-suggest.mjs'
     ],
     aliases: ['suggest', 'suggestions', 'promptsuggestions', 'prompt-suggestions', 'ghost', 'ghosttext']
+  },
+  analytics: {
+    id: 'analytics',
+    label: '用量与分析（双池配额、趋势/热力图、逐次请求明细与模型路由检测预测）',
+    defaultEnabled: true,
+    configKeys: ['usageAnalytics'],
+    sparsePaths: [
+      '/core/styles/43-usage-analytics.css',
+      '/core/runtime/69-usage-analytics.js',
+      '/core/daemon/usage-analytics.mjs',
+      '/core/daemon/protobuf.mjs'
+    ],
+    coreRelPaths: [
+      'styles/43-usage-analytics.css',
+      'runtime/69-usage-analytics.js',
+      'daemon/usage-analytics.mjs',
+      'daemon/protobuf.mjs'
+    ],
+    aliases: ['analytics', 'usageanalytics', 'usage-analytics', 'usage']
   }
 });
 
@@ -132,7 +151,7 @@ function parseFeatureTokenList(raw) {
     .map((s) => s.trim().toLowerCase())
     .filter(Boolean);
   if (tokens.length === 0) {
-    throw new Error('Empty feature list. Expected one or more of: theme, i18n, metrics, fixes, suggest, all');
+    throw new Error('Empty feature list. Expected one or more of: theme, i18n, metrics, fixes, suggest, analytics, all');
   }
   const ids = [];
   for (const tok of tokens) {
@@ -141,7 +160,7 @@ function parseFeatureTokenList(raw) {
     }
     const resolved = ALIAS_TO_FEATURE.get(tok);
     if (!resolved) {
-      throw new Error(`Unknown feature "${tok}". Valid options: theme, i18n, metrics, fixes, suggest, all`);
+      throw new Error(`Unknown feature "${tok}". Valid options: theme, i18n, metrics, fixes, suggest, analytics, all`);
     }
     if (!ids.includes(resolved)) ids.push(resolved);
   }
@@ -184,7 +203,7 @@ export function parseFeatureSelection({ onlyArg = null, withoutArg = null } = {}
 }
 
 export function getSparseCheckoutPaths(
-  selected = { theme: true, i18n: true, metrics: true, fixes: true, suggest: false }
+  selected = { theme: true, i18n: true, metrics: true, fixes: true, suggest: false, analytics: true }
 ) {
   const out = [...BASE_SPARSE_PATHS];
   for (const [id, meta] of Object.entries(FEATURE_GROUPS)) {
@@ -198,10 +217,22 @@ export function getSparseCheckoutPaths(
 }
 
 export function getExcludedCoreRelPaths(selected) {
+  const needed = new Set();
+  for (const [id, meta] of Object.entries(FEATURE_GROUPS)) {
+    if (selected[id]) {
+      for (const rel of meta.coreRelPaths) needed.add(rel);
+    }
+  }
   const excluded = [];
+  const seen = new Set();
   for (const [id, meta] of Object.entries(FEATURE_GROUPS)) {
     if (!selected[id]) {
-      excluded.push(...meta.coreRelPaths);
+      for (const rel of meta.coreRelPaths) {
+        if (!needed.has(rel) && !seen.has(rel)) {
+          seen.add(rel);
+          excluded.push(rel);
+        }
+      }
     }
   }
   return excluded;

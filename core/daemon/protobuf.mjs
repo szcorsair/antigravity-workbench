@@ -105,10 +105,10 @@ export function parseGenMetadataRow(r) {
   const effectiveOutTok = usage.has(3) ? outTok : thinkTok + respTok;
   const ttft = (ttftMap.get(1) || 0) + (ttftMap.get(2) || 0) / 1e9;
   const stream = (streamMap.get(1) || 0) + (streamMap.get(2) || 0) / 1e9;
-  const rawModelName =
-    (chat.has(21) ? Buffer.from(chat.get(21)).toString('utf8').trim() : '') ||
-    (chat.has(19) ? Buffer.from(chat.get(19)).toString('utf8').trim() : '') ||
-    (planner.has(28) ? Buffer.from(planner.get(28)).toString('utf8').trim() : '');
+  const modelDisplayRaw = chat.has(21) ? Buffer.from(chat.get(21)).toString('utf8').trim() : '';
+  const modelIdRaw = chat.has(19) ? Buffer.from(chat.get(19)).toString('utf8').trim() : '';
+  const plannerModelRaw = planner.has(28) ? Buffer.from(planner.get(28)).toString('utf8').trim() : '';
+  const rawModelName = modelDisplayRaw || modelIdRaw || plannerModelRaw;
   const modelName = formatDisplayModelName(rawModelName);
   const meta17 = chat.has(17) ? parseProto(chat.get(17)) : null;
   const errCode = meta17 && meta17.has(5) ? meta17.get(5) : 0;
@@ -125,6 +125,9 @@ export function parseGenMetadataRow(r) {
     maxCtx,
     maxStepIdx,
     modelName,
+    modelDisplayRaw,
+    modelIdRaw,
+    plannerModelRaw,
     thinkTok,
     respTok,
     hasUsage,

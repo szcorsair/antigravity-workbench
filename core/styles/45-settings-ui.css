@@ -821,6 +821,40 @@ html[data-ag-preset]:not([data-ag-theme-mode="dark"]):not(:has(> body.dark)) :is
   outline-offset: 2px;
 }
 
+#ag-settings-pane .ag-s-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+#ag-settings-pane .ag-s-inline-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid var(--ag-s-border);
+  background: var(--ag-s-surface);
+  color: var(--ag-s-fg-2);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+#ag-settings-pane .ag-s-inline-btn:hover {
+  background: var(--ag-s-hover);
+  color: var(--ag-s-fg);
+}
+
+#ag-settings-pane .ag-s-inline-btn:focus-visible {
+  outline: 2px solid var(--ag-s-focus);
+  outline-offset: 1px;
+}
+
 /* ============================================================================
  * Native Popover 2-Level Cascading Model Menu (Top-Layer, Viewport-Aware)
  * ============================================================================ */

@@ -389,6 +389,16 @@ async function runInstall() {
     currentCfg.modules.deadlockHealer = false;
     currentCfg.modules.zoomShortcuts = false;
   }
+  if (
+    !fs.existsSync(path.join(targetCore, 'runtime', '69-usage-analytics.js')) ||
+    !fs.existsSync(path.join(targetCore, 'styles', '43-usage-analytics.css')) ||
+    !fs.existsSync(path.join(targetCore, 'daemon', 'usage-analytics.mjs')) ||
+    !fs.existsSync(path.join(targetCore, 'daemon', 'protobuf.mjs'))
+  ) {
+    currentCfg.modules.usageAnalytics = false;
+  } else if (typeof currentCfg.modules.usageAnalytics !== 'boolean') {
+    currentCfg.modules.usageAnalytics = true;
+  }
 
   fs.writeFileSync(userConfigPath, JSON.stringify(currentCfg, null, 2) + '\n', 'utf8');
 
@@ -554,6 +564,12 @@ async function runUninstall() {
 
   uninstallSystemService(targetDir);
   removeCdpLaunchers();
+  try {
+    fs.rmSync(path.join(os.homedir(), '.gemini', 'antigravity', 'cache', 'workbench-theme'), {
+      recursive: true,
+      force: true
+    });
+  } catch {}
 
   if (fs.existsSync(userConfigPath) && fs.existsSync(realDaemon)) {
     try {
@@ -652,13 +668,13 @@ switch (subcommand) {
     console.log(`antigravity-workbench-theme CLI Usage:
   node install.mjs status         [--channel auto|stable|insiders] [--target-dir <dir>]
   node install.mjs sync           [--repo owner/repo] [--branch main] [--workspace <dir>] [--target-dir <dir>] [--check-only] [--force] [--no-deploy] [--allow-git-workspace]
-  node install.mjs install        [--channel auto|stable|insiders] [--preset codex-pure-white|codex-dark] [--only theme,i18n,metrics,fixes,suggest] [--without <list>] [--minimal] [--with-launcher] [--target-dir <dir>] [--sync-user]
+  node install.mjs install        [--channel auto|stable|insiders] [--preset codex-pure-white|codex-dark] [--only theme,i18n,metrics,fixes,suggest,analytics] [--without <list>] [--minimal] [--with-launcher] [--target-dir <dir>] [--sync-user]
   node install.mjs relaunch       [--channel auto|stable|insiders] [--force]
   node install.mjs doctor         [--channel auto|stable|insiders]
   node install.mjs verify         [--safe-mode] [--channel auto|stable|insiders]
   node install.mjs rollback
   node install.mjs uninstall
-  node install.mjs sparse-paths   [--only theme,i18n,metrics,fixes,suggest] [--without <list>] [--json]
+  node install.mjs sparse-paths   [--only theme,i18n,metrics,fixes,suggest,analytics] [--without <list>] [--json]
   node install.mjs build-manifest
   node install.mjs pack`);
     break;

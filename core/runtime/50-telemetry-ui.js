@@ -103,6 +103,7 @@
     lastQuotaHoverRefreshAt: 0,
     latestSnapshot: null,
     latestQuota: null,
+    lastDispatchedQuotaSig: '',
     topbarDensity: 'wide',
     topbarObservedEl: null,
     topbarHoverTimer: null,
@@ -3384,6 +3385,29 @@
     } catch (e) {}
   }
 
+  function telQuotaDispatchSignature(quota) {
+    if (!quota || typeof quota !== 'object') return 'none';
+    const pools = quota.pools && typeof quota.pools === 'object' ? quota.pools : {};
+    const fmtWin = (w) =>
+      w && typeof w === 'object'
+        ? [
+            w.remainingPct ?? '',
+            w.remainingFraction ?? '',
+            w.resetAtMs ?? '',
+            w.disabled ? 1 : 0,
+            w.available === false ? 0 : 1
+          ].join(',')
+        : '-';
+    const poolSig = ['gemini', 'claude', 'argon']
+      .map((k) => {
+        const p = pools[k];
+        if (!p || typeof p !== 'object') return k + ':0';
+        return k + ':' + (p.label || p.displayName || '') + '|' + fmtWin(p['5h']) + '|' + fmtWin(p.weekly || p['7d']);
+      })
+      .join(';');
+    return [quota.source || '', quota.fetchedAtMs || 0, quota.activePoolKey || '', poolSig].join('#');
+  }
+
   // ============================================================================
   // Single Source of Truth Ingestion Entrypoint: window.__ag_render_metrics
   // ============================================================================
@@ -3394,6 +3418,15 @@
     telUiState.latestSnapshot = payload;
     if (payload.quota && typeof payload.quota === 'object') {
       telUiState.latestQuota = telPickFreshestQuota(payload.quota);
+      const nextQuotaSig = telQuotaDispatchSignature(telUiState.latestQuota);
+      if (nextQuotaSig !== telUiState.lastDispatchedQuotaSig) {
+        telUiState.lastDispatchedQuotaSig = nextQuotaSig;
+        try {
+          if (typeof CustomEvent === 'function' && typeof document.dispatchEvent === 'function') {
+            document.dispatchEvent(new CustomEvent('ag-quota-updated'));
+          }
+        } catch (e) {}
+      }
     }
 
     const payloadCid = String(payload.cid || payload.cascadeId || '').trim();

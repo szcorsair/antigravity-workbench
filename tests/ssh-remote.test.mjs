@@ -487,6 +487,21 @@ con.close()
       'SSH remote must populate all 5 stepBuckets via GROUP BY step_type'
     );
 
+    // Third & fourth queries: usage analytics list + read (with planModeSteps, zero prompt text leakage)
+    child.stdin.write(JSON.stringify({ id: 3, usage: 'list' }) + '\n');
+    const listMsg = await nextLine();
+    assert.equal(listMsg.id, 3);
+    assert.ok(Array.isArray(listMsg.dbs) && listMsg.dbs.length === 1);
+    assert.equal(listMsg.dbs[0][0], cid);
+
+    child.stdin.write(JSON.stringify({ id: 4, usage: 'read', cids: [cid] }) + '\n');
+    const readMsg = await nextLine();
+    assert.equal(readMsg.id, 4);
+    assert.ok(Array.isArray(readMsg.snapshots) && readMsg.snapshots.length === 1);
+    assert.ok(Array.isArray(readMsg.snapshots[0].planModeSteps));
+    assert.ok(!JSON.stringify(readMsg).includes('TOP_SECRET_USER_PROMPT_MUST_BE_STRIPPED'));
+    assert.ok(!JSON.stringify(readMsg).includes('TOP_SECRET_USER_MESSAGE'));
+
     // Clean EOF shutdown
     const exitCode = await new Promise((resolve) => {
       child.once('exit', (code) => resolve(code));

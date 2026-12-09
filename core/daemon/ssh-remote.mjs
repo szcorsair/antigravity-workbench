@@ -21,6 +21,7 @@ const SYNC_INTERVAL_MS = 4000;
 const NOT_FOUND_COOLDOWN_MS = 25000;
 const MAX_REMOTE_SESSIONS = 24;
 const SSH_TIMEOUT_MS = 8000;
+const SSH_USAGE_READ_TIMEOUT_MS = 60000;
 const SSH_DEPLOY_TIMEOUT_MS = 10000;
 const SSH_IDLE_WORKER_MS = 120000;
 const SSH_KILL_TIMEOUT_MS = 3000;
@@ -45,6 +46,7 @@ const REMOTE_PY_BODY = `#!/usr/bin/env python3
 # in SQLite ?mode=ro and strips all prompt/response/checkpoint text locally.
 import json
 import os
+import re
 import sqlite3
 import sys
 import urllib.parse
@@ -174,6 +176,10 @@ GEN_KEEP = {
 }
 META_KEEP = {1: {1: 1, 2: 1}, 20: {3: 1}}
 
+USAGE_GEN_KEEP = {**GEN_KEEP, 1: {**GEN_KEEP[1], 17: {3: b"Request failed", 5: 1}}}
+USAGE_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.ASCII | re.IGNORECASE)
+CONVERSATIONS = os.path.expanduser("~/.gemini/antigravity/conversations")
+
 
 def to_hex(b):
     return b.hex() if b else None
@@ -186,6 +192,72 @@ def is_valid_cid(cid):
         if not (ch.isalnum() or ch in ("_", "-")):
             return False
     return True
+
+
+def list_usage_dbs():
+    dbs = []
+    if not os.path.isdir(CONVERSATIONS):
+        return dbs
+    with os.scandir(CONVERSATIONS) as files:
+        for file in files:
+            cid = file.name[:-3]
+            if not file.name.endswith(".db") or not USAGE_ID.fullmatch(cid) or not file.is_file():
+                continue
+            try:
+                st = file.stat()
+            except FileNotFoundError:
+                continue
+            wal_path = file.path + "-wal"
+            try:
+                wal = os.stat(wal_path)
+                wal_sig = f"{wal.st_mtime_ns}:{wal.st_size}"
+            except FileNotFoundError:
+                wal_sig = "0:0"
+            dbs.append([cid, f"{st.st_mtime_ns}:{st.st_size}|{wal_sig}", st.st_mtime_ns // 1000000])
+    return dbs
+
+
+def read_usage_db(cid):
+    if not USAGE_ID.fullmatch(cid):
+        return None
+    db_path = os.path.join(CONVERSATIONS, cid + ".db")
+    uri = "file:" + urllib.parse.quote(db_path, safe="/:") + "?mode=ro"
+    try:
+        con = sqlite3.connect(uri, uri=True, timeout=0.15)
+        try:
+            con.execute("BEGIN")
+            tables = {row[0] for row in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            trajectory = con.execute("SELECT trajectory_type FROM trajectory_meta LIMIT 1").fetchone() if "trajectory_meta" in tables else None
+            meta = con.execute("SELECT data FROM trajectory_metadata_blob LIMIT 1").fetchone() if "trajectory_metadata_blob" in tables else None
+            refs = con.execute("SELECT data FROM parent_references ORDER BY rowid") if "parent_references" in tables else []
+            step_cols = {row[1] for row in con.execute("PRAGMA table_info('steps')")} if "steps" in tables else set()
+            plan_mode_steps = []
+            if "step_payload" in step_cols:
+                for idx, payload in con.execute("SELECT idx, step_payload FROM steps WHERE step_type = 101 ORDER BY idx"):
+                    if payload:
+                        raw = bytes(payload) if not isinstance(payload, bytes) else payload
+                        if b"plan_mode_handoff" in raw or b"plan_mode_handback" in raw:
+                            plan_mode_steps.append(idx)
+            return {
+                "trajectoryType": trajectory[0] if trajectory and trajectory[0] is not None else 4,
+                "metadata": to_hex(filter_proto(meta[0], {2: {1: 1, 2: 1}, 5: 1, 6: 1, 17: 1, 18: 1})) if meta else None,
+                "parentRefs": [to_hex(filter_proto(data, {2: 1, 6: 1})) for (data,) in refs],
+                "steps": [
+                    [idx, kind, to_hex(filter_proto(smeta, {1: {1: 1, 2: 1}}))]
+                    for idx, kind, smeta in con.execute(
+                        "SELECT idx, step_type, metadata FROM steps WHERE step_type IN (14, 15, 17, 23, 101, 132) ORDER BY idx"
+                    )
+                ],
+                "planModeSteps": plan_mode_steps,
+                "generations": [
+                    [idx, to_hex(filter_proto(data, USAGE_GEN_KEEP))]
+                    for idx, data in con.execute("SELECT idx, data FROM gen_metadata ORDER BY idx")
+                ],
+            }
+        finally:
+            con.close()
+    except sqlite3.DatabaseError:
+        return None
 
 
 def query_once(cid, prev_sig, start_idx):
@@ -357,10 +429,15 @@ def serve_loop():
         try:
             req = json.loads(line)
             req_id = req.get("id")
-            cid = str(req.get("cid") or "")
-            prev_sig = str(req.get("prev_sig") or "")
-            start_idx = max(0, int(req.get("start_idx") or 0))
-            res = query_once(cid, prev_sig, start_idx)
+            if req.get("usage") == "list":
+                res = {"dbs": list_usage_dbs()}
+            elif req.get("usage") == "read":
+                res = {"snapshots": [read_usage_db(cid) for cid in req["cids"]]}
+            else:
+                cid = str(req.get("cid") or "")
+                prev_sig = str(req.get("prev_sig") or "")
+                start_idx = max(0, int(req.get("start_idx") or 0))
+                res = query_once(cid, prev_sig, start_idx)
         except Exception:
             res = {"found": False, "error": True}
         if req_id is not None:
@@ -800,6 +877,7 @@ export function createSshRemoteController({
       if (worker.closed || !worker.ready || worker.activeReq || worker.queue.length === 0) return;
       const item = worker.queue.shift();
       const reqId = worker.nextReqId++;
+      const timeoutMs = item.request.usage === 'read' ? SSH_USAGE_READ_TIMEOUT_MS : queryTimeoutMs;
       const timer = setTimeout(() => {
         if (worker.activeReq && worker.activeReq.reqId === reqId) {
           const timedOut = worker.activeReq;
@@ -807,7 +885,7 @@ export function createSshRemoteController({
           timedOut.resolve(null);
           closeWorker(host, worker);
         }
-      }, queryTimeoutMs);
+      }, timeoutMs);
       if (typeof timer.unref === 'function') timer.unref();
 
       worker.activeReq = {
@@ -817,14 +895,7 @@ export function createSshRemoteController({
       };
 
       try {
-        child.stdin.write(
-          JSON.stringify({
-            id: reqId,
-            cid: item.cid,
-            prev_sig: item.prevSig,
-            start_idx: item.startIdx
-          }) + '\n'
-        );
+        child.stdin.write(JSON.stringify({ id: reqId, ...item.request }) + '\n');
       } catch {
         clearTimeout(timer);
         worker.activeReq = null;
@@ -960,18 +1031,21 @@ export function createSshRemoteController({
     }
   }
 
+  async function requestRemote(host, request) {
+    if (!validateSshHost(host) || !request || typeof request !== 'object') return null;
+    const worker = await ensureWorkerReady(host);
+    if (!worker || worker.closed) return null;
+    return await new Promise((resolve) => {
+      worker.queue.push({ request, resolve });
+      worker.drainQueue();
+    });
+  }
+
   async function queryRemoteHost(host, cid, prevSig, startIdx) {
     if (!validateSshHost(host) || !VALID_CID_RE.test(cid)) return null;
     const safeSig = /^[0-9:|]+$/.test(String(prevSig || '')) ? String(prevSig) : '';
     const safeStart = Math.max(0, Math.floor(Number(startIdx) || 0));
-
-    const worker = await ensureWorkerReady(host);
-    if (!worker || worker.closed) return null;
-
-    return await new Promise((resolve) => {
-      worker.queue.push({ cid, prevSig: safeSig, startIdx: safeStart, resolve });
-      worker.drainQueue();
-    });
+    return await requestRemote(host, { cid, prev_sig: safeSig, start_idx: safeStart });
   }
 
   async function syncCid(cid, hosts) {
@@ -1088,6 +1162,12 @@ export function createSshRemoteController({
 
   return {
     getRemoteMetricsSource,
+    requestUsage(host, request, config) {
+      if (!config?.enabled || !config.modules?.sshRemote || !normalizeSshHosts(config.sshHosts).includes(host)) {
+        return null;
+      }
+      return requestRemote(host, request);
+    },
     syncState,
     stop,
     getActiveWorkerCount: () => workers.size

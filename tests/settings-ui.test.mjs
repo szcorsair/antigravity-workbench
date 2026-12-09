@@ -138,6 +138,7 @@ test('sanitizeConfigPatch validates whitelisted fields and preserves untouched c
       topbarCapsules: false,
       bottomStatusBar: true,
       turnMetrics: false,
+      usageAnalytics: false,
       promptSuggestions: true,
       sshRemote: true,
       theme: 0,
@@ -155,6 +156,7 @@ test('sanitizeConfigPatch validates whitelisted fields and preserves untouched c
   assert.equal(next.modules.topbarCapsules, false);
   assert.equal(next.modules.bottomStatusBar, true);
   assert.equal(next.modules.turnMetrics, false);
+  assert.equal(next.modules.usageAnalytics, false);
   assert.equal(next.modules.promptSuggestions, true);
   assert.equal(next.modules.sshRemote, true);
   assert.equal(next.modules.theme, true, 'non-boolean module values should be ignored');
@@ -459,9 +461,11 @@ test('75-settings-ui renders split telemetry switches & preferences, dispatches 
   const swTopbar = pane.querySelector('input[data-bind-mod="topbarCapsules"]');
   const swBottom = pane.querySelector('input[data-bind-mod="bottomStatusBar"]');
   const swTurns = pane.querySelector('input[data-bind-mod="turnMetrics"]');
+  const swAnalytics = pane.querySelector('input[data-bind-mod="usageAnalytics"]');
   assert.ok(swTopbar && swTopbar.checked, 'topbarCapsules switch should exist and default checked');
   assert.ok(swBottom && swBottom.checked, 'bottomStatusBar switch should exist and default checked');
   assert.ok(swTurns && swTurns.checked, 'turnMetrics switch should exist and default checked');
+  assert.ok(swAnalytics && swAnalytics.checked, 'usageAnalytics switch should exist and default checked');
 
   // Verify new segmented preference controls exist
   const segDetailed = pane.querySelector('button[data-seg="telemetryLayout"][data-val="detailed"]');

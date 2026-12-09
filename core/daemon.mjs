@@ -3,6 +3,7 @@
  * antigravity-codex-theme · CDP Theme, Localization & Live Telemetry Daemon (core/daemon.mjs)
  */
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -34,6 +35,7 @@ const lsLogMod = await loadOptionalModule('daemon/ls-log.mjs');
 const sqliteMetricsMod = await loadOptionalModule('daemon/sqlite-metrics.mjs');
 const quotaClientMod = await loadOptionalModule('daemon/quota-client.mjs');
 const promptSuggestMod = await loadOptionalModule('daemon/prompt-suggest.mjs');
+const usageAnalyticsMod = await loadOptionalModule('daemon/usage-analytics.mjs');
 
 const parseProto = protoMod?.parseProto || null;
 const parseGenMetadataRow = protoMod?.parseGenMetadataRow || null;
@@ -84,6 +86,14 @@ const promptSuggester = promptSuggestMod
     })
   : null;
 
+const usageAnalyticsReader = usageAnalyticsMod
+  ? usageAnalyticsMod.createUsageAnalyticsReader({
+      getDatabaseSync: () => DatabaseSync,
+      cacheFile: path.join(os.homedir(), '.gemini', 'antigravity', 'cache', 'workbench-theme', 'usage-analytics.json'),
+      ledgerFile: path.join(os.homedir(), '.gemini', 'antigravity', 'cache', 'workbench-theme', 'weekly-quota-ledger.json')
+    })
+  : null;
+
 let activePidLock = null;
 let syncTimer = null;
 let daemonStopping = false;
@@ -124,6 +134,7 @@ const cdpManager = createCdpManager({
   metricsReader,
   quotaClient,
   promptSuggester,
+  usageAnalyticsReader,
   hasSqlite: () => Boolean(DatabaseSync && sqliteMetricsMod),
   runOnce: cliOpts.runOnce,
   safeMode: cliOpts.safeMode,
