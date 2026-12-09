@@ -13,7 +13,7 @@
 
 ## 安全加固与边界说明
 
-1. **零改包与无远程自更新**：绝不修改/解包/重签名 `/Applications/Antigravity.app` 与 `~/.antigravity/argv.json`，绝不包含外部在线自更新下载执行链路。
+1. **零改包与受控云端同步**：绝不修改/解包/重签名 `/Applications/Antigravity.app` 与 `~/.antigravity/argv.json`；后台 CDP 守护进程不联网自更新；桌面控制台与 `install.mjs sync` 仅从用户指定的本项目 GitHub 仓库（默认 `szcorsair/antigravity-workbench` 的 `main` 分支）拉取源码，强制校验 `core/manifest.json` SHA-256 完整性，同步时保留本机 `user/`（含分类卡与面板开关）与本地 `.git` 开发仓不被覆盖。
 2. **CDP 桥接与源校验收口**：严格校验 `127.0.0.1` / `localhost` / `vscode-file://` / `vscode-webview://` / `plugin://` 回环与宿主源，特权绑定锁定顶层主 Frame `executionContextId`（Sidecar/子 WebView 仅注轻量化汉化脚本、不挂载任何特权绑定），`user/custom.js` 默认关闭且仅限顶层窗口运行。
 3. **本地 LS 凭据安全**：`quota-client.mjs` 仅以当前 UID 校验存活进程与本地回环监听端口，凭据仅驻留进程内存，绝不写日志、不落盘、不发往非回环地址。
 4. **固有前提**：运行期间客户端在本机 `127.0.0.1` 开放动态 CDP 调试端口（`--remote-debugging-port=0` + 用户私有 `DevToolsActivePort`），守护日志写入私有目录 `~/.gemini/antigravity/workbench-theme/logs/`（`0700`）。
@@ -28,7 +28,8 @@ npm run build:app
 
 生成产物默认安装至 `/Applications/Antigravity 控制台.app`（并在 `dist/` 保留副本）。日常无需打开终端，直接在启动台/聚焦搜索打开控制端即可：
 - **只读巡检**：查看客户端进程与 CDP 端口状态、`LaunchAgent` 守护进程、窗口实时注入状态，以及源码目录与运行目录的文件差异（检测到改动会自动列出待部署文件）。
-- **一键操作**：支持「快速部署更新」（热更新生效，无需重启客户端）、「以 CDP 启动/重启客户端」、「单次重推注入」、「回滚上一版」与「停用还原」。
+- **GitHub 手动 / 5 分钟自动更新（零预装冷启动）**：支持在另一台电脑仅放置控制台 App（需 Node.js `>=22.13.0`）直接从 GitHub 拉取最新功能源码并生成部署目录；支持随时手动点按「从 GitHub 更新」或开启「每 5 分钟自动更新」（带 `ETag` 条件检查，仅同步核心功能代码，保留每台电脑独立的分类卡与 `user/config.json` 配置；检测到本地 `.git` 开发仓自动保护防误覆盖）。
+- **一键操作**：支持「立即从 GitHub 更新」、「快速部署更新」（热更新生效，无需重启客户端）、「以 CDP 启动/重启客户端」、「单次重推注入」、「回滚上一版」与「停用还原」。
 
 ## 跨 Mac 一键安装（Apple Silicon，无需 Xcode / Git）
 
@@ -70,8 +71,11 @@ npm run pack:win -- --with-local-user
 ## 命令行参考
 
 ```sh
-# 只读输出环境、守护服务、待部署差异与实时窗口状态 JSON
+# 只读输出环境、守护服务、待部署差异、GitHub 同步记录与实时窗口状态 JSON
 node install.mjs status
+
+# 从 GitHub 拉取最新已验证核心源码并热部署（默认保留本机 user/ 分类卡与个人开关）
+node install.mjs sync [--repo szcorsair/antigravity-workbench] [--branch main] [--check-only] [--force]
 
 # 安装并同步最新源码至 ~/.gemini/antigravity/workbench-theme（热更新生效）
 node install.mjs install

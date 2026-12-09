@@ -44,14 +44,22 @@ using namespace ag_control;
 namespace {
 
 constexpr wchar_t kWindowClass[] = L"AntigravityWorkbenchControlWnd";
+constexpr wchar_t kGithubDlgClass[] = L"AntigravityGithubConfigDlg";
 constexpr wchar_t kWindowTitle[] = L"Antigravity \x63A7\x5236\x53F0"; // Antigravity 控制台
 constexpr wchar_t kMutexName[] = L"Local\\AntigravityWorkbenchControlSingleton";
 constexpr wchar_t kRegSubKey[] = L"Software\\AntigravityWorkbenchControl";
 constexpr wchar_t kRegWorkspaceValue[] = L"WorkspacePath";
+constexpr wchar_t kRegGithubRepoValue[] = L"GithubRepo";
+constexpr wchar_t kRegGithubBranchValue[] = L"GithubBranch";
+constexpr wchar_t kRegAutoUpdateValue[] = L"AutoUpdateEnabled";
 
 constexpr UINT kTimerAutoRefresh = 1;
+constexpr UINT kTimerGithubSync = 2;
+constexpr UINT kTimerStartupSync = 3;
+constexpr UINT kAutoUpdateIntervalMs = 300000; // 5 分钟
 constexpr UINT kWmStatusDone = WM_APP + 101;
 constexpr UINT kWmActionDone = WM_APP + 102;
+constexpr UINT kWmSyncDone = WM_APP + 103;
 
 enum ControlId : int {
     kIdAutoRefresh = 1001,
@@ -69,7 +77,10 @@ enum ControlId : int {
     kIdChooseDir = 1013,
     kIdOpenSrc = 1014,
     kIdOpenTarget = 1015,
-    kIdToggleLogs = 1016
+    kIdToggleLogs = 1016,
+    kIdGhAutoUpdate = 1017,
+    kIdGhConfig = 1018,
+    kIdGhSync = 1019
 };
 
 enum class ButtonStyle {
@@ -182,34 +193,116 @@ std::string get_exe_dir() {
     return wide_to_utf8(full.substr(0, pos));
 }
 
-std::string read_registry_workspace() {
+std::string read_registry_string(const wchar_t* value_name) {
     DWORD size = 0;
-    if (RegGetValueW(HKEY_CURRENT_USER, kRegSubKey, kRegWorkspaceValue, RRF_RT_REG_SZ, nullptr, nullptr, &size) != ERROR_SUCCESS || size == 0) {
+    if (RegGetValueW(HKEY_CURRENT_USER, kRegSubKey, value_name, RRF_RT_REG_SZ, nullptr, nullptr, &size) != ERROR_SUCCESS || size == 0) {
         return "";
     }
     std::wstring buf(size / sizeof(wchar_t), L'\0');
-    if (RegGetValueW(HKEY_CURRENT_USER, kRegSubKey, kRegWorkspaceValue, RRF_RT_REG_SZ, nullptr, buf.data(), &size) != ERROR_SUCCESS) {
+    if (RegGetValueW(HKEY_CURRENT_USER, kRegSubKey, value_name, RRF_RT_REG_SZ, nullptr, buf.data(), &size) != ERROR_SUCCESS) {
         return "";
     }
     while (!buf.empty() && buf.back() == L'\0') buf.pop_back();
     return wide_to_utf8(buf);
 }
 
-void write_registry_workspace(const std::string& path_utf8) {
+void write_registry_string(const wchar_t* value_name, const std::string& val_utf8) {
     HKEY hkey = nullptr;
     if (RegCreateKeyExW(HKEY_CURRENT_USER, kRegSubKey, 0, nullptr, 0, KEY_SET_VALUE, nullptr, &hkey, nullptr) != ERROR_SUCCESS) {
         return;
     }
-    std::wstring w = utf8_to_wide(path_utf8);
+    std::wstring w = utf8_to_wide(val_utf8);
     RegSetValueExW(
         hkey,
-        kRegWorkspaceValue,
+        value_name,
         0,
         REG_SZ,
         reinterpret_cast<const BYTE*>(w.c_str()),
         static_cast<DWORD>((w.size() + 1) * sizeof(wchar_t))
     );
     RegCloseKey(hkey);
+}
+
+std::optional<bool> read_registry_bool(const wchar_t* value_name) {
+    DWORD val = 0;
+    DWORD size = sizeof(val);
+    if (RegGetValueW(HKEY_CURRENT_USER, kRegSubKey, value_name, RRF_RT_REG_DWORD, nullptr, &val, &size) != ERROR_SUCCESS) {
+        return std::nullopt;
+    }
+    return val != 0;
+}
+
+void write_registry_bool(const wchar_t* value_name, bool val) {
+    HKEY hkey = nullptr;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, kRegSubKey, 0, nullptr, 0, KEY_SET_VALUE, nullptr, &hkey, nullptr) != ERROR_SUCCESS) {
+        return;
+    }
+    DWORD dw = val ? 1 : 0;
+    RegSetValueExW(hkey, value_name, 0, REG_DWORD, reinterpret_cast<const BYTE*>(&dw), sizeof(dw));
+    RegCloseKey(hkey);
+}
+
+std::string read_registry_workspace() {
+    return read_registry_string(kRegWorkspaceValue);
+}
+
+void write_registry_workspace(const std::string& path_utf8) {
+    write_registry_string(kRegWorkspaceValue, path_utf8);
+}
+
+std::string get_managed_workspace_path() {
+    std::string home = get_user_home();
+    if (!home.empty()) {
+        return join_path(home, ".gemini\\antigravity\\workbench-source");
+    }
+    return expand_workspace_template(kDefaultWorkspacePath);
+}
+
+bool is_git_workspace_dir(const std::string& dir_utf8) {
+    if (dir_utf8.empty()) return false;
+    std::string git_path = join_path(dir_utf8, ".git");
+    return dir_exists_utf8(git_path) || file_exists_utf8(git_path);
+}
+
+std::string write_temp_bootstrap_script() {
+    wchar_t tmp_dir[MAX_PATH * 2]{};
+    DWORD len = GetTempPathW(static_cast<DWORD>(std::size(tmp_dir)), tmp_dir);
+    if (len == 0) return "";
+    std::wstring fname = L"ag-gh-bootstrap-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()) + L".mjs";
+    std::wstring full = std::wstring(tmp_dir, len) + fname;
+    HANDLE hf = CreateFileW(full.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hf == INVALID_HANDLE_VALUE) return "";
+    DWORD written = 0;
+    BOOL ok = WriteFile(hf, kBootstrapScriptBytes, static_cast<DWORD>(kBootstrapScriptLen), &written, nullptr);
+    CloseHandle(hf);
+    if (!ok || written != static_cast<DWORD>(kBootstrapScriptLen)) {
+        DeleteFileW(full.c_str());
+        return "";
+    }
+    return wide_to_utf8(full);
+}
+
+std::string extract_hms_from_iso(const std::string& iso) {
+    auto tpos = iso.find('T');
+    if (tpos == std::string::npos || tpos + 9 > iso.size()) return "";
+    // Parse UTC YYYY-MM-DDTHH:MM:SSZ into local HH:MM:SS when possible
+    int y = 0, mo = 0, d = 0, hh = 0, mm = 0, ss = 0;
+    if (std::sscanf(iso.c_str(), "%d-%d-%dT%d:%d:%d", &y, &mo, &d, &hh, &mm, &ss) == 6) {
+        SYSTEMTIME utc{};
+        utc.wYear = static_cast<WORD>(y);
+        utc.wMonth = static_cast<WORD>(mo);
+        utc.wDay = static_cast<WORD>(d);
+        utc.wHour = static_cast<WORD>(hh);
+        utc.wMinute = static_cast<WORD>(mm);
+        utc.wSecond = static_cast<WORD>(ss);
+        SYSTEMTIME local{};
+        if (SystemTimeToTzSpecificLocalTime(nullptr, &utc, &local)) {
+            char buf[16]{};
+            std::snprintf(buf, sizeof(buf), "%02u:%02u:%02u", local.wHour, local.wMinute, local.wSecond);
+            return buf;
+        }
+    }
+    return iso.substr(tpos + 1, 8);
 }
 
 std::string current_time_hms() {
@@ -570,6 +663,214 @@ struct StatusPayload {
     CommandExecResult result;
 };
 
+struct SyncPayload {
+    bool manual = false;
+    bool used_bootstrap = false;
+    std::string stamp;
+    std::string cmd_preview;
+    CommandExecResult result;
+};
+
+struct GithubConfigModalResult {
+    bool saved = false;
+    bool switch_to_managed = false;
+    std::string repo;
+    std::string branch;
+};
+
+struct GithubConfigModalState {
+    HWND owner = nullptr;
+    HWND dlg = nullptr;
+    HWND hEditRepo = nullptr;
+    HWND hEditBranch = nullptr;
+    HFONT hfUi = nullptr;
+    bool is_git_workspace = false;
+    bool done = false;
+    GithubConfigModalResult result;
+};
+
+constexpr int kDlgIdEditRepo = 2001;
+constexpr int kDlgIdEditBranch = 2002;
+constexpr int kDlgIdBtnReset = 2003;
+constexpr int kDlgIdBtnManaged = 2004;
+constexpr int kDlgIdBtnSave = 2005;
+constexpr int kDlgIdBtnCancel = 2006;
+
+std::string get_window_text_utf8(HWND h) {
+    int len = GetWindowTextLengthW(h);
+    if (len <= 0) return "";
+    std::wstring buf(static_cast<size_t>(len) + 1, L'\0');
+    int got = GetWindowTextW(h, buf.data(), len + 1);
+    buf.resize(got > 0 ? static_cast<size_t>(got) : 0);
+    return wide_to_utf8(buf);
+}
+
+LRESULT CALLBACK GithubConfigDlgProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    GithubConfigModalState* st = nullptr;
+    if (msg == WM_NCCREATE) {
+        auto* cs = reinterpret_cast<CREATESTRUCTW*>(lp);
+        st = reinterpret_cast<GithubConfigModalState*>(cs->lpCreateParams);
+        st->dlg = hwnd;
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(st));
+        return TRUE;
+    }
+    st = reinterpret_cast<GithubConfigModalState*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    if (!st) return DefWindowProcW(hwnd, msg, wp, lp);
+
+    switch (msg) {
+        case WM_COMMAND: {
+            int id = LOWORD(wp);
+            if (id == kDlgIdBtnReset) {
+                SetWindowTextW(st->hEditRepo, utf8_to_wide(kDefaultGithubRepo).c_str());
+                SetWindowTextW(st->hEditBranch, utf8_to_wide(kDefaultGithubBranch).c_str());
+                return 0;
+            }
+            if (id == kDlgIdBtnManaged) {
+                st->result.repo = trim_copy(get_window_text_utf8(st->hEditRepo));
+                st->result.branch = trim_copy(get_window_text_utf8(st->hEditBranch));
+                st->result.saved = true;
+                st->result.switch_to_managed = true;
+                st->done = true;
+                DestroyWindow(hwnd);
+                return 0;
+            }
+            if (id == kDlgIdBtnSave || id == IDOK) {
+                st->result.repo = trim_copy(get_window_text_utf8(st->hEditRepo));
+                st->result.branch = trim_copy(get_window_text_utf8(st->hEditBranch));
+                st->result.saved = true;
+                st->done = true;
+                DestroyWindow(hwnd);
+                return 0;
+            }
+            if (id == kDlgIdBtnCancel || id == IDCANCEL) {
+                st->done = true;
+                DestroyWindow(hwnd);
+                return 0;
+            }
+            break;
+        }
+        case WM_CLOSE:
+            st->done = true;
+            DestroyWindow(hwnd);
+            return 0;
+        default:
+            break;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+GithubConfigModalResult show_github_config_modal(
+    HWND owner,
+    float dpi_scale,
+    HFONT hfUi,
+    const std::string& cur_repo,
+    const std::string& cur_branch,
+    bool is_git_workspace) {
+    static bool registered = false;
+    HINSTANCE hInst = GetModuleHandleW(nullptr);
+    if (!registered) {
+        WNDCLASSEXW wc{};
+        wc.cbSize = sizeof(wc);
+        wc.lpfnWndProc = GithubConfigDlgProc;
+        wc.hInstance = hInst;
+        wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_BTNFACE + 1);
+        wc.lpszClassName = kGithubDlgClass;
+        RegisterClassExW(&wc);
+        registered = true;
+    }
+
+    auto s = [dpi_scale](int px) { return std::max(1, static_cast<int>(std::lround(px * dpi_scale))); };
+    GithubConfigModalState st;
+    st.owner = owner;
+    st.hfUi = hfUi;
+    st.is_git_workspace = is_git_workspace;
+    st.result.repo = cur_repo;
+    st.result.branch = cur_branch;
+
+    int cw = s(440);
+    int ch = is_git_workspace ? s(276) : s(232);
+    DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU;
+    RECT wr{0, 0, cw, ch};
+    AdjustWindowRectEx(&wr, style, FALSE, WS_EX_DLGMODALFRAME);
+    int ww = wr.right - wr.left;
+    int wh = wr.bottom - wr.top;
+
+    RECT pr{};
+    GetWindowRect(owner, &pr);
+    int x = pr.left + (pr.right - pr.left - ww) / 2;
+    int y = pr.top + (pr.bottom - pr.top - wh) / 2;
+
+    HWND dlg = CreateWindowExW(
+        WS_EX_DLGMODALFRAME,
+        kGithubDlgClass,
+        utf8_to_wide("GitHub 云端同步设置").c_str(),
+        style,
+        x, y, ww, wh,
+        owner, nullptr, hInst, &st
+    );
+    if (!dlg) return st.result;
+
+    auto mk = [&](const wchar_t* cls, const std::string& text, DWORD st_flags, DWORD ex_flags, int cx, int cy, int w, int h, int id) {
+        HWND ctrl = CreateWindowExW(
+            ex_flags, cls, utf8_to_wide(text).c_str(),
+            WS_CHILD | WS_VISIBLE | st_flags,
+            cx, cy, w, h, dlg, reinterpret_cast<HMENU>(static_cast<intptr_t>(id)), hInst, nullptr
+        );
+        if (ctrl && hfUi) SendMessageW(ctrl, WM_SETFONT, reinterpret_cast<WPARAM>(hfUi), TRUE);
+        return ctrl;
+    };
+
+    int pad = s(16);
+    int iw = cw - pad * 2;
+    int cy = pad;
+    mk(L"STATIC", "控制台将从公开 GitHub 仓库拉取已校验核心源码并热部署，仅同步功能代码，绝不覆盖本机分类卡与 user/ 个人配置。", 0, 0, pad, cy, iw, s(36), 0);
+    cy += s(44);
+
+    mk(L"STATIC", "GitHub 仓库（owner/repo）：", 0, 0, pad, cy, iw, s(18), 0);
+    cy += s(22);
+    st.hEditRepo = mk(L"EDIT", cur_repo, WS_TABSTOP | ES_AUTOHSCROLL, WS_EX_CLIENTEDGE, pad, cy, iw, s(26), kDlgIdEditRepo);
+    cy += s(36);
+
+    mk(L"STATIC", "跟踪分支：", 0, 0, pad, cy, iw, s(18), 0);
+    cy += s(22);
+    st.hEditBranch = mk(L"EDIT", cur_branch, WS_TABSTOP | ES_AUTOHSCROLL, WS_EX_CLIENTEDGE, pad, cy, iw, s(26), kDlgIdEditBranch);
+    cy += s(36);
+
+    if (is_git_workspace) {
+        mk(L"STATIC", "当前目录为本地 .git 开发仓（已防覆盖）：", 0, 0, pad, cy + s(4), s(255), s(20), 0);
+        mk(L"BUTTON", "切换为托管目录", WS_TABSTOP | BS_PUSHBUTTON, 0, pad + iw - s(132), cy, s(132), s(28), kDlgIdBtnManaged);
+        cy += s(40);
+    }
+
+    int by = ch - pad - s(30);
+    mk(L"BUTTON", "恢复默认", WS_TABSTOP | BS_PUSHBUTTON, 0, pad, by, s(86), s(30), kDlgIdBtnReset);
+    mk(L"BUTTON", "保存", WS_TABSTOP | BS_DEFPUSHBUTTON, 0, pad + iw - s(78), by, s(78), s(30), kDlgIdBtnSave);
+    mk(L"BUTTON", "取消", WS_TABSTOP | BS_PUSHBUTTON, 0, pad + iw - s(164), by, s(78), s(30), kDlgIdBtnCancel);
+
+    EnableWindow(owner, FALSE);
+    ShowWindow(dlg, SW_SHOW);
+    UpdateWindow(dlg);
+    SetFocus(st.hEditRepo);
+
+    MSG m{};
+    while (!st.done && GetMessageW(&m, nullptr, 0, 0) > 0) {
+        if (m.message == WM_KEYDOWN && m.wParam == VK_ESCAPE) {
+            SendMessageW(dlg, WM_COMMAND, kDlgIdBtnCancel, 0);
+            continue;
+        }
+        if (!IsDialogMessageW(dlg, &m)) {
+            TranslateMessage(&m);
+            DispatchMessageW(&m);
+        }
+    }
+
+    EnableWindow(owner, TRUE);
+    SetForegroundWindow(owner);
+    SetActiveWindow(owner);
+    return st.result;
+}
+
 class ControlWindow {
 public:
     HWND hwnd = nullptr;
@@ -580,20 +881,34 @@ public:
     std::string node_path;
     std::optional<StatusReport> report;
     std::string error_message;
+    bool needs_bootstrap = false;
     std::string active_action_label;
     std::string command_log =
-        "\xE5\xB0\xB1\xE7\xBB\xAA\xE3\x80\x82\xE6\x89\x80\xE6\x9C\x89\xE4\xB8\x9A\xE5\x8A\xA1\xE5\x8A\x9F\xE8\x83\xBD\xE5\x9D\x87\xE4\xBF\x9D\xE7\x95\x99\xE5\x9C\xA8\xE6\xBA\x90\xE7\xA0\x81\xE7\x9B\xAE\xE5\xBD\x95\xE4\xB8\x8E\xE8\xBF\x90\xE8\xA1\x8C\xE7\x9B\xAE\xE5\xBD\x95\xEF\xBC\x8C\xE6\x9C\xAC\xE6\x8E\xA7\xE5\x88\xB6\xE7\xAB\xAF\xE4\xBB\x85\xE8\xB4\x9F\xE8\xB4\xA3\xE7\x8A\xB6\xE6\x80\x81\xE5\xB7\xA1\xE6\xA3\x80\xE4\xB8\x8E\xE5\xBF\xAB\xE9\x80\x9F\xE9\x83\xA8\xE7\xBD\xB2\xE3\x80\x82";
+        "就绪。支持直接从 GitHub 拉取已验证核心源码并热部署（保留每台电脑独立的分类卡与个人开关）。";
     bool auto_refresh = true;
     bool show_logs = false;
     LogTab selected_log_tab = LogTab::Command;
     std::string last_updated = "--:--:--";
 
+    // GitHub sync state
+    std::string github_repo;
+    std::string github_branch;
+    bool auto_update_github = true;
+    bool is_syncing_github = false;
+    std::string last_github_check = "尚未检查";
+    std::string last_github_commit_short;
+    std::string last_github_commit_message;
+    std::string github_sync_note;
+    std::string github_sync_error;
+
     bool is_refreshing = false;
     std::atomic<bool> shutting_down{false};
     ActiveProcessGuard active_refresh_proc;
     ActiveProcessGuard active_action_proc;
+    ActiveProcessGuard active_sync_proc;
     std::thread refresh_thread;
     std::thread action_thread;
+    std::thread sync_thread;
 
     DashboardLayout layout{};
     HWND hovered_btn = nullptr;
@@ -601,6 +916,9 @@ public:
     // Child controls
     HWND hAutoRefresh = nullptr;
     HWND hBtnRefresh = nullptr;
+    HWND hChkAutoUpdate = nullptr;
+    HWND hBtnGhConfig = nullptr;
+    HWND hBtnGhSync = nullptr;
     HWND hBtnDeploy = nullptr;
     HWND hBtnRelaunch = nullptr;
     HWND hBtnVerify = nullptr;
@@ -624,6 +942,20 @@ public:
     ControlWindow() {
         workspace_path = resolve_initial_workspace();
         node_path = resolve_node_executable();
+        needs_bootstrap = !file_exists_utf8(join_path(workspace_path, "install.mjs"));
+
+        std::string saved_repo = trim_copy(read_registry_string(kRegGithubRepoValue));
+        std::string saved_branch = trim_copy(read_registry_string(kRegGithubBranchValue));
+        github_repo = saved_repo.empty() ? std::string(kDefaultGithubRepo) : saved_repo;
+        github_branch = saved_branch.empty() ? std::string(kDefaultGithubBranch) : saved_branch;
+
+        auto saved_auto = read_registry_bool(kRegAutoUpdateValue);
+        if (saved_auto.has_value()) {
+            auto_update_github = *saved_auto;
+        } else {
+            auto_update_github = !is_git_workspace_dir(workspace_path);
+        }
+
         hbrCardBg = CreateSolidBrush(RGB(255, 255, 255));
         hbrLogBg = CreateSolidBrush(RGB(250, 251, 253));
     }
@@ -636,8 +968,9 @@ public:
     }
 
     static std::string resolve_initial_workspace() {
+        std::string managed = get_managed_workspace_path();
         std::string saved = read_registry_workspace();
-        if (!saved.empty() && file_exists_utf8(join_path(saved, "install.mjs"))) {
+        if (!saved.empty() && (file_exists_utf8(join_path(saved, "install.mjs")) || saved == managed)) {
             return saved;
         }
         std::string compiled = expand_workspace_template(kDefaultWorkspacePath);
@@ -648,13 +981,8 @@ public:
         if (!exe_dir.empty() && file_exists_utf8(join_path(exe_dir, "install.mjs"))) {
             return exe_dir;
         }
-        std::string home = get_user_home();
-        if (!home.empty()) {
-            std::string fixed_src = join_path(home, ".gemini\\antigravity\\workbench-source");
-            if (file_exists_utf8(join_path(fixed_src, "install.mjs"))) return fixed_src;
-            std::string runtime_dir = join_path(home, ".gemini\\antigravity\\workbench-theme");
-            if (file_exists_utf8(join_path(runtime_dir, "install.mjs"))) return runtime_dir;
-            return fixed_src;
+        if (!managed.empty()) {
+            return managed;
         }
         return compiled;
     }
@@ -663,8 +991,10 @@ public:
         shutting_down.store(true);
         active_refresh_proc.terminate_if_active();
         active_action_proc.terminate_if_active();
+        active_sync_proc.terminate_if_active();
         if (refresh_thread.joinable()) refresh_thread.join();
         if (action_thread.joinable()) action_thread.join();
+        if (sync_thread.joinable()) sync_thread.join();
     }
 
     int sc(int px) const {
@@ -689,6 +1019,7 @@ public:
             FIXED_PITCH | FF_MODERN, L"Consolas"
         );
         if (hAutoRefresh) SendMessageW(hAutoRefresh, WM_SETFONT, reinterpret_cast<WPARAM>(hfUi), TRUE);
+        if (hChkAutoUpdate) SendMessageW(hChkAutoUpdate, WM_SETFONT, reinterpret_cast<WPARAM>(hfUi), TRUE);
         if (hLogEdit) SendMessageW(hLogEdit, WM_SETFONT, reinterpret_cast<WPARAM>(hfMono), TRUE);
     }
 
@@ -732,13 +1063,22 @@ public:
     void create_children() {
         HINSTANCE hInst = GetModuleHandleW(nullptr);
         hAutoRefresh = CreateWindowExW(
-            0, L"BUTTON", utf8_to_wide("自动刷新").c_str(),
+            0, L"BUTTON", utf8_to_wide("本地刷新").c_str(),
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
             0, 0, 10, 10, hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(kIdAutoRefresh)), hInst, nullptr
         );
         SendMessageW(hAutoRefresh, BM_SETCHECK, BST_CHECKED, 0);
 
+        hChkAutoUpdate = CreateWindowExW(
+            0, L"BUTTON", utf8_to_wide("每5分钟自动更新").c_str(),
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
+            0, 0, 10, 10, hwnd, reinterpret_cast<HMENU>(static_cast<intptr_t>(kIdGhAutoUpdate)), hInst, nullptr
+        );
+        SendMessageW(hChkAutoUpdate, BM_SETCHECK, auto_update_github ? BST_CHECKED : BST_UNCHECKED, 0);
+
         hBtnRefresh = create_owner_btn(kIdRefresh, "刷新", ButtonStyle::Secondary);
+        hBtnGhConfig = create_owner_btn(kIdGhConfig, "配置…", ButtonStyle::Secondary);
+        hBtnGhSync = create_owner_btn(kIdGhSync, "立即从 GitHub 更新", ButtonStyle::Secondary);
         hBtnDeploy = create_owner_btn(kIdDeploy, "快速部署同步", ButtonStyle::Primary);
         hBtnRelaunch = create_owner_btn(kIdRelaunch, "以 CDP 启动客户端", ButtonStyle::Secondary);
         hBtnVerify = create_owner_btn(kIdVerify, "单次重推注入", ButtonStyle::Secondary);
@@ -783,6 +1123,10 @@ public:
         move_ctrl(hAutoRefresh, layout.auto_refresh_chk, true);
         move_ctrl(hBtnRefresh, layout.refresh_btn, true);
 
+        move_ctrl(hChkAutoUpdate, layout.gh_auto_update_chk, true);
+        move_ctrl(hBtnGhConfig, layout.gh_config_btn, true);
+        move_ctrl(hBtnGhSync, layout.gh_sync_btn, true);
+
         move_ctrl(hBtnDeploy, layout.btn_deploy, true);
         move_ctrl(hBtnRelaunch, layout.btn_relaunch, true);
         move_ctrl(hBtnVerify, layout.btn_verify, true);
@@ -808,8 +1152,8 @@ public:
         RECT wr{};
         GetWindowRect(hwnd, &wr);
         int cur_w = wr.right - wr.left;
-        int target_client_h = expand ? sc(668) : sc(476);
-        RECT adj{0, 0, sc(790), target_client_h};
+        int target_client_h = expand ? sc(736) : sc(568);
+        RECT adj{0, 0, sc(810), target_client_h};
         DWORD style = static_cast<DWORD>(GetWindowLongPtrW(hwnd, GWL_STYLE));
         DWORD ex_style = static_cast<DWORD>(GetWindowLongPtrW(hwnd, GWL_EXSTYLE));
         AdjustWindowRectEx(&adj, style, FALSE, ex_style);
@@ -853,7 +1197,8 @@ public:
     }
 
     void sync_controls_state() {
-        const bool busy = !active_action_label.empty();
+        const bool busy = !active_action_label.empty() || is_syncing_github;
+        const bool is_git = is_git_workspace_dir(workspace_path);
         const bool installed = report.has_value() && report->deployment.installed;
         const bool rollback_ok = report.has_value() && report->deployment.rollback_available;
         const bool client_running = report.has_value() && !report->antigravity.running_processes.empty();
@@ -863,22 +1208,275 @@ public:
             ? ("快速部署更新 (" + std::to_string(pending_count) + ")")
             : "快速部署同步";
         std::string relaunch_title = client_running ? "以 CDP 重启客户端" : "以 CDP 启动客户端";
+        std::string gh_sync_title = is_syncing_github
+            ? (needs_bootstrap ? "拉取中…" : "检查中…")
+            : (needs_bootstrap ? "从 GitHub 拉取并生成" : "立即从 GitHub 更新");
 
         SetWindowTextW(hBtnDeploy, utf8_to_wide(deploy_title).c_str());
         SetWindowTextW(hBtnRelaunch, utf8_to_wide(relaunch_title).c_str());
+        SetWindowTextW(hBtnGhSync, utf8_to_wide(gh_sync_title).c_str());
         SetWindowTextW(hBtnToggleLogs, utf8_to_wide(show_logs ? "隐藏日志" : "查看日志").c_str());
+        SendMessageW(hChkAutoUpdate, BM_SETCHECK, auto_update_github ? BST_CHECKED : BST_UNCHECKED, 0);
+
+        if (hBtnGhSync) {
+            SetWindowLongPtrW(
+                hBtnGhSync,
+                GWLP_USERDATA,
+                static_cast<LONG_PTR>(needs_bootstrap ? ButtonStyle::Primary : ButtonStyle::Secondary)
+            );
+        }
 
         EnableWindow(hBtnRefresh, (!is_refreshing && !busy) ? TRUE : FALSE);
-        EnableWindow(hBtnDeploy, !busy ? TRUE : FALSE);
-        EnableWindow(hBtnRelaunch, !busy ? TRUE : FALSE);
+        EnableWindow(hChkAutoUpdate, !is_git ? TRUE : FALSE);
+        EnableWindow(hBtnGhConfig, !busy ? TRUE : FALSE);
+        EnableWindow(hBtnGhSync, !busy ? TRUE : FALSE);
+        EnableWindow(hBtnDeploy, (!busy && !needs_bootstrap) ? TRUE : FALSE);
+        EnableWindow(hBtnRelaunch, (!busy && !needs_bootstrap) ? TRUE : FALSE);
         EnableWindow(hBtnVerify, (!busy && installed) ? TRUE : FALSE);
         EnableWindow(hBtnRollback, (!busy && rollback_ok) ? TRUE : FALSE);
         EnableWindow(hBtnUninstall, (!busy && installed) ? TRUE : FALSE);
         EnableWindow(hBtnChooseDir, !busy ? TRUE : FALSE);
 
-        for (HWND b : {hBtnRefresh, hBtnDeploy, hBtnRelaunch, hBtnVerify, hBtnRollback, hBtnUninstall, hTabCmd, hTabOut, hTabErr, hBtnToggleLogs}) {
+        for (HWND b : {hBtnRefresh, hBtnGhConfig, hBtnGhSync, hBtnDeploy, hBtnRelaunch, hBtnVerify, hBtnRollback, hBtnUninstall, hTabCmd, hTabOut, hTabErr, hBtnToggleLogs}) {
             if (b) InvalidateRect(b, nullptr, FALSE);
         }
+    }
+
+    void update_github_timer() {
+        if (!hwnd) return;
+        KillTimer(hwnd, kTimerGithubSync);
+        if (auto_update_github) {
+            SetTimer(hwnd, kTimerGithubSync, kAutoUpdateIntervalMs, nullptr);
+        }
+    }
+
+    void switch_to_managed_workspace(bool trigger_sync_after) {
+        std::string managed = get_managed_workspace_path();
+        if (managed.empty()) return;
+        workspace_path = managed;
+        write_registry_workspace(managed);
+        error_message.clear();
+        github_sync_error.clear();
+        needs_bootstrap = !file_exists_utf8(join_path(workspace_path, "install.mjs"));
+        sync_controls_state();
+        InvalidateRect(hwnd, nullptr, FALSE);
+        trigger_refresh_status();
+        if (trigger_sync_after) {
+            trigger_github_sync(true, false);
+        }
+    }
+
+    void open_github_config_dialog() {
+        auto res = show_github_config_modal(
+            hwnd,
+            dpi_scale,
+            hfUi,
+            github_repo,
+            github_branch,
+            is_git_workspace_dir(workspace_path)
+        );
+        if (!res.saved) return;
+        github_repo = res.repo.empty() ? std::string(kDefaultGithubRepo) : res.repo;
+        github_branch = res.branch.empty() ? std::string(kDefaultGithubBranch) : res.branch;
+        write_registry_string(kRegGithubRepoValue, github_repo);
+        write_registry_string(kRegGithubBranchValue, github_branch);
+        github_sync_error.clear();
+        github_sync_note = "已更新云端源：" + github_repo + " (" + github_branch + ")";
+        if (res.switch_to_managed) {
+            switch_to_managed_workspace(false);
+        } else {
+            sync_controls_state();
+            InvalidateRect(hwnd, nullptr, FALSE);
+        }
+    }
+
+    void trigger_manual_github_sync() {
+        if (is_git_workspace_dir(workspace_path)) {
+            int ans = MessageBoxW(
+                hwnd,
+                utf8_to_wide("为防止覆盖未提交的本地代码，禁止向含 .git 的开发目录同步 GitHub。\n\n是否切换到托管同步目录（~\\.gemini\\antigravity\\workbench-source）并立即从 GitHub 拉取部署？").c_str(),
+                utf8_to_wide("当前目录为本地 Git 开发仓").c_str(),
+                MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON1
+            );
+            if (ans == IDYES) {
+                switch_to_managed_workspace(true);
+            }
+            return;
+        }
+        trigger_github_sync(true, false);
+    }
+
+    void trigger_github_sync(bool manual, bool force) {
+        if (is_syncing_github || !active_action_label.empty() || shutting_down.load()) return;
+        if (node_path.empty()) {
+            node_path = resolve_node_executable();
+        }
+        if (node_path.empty()) {
+            std::string msg = "未找到可用的 Node.js (>= 22.13.0)，无法从 GitHub 拉取配置。";
+            github_sync_error = msg;
+            if (manual) error_message = msg;
+            sync_controls_state();
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return;
+        }
+        if (is_git_workspace_dir(workspace_path)) {
+            github_sync_note = "本地 .git 开发仓已受保护，自动更新已跳过。";
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return;
+        }
+
+        std::string install_script = join_path(workspace_path, "install.mjs");
+        std::string sync_mod = join_path(workspace_path, "core\\installer\\github-sync.mjs");
+        bool use_bootstrap = !(file_exists_utf8(install_script) && file_exists_utf8(sync_mod));
+
+        is_syncing_github = true;
+        std::string stamp = current_time_hms();
+        if (manual) {
+            active_action_label = use_bootstrap
+                ? "正在从 GitHub 首次拉取并生成运行环境…"
+                : "正在从 GitHub 检查并热部署更新…";
+            selected_log_tab = LogTab::Command;
+            if (!show_logs) set_show_logs(true);
+            command_log = "[" + stamp + "] 正在连接 GitHub（" + github_repo + " @ " + github_branch + "）…\n请稍候…";
+            refresh_log_box();
+        }
+        sync_controls_state();
+        InvalidateRect(hwnd, nullptr, FALSE);
+
+        if (sync_thread.joinable()) sync_thread.join();
+        std::string node_copy = node_path;
+        std::string ws_copy = workspace_path;
+        std::string repo_copy = github_repo;
+        std::string branch_copy = github_branch;
+
+        sync_thread = std::thread([this, node_copy, ws_copy, install_script, repo_copy, branch_copy, manual, force, use_bootstrap, stamp]() {
+            auto* payload = new SyncPayload();
+            payload->manual = manual;
+            payload->used_bootstrap = use_bootstrap;
+            payload->stamp = stamp;
+
+            if (use_bootstrap) {
+                std::string tmp_script = write_temp_bootstrap_script();
+                if (tmp_script.empty()) {
+                    payload->result.exit_code = -1;
+                    payload->result.stderr_text = "写入临时冷启动引导脚本失败";
+                } else {
+                    payload->cmd_preview = "node <bootstrap-sync.mjs> --repo " + repo_copy + " --branch " + branch_copy;
+                    std::string cwd = dir_exists_utf8(ws_copy) ? ws_copy : get_user_home();
+                    payload->result = run_process_hidden(
+                        node_copy,
+                        {
+                            "--disable-warning=ExperimentalWarning",
+                            tmp_script,
+                            "--repo", repo_copy,
+                            "--branch", branch_copy,
+                            "--workspace", ws_copy
+                        },
+                        cwd,
+                        120000,
+                        &active_sync_proc
+                    );
+                    DeleteFileW(utf8_to_wide(tmp_script).c_str());
+                }
+            } else {
+                std::vector<std::string> args = {
+                    "--disable-warning=ExperimentalWarning",
+                    install_script,
+                    "sync",
+                    "--repo", repo_copy,
+                    "--branch", branch_copy,
+                    "--workspace", ws_copy
+                };
+                if (force) args.push_back("--force");
+                payload->cmd_preview = "node install.mjs sync --repo " + repo_copy + " --branch " + branch_copy + (force ? " --force" : "");
+                payload->result = run_process_hidden(node_copy, args, ws_copy, 120000, &active_sync_proc);
+            }
+
+            if (shutting_down.load() || !PostMessageW(hwnd, kWmSyncDone, 0, reinterpret_cast<LPARAM>(payload))) {
+                delete payload;
+            }
+        });
+    }
+
+    void on_sync_done(SyncPayload* payload) {
+        std::unique_ptr<SyncPayload> guard(payload);
+        is_syncing_github = false;
+        if (guard && guard->manual) {
+            active_action_label.clear();
+        }
+        if (!guard) {
+            sync_controls_state();
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return;
+        }
+
+        std::string finish_stamp = current_time_hms();
+        last_github_check = finish_stamp;
+        std::string mode_tag = guard->manual ? "手动" : "自动";
+
+        SyncCommandReport parsed;
+        std::string perr;
+        bool has_parsed = parse_sync_report(guard->result.stdout_text, parsed, perr);
+
+        if (guard->result.exit_code == 0 && has_parsed && parsed.ok) {
+            github_sync_error.clear();
+            if (parsed.short_sha.has_value() && !parsed.short_sha->empty()) {
+                last_github_commit_short = *parsed.short_sha;
+            }
+            if (parsed.commit_message.has_value() && !parsed.commit_message->empty()) {
+                last_github_commit_message = *parsed.commit_message;
+            }
+            std::string short_sha = last_github_commit_short.empty() ? "-" : last_github_commit_short;
+            std::string summary;
+            if (parsed.status == "updated") {
+                summary = "已于 " + finish_stamp + " " + mode_tag + "更新至 " + short_sha + " 并完成热部署（本机分类卡已保留）";
+                needs_bootstrap = false;
+            } else if (parsed.status == "deployed_local") {
+                summary = "远端无新提交（" + short_sha + "），已补齐本地热部署";
+                needs_bootstrap = false;
+            } else {
+                summary = parsed.not_modified
+                    ? ("已是最新（" + short_sha + " · 304 零配额检查）")
+                    : ("已是最新（" + short_sha + "）");
+            }
+            github_sync_note = summary;
+
+            if (guard->manual || parsed.status == "updated" || parsed.status == "deployed_local") {
+                std::string combined = "[" + guard->stamp + "] $ " + guard->cmd_preview + " (exit 0)\n" + summary + "\n";
+                if (!last_github_commit_message.empty()) {
+                    combined += "最新提交：" + short_sha + " " + last_github_commit_message + "\n";
+                }
+                std::string out_t = trim_copy(guard->result.stdout_text);
+                if (!out_t.empty()) combined += "\n" + out_t + "\n";
+                command_log = std::move(combined);
+                refresh_log_box();
+                trigger_refresh_status();
+            }
+        } else {
+            std::string err_detail;
+            if (has_parsed && parsed.error.has_value() && !parsed.error->empty()) {
+                err_detail = *parsed.error;
+            } else {
+                err_detail = trim_copy(guard->result.stderr_text.empty() ? guard->result.stdout_text : guard->result.stderr_text);
+            }
+            if (err_detail.empty()) {
+                err_detail = "同步失败（退出码 " + std::to_string(guard->result.exit_code) + "）";
+            }
+            github_sync_error = err_detail;
+            github_sync_note = mode_tag + "检查失败（已保留现有运行版本）";
+
+            if (guard->manual) {
+                std::string combined = "[" + guard->stamp + "] $ " + guard->cmd_preview +
+                    " (exit " + std::to_string(guard->result.exit_code) + ")\n[ERROR] " + err_detail + "\n";
+                std::string err_t = trim_copy(guard->result.stderr_text);
+                if (!err_t.empty()) combined += "\n[stderr]\n" + err_t + "\n";
+                command_log = std::move(combined);
+                refresh_log_box();
+            }
+        }
+
+        sync_controls_state();
+        InvalidateRect(hwnd, nullptr, FALSE);
     }
 
     // MARK: - Actions & CLI Subprocess Dispatch
@@ -896,11 +1494,14 @@ public:
         }
         std::string install_script = join_path(workspace_path, "install.mjs");
         if (!file_exists_utf8(install_script)) {
-            error_message = "源码目录不存在 install.mjs：" + workspace_path + "，请点击「切换目录」重新指定。";
+            needs_bootstrap = true;
+            report.reset();
+            error_message.clear();
             sync_controls_state();
             InvalidateRect(hwnd, nullptr, FALSE);
             return;
         }
+        needs_bootstrap = false;
 
         is_refreshing = true;
         sync_controls_state();
@@ -934,6 +1535,22 @@ public:
             StatusReport parsed;
             std::string perr;
             if (parse_status_report(guard->result.stdout_text, parsed, perr)) {
+                if (parsed.github_sync.has_value()) {
+                    const auto& gh = *parsed.github_sync;
+                    if (gh.synced_short_sha.has_value() && !gh.synced_short_sha->empty()) {
+                        last_github_commit_short = *gh.synced_short_sha;
+                    }
+                    if (gh.synced_message.has_value() && !gh.synced_message->empty()) {
+                        last_github_commit_message = *gh.synced_message;
+                    }
+                    if (gh.last_checked_at.has_value() && !gh.last_checked_at->empty()) {
+                        std::string hms = extract_hms_from_iso(*gh.last_checked_at);
+                        if (!hms.empty()) last_github_check = hms;
+                    }
+                    if (gh.last_error.has_value() && !gh.last_error->empty()) {
+                        github_sync_error = *gh.last_error;
+                    }
+                }
                 report = std::move(parsed);
                 error_message.clear();
                 last_updated = current_time_hms();
@@ -1076,10 +1693,12 @@ public:
                 if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path_w)) && path_w) {
                     std::string picked = wide_to_utf8(path_w);
                     CoTaskMemFree(path_w);
-                    if (file_exists_utf8(join_path(picked, "install.mjs"))) {
+                    if (file_exists_utf8(join_path(picked, "install.mjs")) || picked == get_managed_workspace_path()) {
                         workspace_path = picked;
                         write_registry_workspace(picked);
                         error_message.clear();
+                        github_sync_error.clear();
+                        needs_bootstrap = !file_exists_utf8(join_path(picked, "install.mjs"));
                         trigger_refresh_status();
                     } else {
                         error_message = "所选目录未找到 install.mjs：" + picked;
@@ -1128,8 +1747,8 @@ public:
         g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
         g.SetTextRenderingHint(Gdiplus::TextRenderingHintClearTypeGridFit);
 
-        // Background matches parent surface (white inside banner, light gray elsewhere)
-        Gdiplus::Color outer_bg = (id == kIdRefresh)
+        // Background matches parent surface (white inside banner & GitHub strip, light gray elsewhere)
+        Gdiplus::Color outer_bg = (id == kIdRefresh || id == kIdGhConfig || id == kIdGhSync)
             ? Gdiplus::Color(255, 255, 255, 255)
             : Gdiplus::Color(255, 245, 246, 248);
         g.Clear(outer_bg);
@@ -1304,7 +1923,9 @@ public:
         const Gdiplus::Color col_secondary(255, 100, 116, 139);
 
         // 1. Header Banner
-        BannerSummary banner = compute_banner_summary(report, active_action_label, error_message);
+        BannerSummary banner = compute_banner_summary(
+            report, active_action_label, error_message, needs_bootstrap, github_repo, github_branch
+        );
         Gdiplus::Color dot_col = tone_gdi_color(banner.tone);
         Gdiplus::Color border_col(110, dot_col.GetR(), dot_col.GetG(), dot_col.GetB());
         draw_rounded_box(
@@ -1408,11 +2029,31 @@ public:
             static_cast<float>(sc(26))
         );
 
-        // 5. Card 4: Source Sync & Quick Deploy
-        draw_card_frame(g, layout.card_sync, "源码同步与快速部署", f_card_title);
+        // 5. Card 4: GitHub Sync & Quick Deploy
+        draw_card_frame(g, layout.card_sync, "GitHub 同步与快速部署", f_card_title);
+        bool is_git = is_git_workspace_dir(workspace_path);
+        std::string cloud_val;
+        Gdiplus::Color cloud_col = tone_text_color(Tone::Blue);
+        if (is_git) {
+            cloud_val = "本地开发仓（已保护）";
+            cloud_col = tone_text_color(Tone::Orange);
+        } else if (needs_bootstrap) {
+            cloud_val = "待首次拉取";
+            cloud_col = tone_text_color(Tone::Blue);
+        } else if (!last_github_commit_short.empty()) {
+            cloud_val = last_github_commit_short + " · " + github_branch;
+            cloud_col = tone_text_color(Tone::Green);
+        } else {
+            cloud_val = "尚未检查 (" + github_branch + ")";
+            cloud_col = tone_text_color(Tone::Blue);
+        }
+
         std::string sync_val = "-";
         Gdiplus::Color sync_col = col_secondary;
-        if (report.has_value()) {
+        if (needs_bootstrap) {
+            sync_val = "拉取后自动生成";
+            sync_col = tone_text_color(Tone::Blue);
+        } else if (report.has_value()) {
             const auto& dep = report->deployment;
             if (!dep.installed) {
                 sync_val = "待首次部署";
@@ -1426,37 +2067,76 @@ public:
             }
         }
         bool rb_ok = report.has_value() && report->deployment.rollback_available;
-        draw_info_row(g, layout.card_sync, 0, "同步状态", sync_val, sync_col, f_label, f_val);
-        draw_info_row(g, layout.card_sync, 1, "回滚快照", rb_ok ? "core.prev 可随时回滚" : "暂无历史备份", col_secondary, f_label, f_label);
+        draw_info_row(g, layout.card_sync, 0, "云端版本", cloud_val, cloud_col, f_label, f_val);
+        draw_info_row(g, layout.card_sync, 1, "本地部署", sync_val, sync_col, f_label, f_val);
+        draw_info_row(g, layout.card_sync, 2, "回滚与配置", rb_ok ? "core.prev 可回滚 · 保留分类卡" : "仅同步功能 · 保留本机分类卡", col_secondary, f_label, f_label);
 
         if (report.has_value() && !report->deployment.changed_files.empty()) {
             const auto& cf = report->deployment.changed_files;
-            int max_show = std::min<int>(2, static_cast<int>(cf.size()));
-            float cx = static_cast<float>(layout.card_sync.x + sc(13));
-            float cw_in = static_cast<float>(layout.card_sync.w - sc(26));
-            for (int i = 0; i < max_show; ++i) {
-                std::string line = "• [" + format_change_tag(cf[i].status) + "] " + cf[i].file;
-                draw_text_line(
-                    g, line, f_mono_sm, tone_text_color(Tone::Blue),
-                    cx, static_cast<float>(layout.card_sync.y + sc(90) + i * sc(17)),
-                    cw_in, static_cast<float>(sc(16)), Gdiplus::StringTrimmingEllipsisPath
-                );
+            std::string line = "• [" + format_change_tag(cf[0].status) + "] " + cf[0].file;
+            if (cf.size() > 1) {
+                line += " (+ " + std::to_string(cf.size() - 1) + ")";
             }
-            if (static_cast<int>(cf.size()) > max_show) {
-                std::string more = "…及其他 " + std::to_string(cf.size() - max_show) + " 个文件";
-                draw_text_line(
-                    g, more, f_hint, col_secondary,
-                    cx, static_cast<float>(layout.card_sync.y + sc(124)),
-                    cw_in, static_cast<float>(sc(16))
-                );
-            }
+            draw_text_line(
+                g, line, f_mono_sm, tone_text_color(Tone::Blue),
+                static_cast<float>(layout.card_sync.x + sc(13)),
+                static_cast<float>(layout.card_sync.y + sc(116)),
+                static_cast<float>(layout.card_sync.w - sc(26)),
+                static_cast<float>(sc(18)), Gdiplus::StringTrimmingEllipsisPath
+            );
+        } else if (!last_github_commit_message.empty()) {
+            draw_info_row(
+                g, layout.card_sync, 3, "最新提交",
+                last_github_commit_message,
+                col_secondary, f_label, f_label, Gdiplus::StringTrimmingEllipsisCharacter
+            );
         } else {
             draw_info_row(
-                g, layout.card_sync, 2, "源码目录",
+                g, layout.card_sync, 3, "源码目录",
                 abbreviate_home_path(workspace_path, get_user_home()),
                 col_secondary, f_label, f_mono_sm, Gdiplus::StringTrimmingEllipsisPath
             );
         }
+
+        // 5.5 GitHub Cloud Sync Strip
+        Gdiplus::Color gh_accent = !github_sync_error.empty()
+            ? tone_gdi_color(Tone::Orange)
+            : tone_gdi_color(Tone::Blue);
+        draw_rounded_box(
+            g, layout.github_strip, static_cast<float>(sc(10)),
+            Gdiplus::Color(255, 255, 255, 255),
+            Gdiplus::Color(95, gh_accent.GetR(), gh_accent.GetG(), gh_accent.GetB()),
+            1.0f
+        );
+        int gdot_d = sc(8);
+        int gdot_x = layout.github_strip.x + sc(14);
+        int gdot_y = layout.github_strip.y + (layout.github_strip.h - gdot_d) / 2;
+        Gdiplus::SolidBrush gdot_br(gh_accent);
+        g.FillEllipse(&gdot_br, gdot_x, gdot_y, gdot_d, gdot_d);
+
+        float gh_tx = static_cast<float>(gdot_x + gdot_d + sc(10));
+        float gh_tw = std::max(40.0f, static_cast<float>(layout.gh_auto_update_chk.x - sc(10)) - gh_tx);
+        std::string gh_title = "GitHub 云端同步  " + github_repo + " · " + github_branch;
+        std::string gh_sub;
+        Gdiplus::Color gh_sub_col = col_secondary;
+        if (is_syncing_github) {
+            gh_sub = "正在向 GitHub 检查最新提交并同步核心功能（保留本机分类卡）…";
+        } else if (is_git) {
+            gh_sub = "当前为本地 .git 开发仓已保护防误覆盖；点「配置…」可一键切换托管目录";
+            gh_sub_col = tone_text_color(Tone::Orange);
+        } else if (!github_sync_error.empty()) {
+            gh_sub = "上次检查失败（" + last_github_check + "）：" + github_sync_error;
+            gh_sub_col = tone_text_color(Tone::Orange);
+        } else if (!github_sync_note.empty()) {
+            gh_sub = github_sync_note + " · 上次检查 " + last_github_check;
+        } else if (needs_bootstrap) {
+            gh_sub = "未检测到本地源码，点右侧按钮即可直接从 GitHub 拉取并生成运行环境";
+        } else {
+            gh_sub = std::string(auto_update_github ? "每 5 分钟自动检查" : "仅手动更新") +
+                " · 上次检查 " + last_github_check + " · 仅同步功能，保留分类卡";
+        }
+        draw_text_line(g, gh_title, f_val, col_primary, gh_tx, static_cast<float>(layout.github_strip.y + sc(7)), gh_tw, static_cast<float>(sc(19)));
+        draw_text_line(g, gh_sub, f_hint, gh_sub_col, gh_tx, static_cast<float>(layout.github_strip.y + sc(28)), gh_tw, static_cast<float>(sc(18)));
 
         // 6. Footer Path & Timestamp
         std::string foot_src = "源码：" + abbreviate_home_path(workspace_path, get_user_home());
@@ -1494,12 +2174,16 @@ public:
                 create_children();
                 apply_layout();
                 SetTimer(hwnd, kTimerAutoRefresh, 5000, nullptr);
+                update_github_timer();
                 trigger_refresh_status();
+                if (auto_update_github && !is_git_workspace_dir(workspace_path)) {
+                    SetTimer(hwnd, kTimerStartupSync, 1200, nullptr);
+                }
                 return 0;
             }
             case WM_GETMINMAXINFO: {
                 auto* mmi = reinterpret_cast<MINMAXINFO*>(lp);
-                RECT adj{0, 0, sc(740), show_logs ? sc(640) : sc(460)};
+                RECT adj{0, 0, sc(760), show_logs ? sc(710) : sc(556)};
                 DWORD style = static_cast<DWORD>(GetWindowLongPtrW(hwnd, GWL_STYLE));
                 DWORD ex_style = static_cast<DWORD>(GetWindowLongPtrW(hwnd, GWL_EXSTYLE));
                 AdjustWindowRectEx(&adj, style, FALSE, ex_style);
@@ -1533,6 +2217,15 @@ public:
                     if (GetForegroundWindow() == hwnd) {
                         trigger_refresh_status();
                     }
+                } else if (wp == kTimerGithubSync) {
+                    if (auto_update_github && !is_syncing_github && active_action_label.empty() && !is_git_workspace_dir(workspace_path)) {
+                        trigger_github_sync(false, false);
+                    }
+                } else if (wp == kTimerStartupSync) {
+                    KillTimer(hwnd, kTimerStartupSync);
+                    if (auto_update_github && !is_syncing_github && active_action_label.empty() && !is_git_workspace_dir(workspace_path)) {
+                        trigger_github_sync(false, false);
+                    }
                 }
                 return 0;
             }
@@ -1553,7 +2246,7 @@ public:
             case WM_CTLCOLORBTN: {
                 HDC hdc = reinterpret_cast<HDC>(wp);
                 HWND ctrl = reinterpret_cast<HWND>(lp);
-                if (ctrl == hAutoRefresh) {
+                if (ctrl == hAutoRefresh || ctrl == hChkAutoUpdate) {
                     SetBkColor(hdc, RGB(255, 255, 255));
                     SetTextColor(hdc, RGB(51, 65, 85));
                     return reinterpret_cast<INT_PTR>(hbrCardBg);
@@ -1570,6 +2263,18 @@ public:
                 switch (id) {
                     case kIdAutoRefresh:
                         auto_refresh = (SendMessageW(hAutoRefresh, BM_GETCHECK, 0, 0) == BST_CHECKED);
+                        break;
+                    case kIdGhAutoUpdate:
+                        auto_update_github = (SendMessageW(hChkAutoUpdate, BM_GETCHECK, 0, 0) == BST_CHECKED);
+                        write_registry_bool(kRegAutoUpdateValue, auto_update_github);
+                        update_github_timer();
+                        InvalidateRect(hwnd, nullptr, FALSE);
+                        break;
+                    case kIdGhConfig:
+                        open_github_config_dialog();
+                        break;
+                    case kIdGhSync:
+                        trigger_manual_github_sync();
                         break;
                     case kIdRefresh:
                         trigger_refresh_status();
@@ -1650,8 +2355,13 @@ public:
             case kWmActionDone:
                 on_action_done(reinterpret_cast<ActionPayload*>(lp));
                 return 0;
+            case kWmSyncDone:
+                on_sync_done(reinterpret_cast<SyncPayload*>(lp));
+                return 0;
             case WM_DESTROY:
                 KillTimer(hwnd, kTimerAutoRefresh);
+                KillTimer(hwnd, kTimerGithubSync);
+                KillTimer(hwnd, kTimerStartupSync);
                 stop_workers();
                 PostQuitMessage(0);
                 return 0;
@@ -1726,8 +2436,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
 
     RECT wr{
         0, 0,
-        static_cast<LONG>(std::lround(790 * init_scale)),
-        static_cast<LONG>(std::lround(476 * init_scale))
+        static_cast<LONG>(std::lround(810 * init_scale)),
+        static_cast<LONG>(std::lround(568 * init_scale))
     };
     DWORD style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
     AdjustWindowRectEx(&wr, style, FALSE, 0);

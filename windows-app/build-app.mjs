@@ -37,6 +37,8 @@ const defaultWorkspacePath = getFlagValue(
   '--default-workspace',
   '%USERPROFILE%\\.gemini\\antigravity\\workbench-source'
 );
+const defaultGithubRepo = getFlagValue('--default-repo', 'szcorsair/antigravity-workbench');
+const defaultGithubBranch = getFlagValue('--default-branch', 'main');
 const distDir = path.join(ROOT_DIR, 'dist');
 const outExePath = path.resolve(getFlagValue('--out', path.join(distDir, `${APP_DISPLAY_NAME}.exe`)));
 
@@ -76,11 +78,31 @@ const tmpBuildDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-win-control-build-
 try {
   fs.mkdirSync(path.dirname(outExePath), { recursive: true });
 
-  // 1. Generate BuildConfig header with default workspace template
+  // 1. Generate BuildConfig header with default workspace, GitHub repo/branch & cold-start bootstrapper bytes
+  const bootstrapBytes = fs.readFileSync(path.join(ROOT_DIR, 'core', 'installer', 'bootstrap-sync.mjs'));
+  const byteLines = [];
+  for (let i = 0; i < bootstrapBytes.length; i += 24) {
+    const chunk = [];
+    for (let j = i; j < Math.min(i + 24, bootstrapBytes.length); j++) {
+      chunk.push('0x' + bootstrapBytes[j].toString(16).padStart(2, '0'));
+    }
+    byteLines.push('    ' + chunk.join(', '));
+  }
   const buildConfigHpp = path.join(tmpBuildDir, 'build_config.hpp');
   fs.writeFileSync(
     buildConfigHpp,
-    `#pragma once\nnamespace ag_control {\ninline constexpr const char* kDefaultWorkspacePath = ${JSON.stringify(defaultWorkspacePath)};\n}\n`,
+    `#pragma once
+#include <cstddef>
+namespace ag_control {
+inline constexpr const char* kDefaultWorkspacePath = ${JSON.stringify(defaultWorkspacePath)};
+inline constexpr const char* kDefaultGithubRepo = ${JSON.stringify(defaultGithubRepo)};
+inline constexpr const char* kDefaultGithubBranch = ${JSON.stringify(defaultGithubBranch)};
+inline constexpr unsigned char kBootstrapScriptBytes[] = {
+${byteLines.join(',\n')}
+};
+inline constexpr size_t kBootstrapScriptLen = sizeof(kBootstrapScriptBytes);
+}
+`,
     'utf8'
   );
 

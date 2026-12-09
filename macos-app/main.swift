@@ -12,6 +12,7 @@ struct StatusReport: Decodable {
     let daemon: DaemonStatus
     let deployment: DeploymentStatus
     let liveWindow: LiveWindowStatus
+    let githubSync: GithubSyncStatus?
 }
 
 struct NodeStatus: Decodable {
@@ -85,6 +86,35 @@ struct LiveWindowStatus: Decodable {
     let themeMode: String?
 }
 
+struct GithubSyncStatus: Decodable {
+    let repo: String
+    let branch: String
+    let isGitRepo: Bool
+    let syncedCommit: String?
+    let syncedShortSha: String?
+    let syncedMessage: String?
+    let syncedAt: String?
+    let lastCheckedAt: String?
+    let lastCheckStatus: String?
+    let lastError: String?
+}
+
+struct SyncCommandReport: Decodable {
+    let ok: Bool?
+    let status: String?
+    let code: String?
+    let repo: String?
+    let branch: String?
+    let commit: String?
+    let shortSha: String?
+    let commitMessage: String?
+    let notModified: Bool?
+    let updated: Bool?
+    let deployed: Bool?
+    let filesSynced: Int?
+    let error: String?
+}
+
 struct CommandExecResult {
     let exitCode: Int32
     let stdout: String
@@ -98,37 +128,109 @@ enum LogTab: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
-// MARK: - Controller (Pure Shell Calling Workspace CLI)
+// MARK: - Controller (Pure Status, GitHub Sync & Deployment Shell)
 
 @MainActor
 final class WorkbenchController: ObservableObject {
     private static let workspaceDefaultsKey = "AntigravityWorkbench.WorkspacePath"
+    private static let githubRepoDefaultsKey = "AntigravityWorkbench.GithubRepo"
+    private static let githubBranchDefaultsKey = "AntigravityWorkbench.GithubBranch"
+    private static let autoUpdateDefaultsKey = "AntigravityWorkbench.AutoUpdateEnabled"
+    private static let autoUpdateIntervalSeconds: TimeInterval = 300.0 // 5 分钟
+
+    static var managedWorkspacePath: String {
+        ("~/.gemini/antigravity/workbench-source" as NSString).expandingTildeInPath
+    }
 
     @Published var workspacePath: String
     @Published var nodePath: String?
     @Published var report: StatusReport?
     @Published var errorMessage: String?
+    @Published var needsBootstrap = false
     @Published var isRefreshing = false
     @Published var activeActionLabel: String?
-    @Published var commandLog = "就绪。所有业务功能均保留在源码目录与运行目录，本控制端仅负责状态巡检与快速部署。"
+    @Published var commandLog = "就绪。支持直接从 GitHub 拉取已验证核心源码并热部署（保留每台电脑独立的分类卡与个人开关）。"
     @Published var autoRefresh = true
     @Published var showLogs = false
     @Published var selectedLogTab: LogTab = .command
     @Published var lastUpdatedText = "--:--:--"
 
+    // GitHub sync state
+    @Published var githubRepo: String
+    @Published var githubBranch: String
+    @Published var autoUpdateFromGithub: Bool {
+        didSet {
+            UserDefaults.standard.set(autoUpdateFromGithub, forKey: Self.autoUpdateDefaultsKey)
+            restartGithubAutoUpdateTimer()
+        }
+    }
+    @Published var isSyncingGithub = false
+    @Published var lastGithubCheckText = "尚未检查"
+    @Published var lastGithubCommitShort: String?
+    @Published var lastGithubCommitMessage: String?
+    @Published var githubSyncNote: String?
+    @Published var githubSyncError: String?
+    @Published var showGithubConfigSheet = false
+
     private var timer: Timer?
+    private var githubSyncTimer: Timer?
+
+    var isCurrentWorkspaceGitRepo: Bool {
+        FileManager.default.fileExists(atPath: (workspacePath as NSString).appendingPathComponent(".git"))
+    }
+
+    var workspaceHasInstallScript: Bool {
+        FileManager.default.fileExists(atPath: (workspacePath as NSString).appendingPathComponent("install.mjs"))
+    }
 
     init() {
+        let fm = FileManager.default
+        let managedDir = Self.managedWorkspacePath
         let saved = UserDefaults.standard.string(forKey: Self.workspaceDefaultsKey)
-        if let saved, FileManager.default.fileExists(atPath: (saved as NSString).appendingPathComponent("install.mjs")) {
-            self.workspacePath = saved
+        let compiledDefault = (BuildConfig.defaultWorkspacePath as NSString).expandingTildeInPath
+
+        let resolvedWorkspace: String
+        if let saved,
+           !saved.isEmpty,
+           (fm.fileExists(atPath: (saved as NSString).appendingPathComponent("install.mjs")) || saved == managedDir) {
+            resolvedWorkspace = saved
+        } else if fm.fileExists(atPath: (compiledDefault as NSString).appendingPathComponent("install.mjs")) {
+            resolvedWorkspace = compiledDefault
         } else {
-            self.workspacePath = (BuildConfig.defaultWorkspacePath as NSString).expandingTildeInPath
+            resolvedWorkspace = managedDir
         }
+
+        let savedRepo = UserDefaults.standard.string(forKey: Self.githubRepoDefaultsKey)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let savedBranch = UserDefaults.standard.string(forKey: Self.githubBranchDefaultsKey)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        self.workspacePath = resolvedWorkspace
+        self.githubRepo = (savedRepo?.isEmpty == false) ? savedRepo! : BuildConfig.defaultGithubRepo
+        self.githubBranch = (savedBranch?.isEmpty == false) ? savedBranch! : BuildConfig.defaultGithubBranch
+
+        let isGitDir = fm.fileExists(atPath: (resolvedWorkspace as NSString).appendingPathComponent(".git"))
+        if UserDefaults.standard.object(forKey: Self.autoUpdateDefaultsKey) != nil {
+            self.autoUpdateFromGithub = UserDefaults.standard.bool(forKey: Self.autoUpdateDefaultsKey)
+        } else {
+            // 托管目录/另一台电脑默认开启 5 分钟自动更新；本地 .git 开发仓默认关闭防止误覆盖
+            self.autoUpdateFromGithub = !isGitDir
+        }
+
         self.nodePath = Self.resolveNodeExecutable()
+        self.needsBootstrap = !fm.fileExists(atPath: (resolvedWorkspace as NSString).appendingPathComponent("install.mjs"))
+
         startAutoRefreshTimer()
+        restartGithubAutoUpdateTimer()
+
         Task {
             await refreshStatus()
+            if self.autoUpdateFromGithub && !self.isCurrentWorkspaceGitRepo && self.nodePath != nil {
+                try? await Task.sleep(nanoseconds: 1_200_000_000)
+                if self.autoUpdateFromGithub && !self.isCurrentWorkspaceGitRepo && self.activeActionLabel == nil {
+                    await self.syncFromGithub(manual: false, force: false)
+                }
+            }
         }
     }
 
@@ -143,9 +245,56 @@ final class WorkbenchController: ObservableObject {
         }
     }
 
+    func restartGithubAutoUpdateTimer() {
+        githubSyncTimer?.invalidate()
+        githubSyncTimer = nil
+        guard autoUpdateFromGithub else { return }
+        // 每 5 分钟后台自动检查一次 GitHub 更新（即使控制台未聚焦也按时同步）
+        githubSyncTimer = Timer.scheduledTimer(withTimeInterval: Self.autoUpdateIntervalSeconds, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                guard self.autoUpdateFromGithub,
+                      !self.isSyncingGithub,
+                      self.activeActionLabel == nil,
+                      !self.isCurrentWorkspaceGitRepo else { return }
+                await self.syncFromGithub(manual: false, force: false)
+            }
+        }
+    }
+
+    func saveGithubConfig(repo: String, branch: String) {
+        let cleanRepo = repo.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanBranch = branch.trimmingCharacters(in: .whitespacesAndNewlines)
+        githubRepo = cleanRepo.isEmpty ? BuildConfig.defaultGithubRepo : cleanRepo
+        githubBranch = cleanBranch.isEmpty ? BuildConfig.defaultGithubBranch : cleanBranch
+        UserDefaults.standard.set(githubRepo, forKey: Self.githubRepoDefaultsKey)
+        UserDefaults.standard.set(githubBranch, forKey: Self.githubBranchDefaultsKey)
+        githubSyncError = nil
+        githubSyncNote = "已更新云端源：\(githubRepo) (\(githubBranch))"
+    }
+
+    func resetGithubConfig() {
+        saveGithubConfig(repo: BuildConfig.defaultGithubRepo, branch: BuildConfig.defaultGithubBranch)
+    }
+
+    func switchToManagedWorkspace(triggerSyncAfter: Bool = false) {
+        let managed = Self.managedWorkspacePath
+        workspacePath = managed
+        UserDefaults.standard.set(managed, forKey: Self.workspaceDefaultsKey)
+        errorMessage = nil
+        githubSyncError = nil
+        needsBootstrap = !workspaceHasInstallScript
+        Task {
+            await refreshStatus()
+            if triggerSyncAfter {
+                await syncFromGithub(manual: true, force: false)
+            }
+        }
+    }
+
     func chooseWorkspaceDirectory() {
         let panel = NSOpenPanel()
-        panel.title = "选择包含 install.mjs 的项目源码目录"
+        panel.title = "选择项目源码目录（或托管同步目录）"
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = false
@@ -153,10 +302,13 @@ final class WorkbenchController: ObservableObject {
         if panel.runModal() == .OK, let url = panel.url {
             let candidate = url.path
             let scriptPath = (candidate as NSString).appendingPathComponent("install.mjs")
-            if FileManager.default.fileExists(atPath: scriptPath) {
+            let isManaged = candidate == Self.managedWorkspacePath
+            if FileManager.default.fileExists(atPath: scriptPath) || isManaged {
                 workspacePath = candidate
                 UserDefaults.standard.set(candidate, forKey: Self.workspaceDefaultsKey)
                 errorMessage = nil
+                githubSyncError = nil
+                needsBootstrap = !FileManager.default.fileExists(atPath: scriptPath)
                 Task { await refreshStatus() }
             } else {
                 errorMessage = "所选目录未找到 install.mjs：\(candidate)"
@@ -166,6 +318,9 @@ final class WorkbenchController: ObservableObject {
 
     func openInFinder(_ path: String) {
         let expanded = (path as NSString).expandingTildeInPath
+        if !FileManager.default.fileExists(atPath: expanded) {
+            try? FileManager.default.createDirectory(atPath: expanded, withIntermediateDirectories: true)
+        }
         NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: expanded)
     }
 
@@ -180,10 +335,13 @@ final class WorkbenchController: ObservableObject {
         }
         let installScript = (workspacePath as NSString).appendingPathComponent("install.mjs")
         guard FileManager.default.fileExists(atPath: installScript) else {
-            errorMessage = "源码目录不存在 install.mjs：\(workspacePath)，请点击「切换目录」重新指定。"
+            needsBootstrap = true
+            report = nil
+            errorMessage = nil
             return
         }
 
+        needsBootstrap = false
         isRefreshing = true
         defer { isRefreshing = false }
 
@@ -197,9 +355,21 @@ final class WorkbenchController: ObservableObject {
                 let decoded = try JSONDecoder().decode(StatusReport.self, from: data)
                 self.report = decoded
                 self.errorMessage = nil
-                let fmt = DateFormatter()
-                fmt.dateFormat = "HH:mm:ss"
-                self.lastUpdatedText = fmt.string(from: Date())
+                self.lastUpdatedText = Self.currentHms()
+                if let gh = decoded.githubSync {
+                    if let sha = gh.syncedShortSha, !sha.isEmpty {
+                        self.lastGithubCommitShort = sha
+                    }
+                    if let msg = gh.syncedMessage, !msg.isEmpty {
+                        self.lastGithubCommitMessage = msg
+                    }
+                    if let checkedIso = gh.lastCheckedAt, let formatted = Self.formatIsoToHms(checkedIso) {
+                        self.lastGithubCheckText = formatted
+                    }
+                    if let err = gh.lastError, !err.isEmpty {
+                        self.githubSyncError = err
+                    }
+                }
             } catch {
                 self.errorMessage = "解析状态 JSON 失败：\(error.localizedDescription)"
             }
@@ -209,7 +379,191 @@ final class WorkbenchController: ObservableObject {
         }
     }
 
+    func triggerManualGithubSync(force: Bool = false) {
+        if isCurrentWorkspaceGitRepo {
+            let switchConfirmed = confirmDialog(
+                title: "当前目录为本地 Git 开发仓",
+                message: "为防止覆盖未提交的本地代码，禁止向含 .git 的开发目录同步 GitHub。\n\n是否切换到托管同步目录（~/.gemini/antigravity/workbench-source）并立即从 GitHub 拉取部署？",
+                confirmTitle: "切换并立即拉取"
+            )
+            if switchConfirmed {
+                switchToManagedWorkspace(triggerSyncAfter: true)
+            }
+            return
+        }
+        Task {
+            await syncFromGithub(manual: true, force: force)
+        }
+    }
+
+    func syncFromGithub(manual: Bool, force: Bool = false) async {
+        guard !isSyncingGithub && activeActionLabel == nil else { return }
+        if nodePath == nil {
+            nodePath = Self.resolveNodeExecutable()
+        }
+        guard let node = nodePath else {
+            let msg = "未找到可用的 Node.js (>= 22.13.0)，无法从 GitHub 拉取配置。"
+            githubSyncError = msg
+            if manual { errorMessage = msg }
+            return
+        }
+
+        if isCurrentWorkspaceGitRepo {
+            let msg = "本地 .git 开发仓已受保护，自动更新已跳过。"
+            githubSyncNote = msg
+            if manual {
+                commandLog = "[\(Self.currentHms())] \(msg)"
+                showLogs = true
+                selectedLogTab = .command
+            }
+            return
+        }
+
+        isSyncingGithub = true
+        defer { isSyncingGithub = false }
+
+        let stamp = Self.currentHms()
+        let installScript = (workspacePath as NSString).appendingPathComponent("install.mjs")
+        let syncModule = (workspacePath as NSString).appendingPathComponent("core/installer/github-sync.mjs")
+        let useBootstrap = !(FileManager.default.fileExists(atPath: installScript) && FileManager.default.fileExists(atPath: syncModule))
+
+        if manual {
+            activeActionLabel = useBootstrap
+                ? "正在从 GitHub 首次拉取并生成运行环境…"
+                : "正在从 GitHub 检查并热部署更新…"
+            showLogs = true
+            selectedLogTab = .command
+            commandLog = "[\(stamp)] 正在连接 GitHub（\(githubRepo) @ \(githubBranch)）…\n请稍候…"
+        }
+
+        var tmpBootstrapUrl: URL?
+        defer {
+            if let url = tmpBootstrapUrl {
+                try? FileManager.default.removeItem(at: url)
+            }
+            if manual {
+                activeActionLabel = nil
+            }
+        }
+
+        let res: CommandExecResult
+        let cmdPreview: String
+
+        if useBootstrap {
+            guard let scriptData = Data(base64Encoded: BuildConfig.bootstrapScriptBase64) else {
+                let err = "内置冷启动引导脚本损坏，请重新编译控制台。"
+                githubSyncError = err
+                if manual { commandLog = "[\(stamp)] [ERROR] \(err)" }
+                return
+            }
+            let tmpPath = URL(fileURLWithPath: NSTemporaryDirectory())
+                .appendingPathComponent("ag-gh-bootstrap-\(UUID().uuidString).mjs")
+            do {
+                try scriptData.write(to: tmpPath, options: .atomic)
+                tmpBootstrapUrl = tmpPath
+            } catch {
+                let err = "写入临时引导脚本失败：\(error.localizedDescription)"
+                githubSyncError = err
+                if manual { commandLog = "[\(stamp)] [ERROR] \(err)" }
+                return
+            }
+
+            let args = [
+                "--disable-warning=ExperimentalWarning",
+                tmpPath.path,
+                "--repo", githubRepo,
+                "--branch", githubBranch,
+                "--workspace", workspacePath
+            ]
+            cmdPreview = "node <bootstrap-sync.mjs> --repo \(githubRepo) --branch \(githubBranch)"
+            let cwd = FileManager.default.fileExists(atPath: workspacePath) ? workspacePath : NSTemporaryDirectory()
+            res = await Self.runProcess(executable: node, arguments: args, cwd: cwd)
+        } else {
+            var args = [
+                "--disable-warning=ExperimentalWarning",
+                installScript,
+                "sync",
+                "--repo", githubRepo,
+                "--branch", githubBranch,
+                "--workspace", workspacePath
+            ]
+            if force {
+                args.append("--force")
+            }
+            cmdPreview = "node install.mjs sync --repo \(githubRepo) --branch \(githubBranch)\(force ? " --force" : "")"
+            res = await Self.runProcess(executable: node, arguments: args, cwd: workspacePath)
+        }
+
+        let finishStamp = Self.currentHms()
+        lastGithubCheckText = finishStamp
+
+        var parsed: SyncCommandReport?
+        if let data = res.stdout.data(using: .utf8) {
+            parsed = try? JSONDecoder().decode(SyncCommandReport.self, from: data)
+        }
+
+        let modeTag = manual ? "手动" : "自动"
+        if res.exitCode == 0, let p = parsed, p.ok == true {
+            githubSyncError = nil
+            if let sha = p.shortSha, !sha.isEmpty {
+                lastGithubCommitShort = sha
+            }
+            if let msg = p.commitMessage, !msg.isEmpty {
+                lastGithubCommitMessage = msg
+            }
+
+            let status = p.status ?? "up_to_date"
+            let shortSha = p.shortSha ?? lastGithubCommitShort ?? "-"
+            let summaryLine: String
+            switch status {
+            case "updated":
+                summaryLine = "已于 \(finishStamp) \(modeTag)更新至 \(shortSha) 并完成热部署（本机分类卡已保留）"
+                needsBootstrap = false
+            case "deployed_local":
+                summaryLine = "远端无新提交（\(shortSha)），已补齐本地热部署"
+                needsBootstrap = false
+            default:
+                summaryLine = p.notModified == true
+                    ? "已是最新（\(shortSha) · 304 零配额检查）"
+                    : "已是最新（\(shortSha)）"
+            }
+            githubSyncNote = summaryLine
+
+            if manual || status == "updated" || status == "deployed_local" {
+                var combined = "[\(stamp)] $ \(cmdPreview) (exit 0)\n\(summaryLine)\n"
+                if let msg = p.commitMessage, !msg.isEmpty {
+                    combined += "最新提交：\(shortSha) \(msg)\n"
+                }
+                if !res.stdout.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    combined += "\n" + res.stdout.trimmingCharacters(in: .whitespacesAndNewlines) + "\n"
+                }
+                commandLog = combined
+                await refreshStatus()
+            }
+        } else {
+            let errDetail = parsed?.error
+                ?? (!res.stderr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    ? res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+                    : res.stdout.trimmingCharacters(in: .whitespacesAndNewlines))
+            let cleanErr = errDetail.isEmpty ? "同步失败（退出码 \(res.exitCode)）" : errDetail
+            githubSyncError = cleanErr
+            githubSyncNote = "\(modeTag)检查失败（已保留现有运行版本）"
+
+            if manual {
+                var combined = "[\(stamp)] $ \(cmdPreview) (exit \(res.exitCode))\n[ERROR] \(cleanErr)\n"
+                if !res.stderr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    combined += "\n[stderr]\n" + res.stderr.trimmingCharacters(in: .whitespacesAndNewlines) + "\n"
+                }
+                commandLog = combined
+            }
+        }
+    }
+
     func runDeploy() {
+        if needsBootstrap {
+            triggerManualGithubSync(force: false)
+            return
+        }
         Task {
             await executeCliAction(
                 label: "正在同步源码并热部署…",
@@ -258,7 +612,7 @@ final class WorkbenchController: ObservableObject {
     func runUninstall() {
         guard confirmDialog(
             title: "停用后台守护并还原原生界面？",
-            message: "将停止 LaunchAgent 自启服务并移除当前窗口注入（恢复官方英文无主题状态）。user/config.json 个性化配置会保留，随时可点「快速部署」重新启用。",
+            message: "将停止 LaunchAgent 自启服务并移除当前窗口注入（恢复官方英文无主题状态）。user/config.json 个性化配置与分类卡会保留，随时可点「快速部署」重新启用。",
             confirmTitle: "停用并还原"
         ) else { return }
 
@@ -280,11 +634,15 @@ final class WorkbenchController: ObservableObject {
             return CommandExecResult(exitCode: -1, stdout: "", stderr: "Node not found")
         }
         let installScript = (workspacePath as NSString).appendingPathComponent("install.mjs")
+        guard FileManager.default.fileExists(atPath: installScript) else {
+            errorMessage = "尚未拉取源码，请先点击「从 GitHub 更新」。"
+            return CommandExecResult(exitCode: -1, stdout: "", stderr: "install.mjs missing")
+        }
         activeActionLabel = label
         showLogs = true
         selectedLogTab = .command
 
-        let stamp = DateFormatter.localizedString(from: Date(), dateStyle: .none, timeStyle: .medium)
+        let stamp = Self.currentHms()
         commandLog = "[\(stamp)] $ node install.mjs \(subcommandArgs.joined(separator: " "))\n正在执行，请稍候…"
 
         let res = await Self.runProcess(
@@ -327,7 +685,27 @@ final class WorkbenchController: ObservableObject {
         return alert.runModal() == .alertFirstButtonReturn
     }
 
-    // MARK: - Node Discovery & Subprocess Runner
+    // MARK: - Formatting, Node Discovery & Subprocess Runner
+
+    static func currentHms() -> String {
+        let fmt = DateFormatter()
+        fmt.dateFormat = "HH:mm:ss"
+        return fmt.string(from: Date())
+    }
+
+    static func formatIsoToHms(_ iso: String) -> String? {
+        let isoFmt = ISO8601DateFormatter()
+        isoFmt.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        var dt = isoFmt.date(from: iso)
+        if dt == nil {
+            isoFmt.formatOptions = [.withInternetDateTime]
+            dt = isoFmt.date(from: iso)
+        }
+        guard let date = dt else { return nil }
+        let out = DateFormatter()
+        out.dateFormat = "HH:mm:ss"
+        return out.string(from: date)
+    }
 
     nonisolated static func resolveNodeExecutable() -> String? {
         let fm = FileManager.default
@@ -467,6 +845,13 @@ struct DashboardView: View {
         if let err = vm.errorMessage {
             return BannerSummary(color: .red, title: "巡检异常", subtitle: err)
         }
+        if vm.needsBootstrap {
+            return BannerSummary(
+                color: .blue,
+                title: "尚未拉取 GitHub 云端配置与核心源码",
+                subtitle: "点击下方「从 GitHub 更新」即可直接拉取 \(vm.githubRepo) (\(vm.githubBranch)) 并自动生成运行环境"
+            )
+        }
         guard let r = vm.report else {
             return BannerSummary(color: .secondary, title: "正在读取本机状态…", subtitle: "正在连接本地环境与 CDP 端口")
         }
@@ -474,7 +859,7 @@ struct DashboardView: View {
             return BannerSummary(
                 color: .orange,
                 title: "尚未部署运行目录",
-                subtitle: "点击下方「快速部署」即可安装后台守护服务并同步当前源码"
+                subtitle: "点击下方「快速部署」或「从 GitHub 更新」即可安装后台守护服务并同步最新功能"
             )
         }
         if r.antigravity.runningProcesses.isEmpty {
@@ -508,10 +893,11 @@ struct DashboardView: View {
             )
         }
         if r.liveWindow.injected {
+            let syncTag = vm.lastGithubCommitShort.map { " · GitHub \($0)" } ?? ""
             return BannerSummary(
                 color: .green,
                 title: "运行正常 · 本地 CDP 实时注入已生效",
-                subtitle: "客户端 v\(r.antigravity.appVersion ?? "-") · 端口 127.0.0.1:\(r.liveWindow.port.map(String.init) ?? "-") · 源码与运行目录已完全同步"
+                subtitle: "客户端 v\(r.antigravity.appVersion ?? "-") · 端口 127.0.0.1:\(r.liveWindow.port.map(String.init) ?? "-")\(syncTag)"
             )
         }
         return BannerSummary(
@@ -522,9 +908,10 @@ struct DashboardView: View {
     }
 
     var body: some View {
-        VStack(spacing: 14) {
+        VStack(spacing: 12) {
             headerBanner
             cardsGrid
+            githubSyncStrip
             actionToolbar
             if vm.showLogs {
                 logDrawer
@@ -532,7 +919,10 @@ struct DashboardView: View {
             footerBar
         }
         .padding(18)
-        .frame(minWidth: 720, minHeight: vm.showLogs ? 640 : 450)
+        .frame(minWidth: 760, minHeight: vm.showLogs ? 690 : 510)
+        .sheet(isPresented: $vm.showGithubConfigSheet) {
+            GithubConfigSheet(vm: vm)
+        }
     }
 
     private var headerBanner: some View {
@@ -553,7 +943,7 @@ struct DashboardView: View {
 
             Spacer()
 
-            Toggle("自动刷新", isOn: $vm.autoRefresh)
+            Toggle("本地刷新", isOn: $vm.autoRefresh)
                 .toggleStyle(.switch)
                 .controlSize(.small)
                 .font(.system(size: 12))
@@ -629,7 +1019,7 @@ struct DashboardView: View {
                     )
                     InfoRow(
                         label: "Node 运行时",
-                        value: r.map { "v\($0.node.version)\($0.node.sqliteAvailable ? " (SQLite 就绪)" : "")" } ?? "-"
+                        value: r.map { "v\($0.node.version)\($0.node.sqliteAvailable ? " (SQLite 就绪)" : "")" } ?? (vm.nodePath != nil ? "已就绪" : "未检测到")
                     )
                 }
             }
@@ -656,40 +1046,56 @@ struct DashboardView: View {
                         .padding(.top, 2)
                 }
 
-                StatusCard(title: "源码同步与快速部署", icon: "arrow.triangle.2.circlepath.circle") {
+                StatusCard(title: "GitHub 同步与快速部署", icon: "arrow.triangle.2.circlepath.circle") {
                     InfoRow(
-                        label: "同步状态",
+                        label: "云端版本",
                         value: {
+                            if vm.isCurrentWorkspaceGitRepo { return "本地开发仓（已保护）" }
+                            if vm.needsBootstrap { return "待首次拉取" }
+                            if let sha = vm.lastGithubCommitShort {
+                                return "\(sha) · \(vm.githubBranch)"
+                            }
+                            return "尚未检查 (\(vm.githubBranch))"
+                        }(),
+                        valueColor: vm.isCurrentWorkspaceGitRepo ? .orange : (vm.lastGithubCommitShort != nil ? .green : .blue)
+                    )
+                    InfoRow(
+                        label: "本地部署",
+                        value: {
+                            if vm.needsBootstrap { return "拉取后自动生成" }
                             guard let dep = r?.deployment else { return "-" }
                             if !dep.installed { return "待首次部署" }
                             return dep.inSync ? "源码与运行目录一致" : "\(dep.changedCount) 个文件有改动待部署"
                         }(),
                         valueColor: {
+                            if vm.needsBootstrap { return .blue }
                             guard let dep = r?.deployment else { return .secondary }
                             return (dep.installed && dep.inSync) ? .green : .blue
                         }()
                     )
                     InfoRow(
-                        label: "回滚快照",
-                        value: (r?.deployment.rollbackAvailable == true) ? "core.prev 可随时回滚" : "暂无历史备份",
+                        label: "回滚与配置",
+                        value: (r?.deployment.rollbackAvailable == true) ? "core.prev 可回滚 · 保留分类卡" : "仅同步功能 · 保留本机分类卡",
                         valueColor: .secondary
                     )
                     if let changed = r?.deployment.changedFiles, !changed.isEmpty {
                         VStack(alignment: .leading, spacing: 2) {
-                            ForEach(changed.prefix(3)) { item in
+                            ForEach(changed.prefix(2)) { item in
                                 Text("• [\(changeTag(item.status))] \(item.file)")
                                     .font(.system(size: 11, design: .monospaced))
                                     .foregroundColor(.blue)
                                     .lineLimit(1)
                                     .truncationMode(.middle)
                             }
-                            if changed.count > 3 {
-                                Text("…及其他 \(changed.count - 3) 个文件")
+                            if changed.count > 2 {
+                                Text("…及其他 \(changed.count - 2) 个文件")
                                     .font(.system(size: 11))
                                     .foregroundColor(.secondary)
                             }
                         }
                         .padding(.top, 2)
+                    } else if let msg = vm.lastGithubCommitMessage, !msg.isEmpty {
+                        InfoRow(label: "最新提交", value: msg, valueColor: .secondary)
                     } else {
                         InfoRow(label: "源码目录", value: (vm.workspacePath as NSString).abbreviatingWithTildeInPath, valueColor: .secondary)
                     }
@@ -698,8 +1104,100 @@ struct DashboardView: View {
         }
     }
 
+    private var githubSyncStrip: some View {
+        let busy = vm.activeActionLabel != nil || vm.isSyncingGithub
+        return HStack(spacing: 10) {
+            Image(systemName: vm.isSyncingGithub ? "arrow.triangle.2.circlepath" : "icloud.and.arrow.down")
+                .foregroundColor(vm.githubSyncError != nil ? .orange : .accentColor)
+                .font(.system(size: 15, weight: .semibold))
+
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text("GitHub 云端同步")
+                        .font(.system(size: 12.5, weight: .semibold))
+                    Text("\(vm.githubRepo) · \(vm.githubBranch)")
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                Text(githubStripSubtitle)
+                    .font(.system(size: 11))
+                    .foregroundColor(vm.githubSyncError != nil ? .orange : .secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+
+            Spacer()
+
+            Toggle("每5分钟自动更新", isOn: $vm.autoUpdateFromGithub)
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .font(.system(size: 11.5))
+                .disabled(vm.isCurrentWorkspaceGitRepo)
+
+            Button("配置…") {
+                vm.showGithubConfigSheet = true
+            }
+            .controlSize(.small)
+            .disabled(busy)
+
+            if vm.needsBootstrap {
+                Button {
+                    vm.triggerManualGithubSync(force: false)
+                } label: {
+                    Label(vm.isSyncingGithub ? "拉取中…" : "从 GitHub 拉取并生成", systemImage: "icloud.and.arrow.down.fill")
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.regular)
+                .disabled(busy)
+            } else {
+                Button {
+                    vm.triggerManualGithubSync(force: false)
+                } label: {
+                    Label(vm.isSyncingGithub ? "检查中…" : "立即从 GitHub 更新", systemImage: "icloud.and.arrow.down")
+                }
+                .controlSize(.regular)
+                .disabled(busy)
+            }
+        }
+        .padding(.horizontal, 13)
+        .padding(.vertical, 10)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color(nsColor: .controlBackgroundColor))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(
+                    (vm.githubSyncError != nil ? Color.orange : Color.accentColor).opacity(0.28),
+                    lineWidth: 1
+                )
+        )
+    }
+
+    private var githubStripSubtitle: String {
+        if vm.isSyncingGithub {
+            return "正在向 GitHub 检查最新提交并同步核心功能（保留本机分类卡）…"
+        }
+        if vm.isCurrentWorkspaceGitRepo {
+            return "当前为本地 .git 开发仓已保护防误覆盖；点右侧「配置…」可一键切换至云端托管目录"
+        }
+        if let err = vm.githubSyncError, !err.isEmpty {
+            return "上次检查失败（\(vm.lastGithubCheckText)）：\(err)"
+        }
+        if let note = vm.githubSyncNote, !note.isEmpty {
+            return "\(note) · 上次检查 \(vm.lastGithubCheckText)"
+        }
+        if vm.needsBootstrap {
+            return "未检测到本地源码，点击右侧按钮即可直接从 GitHub 拉取并生成运行环境"
+        }
+        let autoDesc = vm.autoUpdateFromGithub ? "每 5 分钟自动检查" : "仅手动更新"
+        return "\(autoDesc) · 上次检查 \(vm.lastGithubCheckText) · 仅同步功能，保留本机分类卡"
+    }
+
     private var actionToolbar: some View {
-        let busy = vm.activeActionLabel != nil
+        let busy = vm.activeActionLabel != nil || vm.isSyncingGithub
         let isClientRunning = vm.report?.antigravity.runningProcesses.isEmpty == false
         let pendingCount = vm.report?.deployment.changedCount ?? 0
         let deployTitle = pendingCount > 0 ? "快速部署更新 (\(pendingCount))" : "快速部署同步"
@@ -713,7 +1211,7 @@ struct DashboardView: View {
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
-            .disabled(busy)
+            .disabled(busy || vm.needsBootstrap)
 
             Button {
                 vm.runRelaunch(force: false)
@@ -721,7 +1219,7 @@ struct DashboardView: View {
                 Label(relaunchTitle, systemImage: "power.circle")
             }
             .controlSize(.large)
-            .disabled(busy)
+            .disabled(busy || vm.needsBootstrap)
 
             Button {
                 vm.runVerifyOnce()
@@ -749,7 +1247,7 @@ struct DashboardView: View {
             .controlSize(.large)
             .disabled(busy || vm.report?.deployment.installed != true)
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, 2)
     }
 
     private var logDrawer: some View {
@@ -779,7 +1277,7 @@ struct DashboardView: View {
                     .textSelection(.enabled)
                     .padding(10)
             }
-            .frame(height: 155)
+            .frame(height: 150)
             .background(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .fill(Color(nsColor: .textBackgroundColor))
@@ -792,7 +1290,7 @@ struct DashboardView: View {
     }
 
     private var footerBar: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 10) {
             Text("源码：\((vm.workspacePath as NSString).abbreviatingWithTildeInPath)")
                 .font(.system(size: 11, design: .monospaced))
                 .foregroundColor(.secondary)
@@ -823,7 +1321,7 @@ struct DashboardView: View {
             }
             .controlSize(.mini)
 
-            Text("更新于 \(vm.lastUpdatedText)")
+            Text("状态 \(vm.lastUpdatedText)")
                 .font(.system(size: 11))
                 .foregroundColor(.secondary)
         }
@@ -874,6 +1372,78 @@ struct DashboardView: View {
         case "modified": return "修改"
         case "deleted": return "移除"
         default: return status
+        }
+    }
+}
+
+struct GithubConfigSheet: View {
+    @ObservedObject var vm: WorkbenchController
+    @State private var draftRepo: String = ""
+    @State private var draftBranch: String = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("GitHub 云端同步设置")
+                .font(.system(size: 15, weight: .semibold))
+
+            Text("控制台将从指定的公开 GitHub 仓库拉取已校验的核心源码并热部署，默认每 5 分钟检查一次（304 零限流配额），仅同步功能代码，绝不覆盖本机分类卡与 user/ 个人配置。")
+                .font(.system(size: 12))
+                .foregroundColor(.secondary)
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("GitHub 仓库（owner/repo）")
+                    .font(.system(size: 12, weight: .medium))
+                TextField("szcorsair/antigravity-workbench", text: $draftRepo)
+                    .textFieldStyle(.roundedBorder)
+
+                Text("跟踪分支")
+                    .font(.system(size: 12, weight: .medium))
+                    .padding(.top, 4)
+                TextField("main", text: $draftBranch)
+                    .textFieldStyle(.roundedBorder)
+            }
+
+            if vm.isCurrentWorkspaceGitRepo {
+                HStack {
+                    Text("当前目录是本地 .git 开发仓，已禁止直接覆盖。")
+                        .font(.system(size: 11.5))
+                        .foregroundColor(.orange)
+                    Spacer()
+                    Button("切换为托管目录") {
+                        vm.saveGithubConfig(repo: draftRepo, branch: draftBranch)
+                        vm.showGithubConfigSheet = false
+                        vm.switchToManagedWorkspace(triggerSyncAfter: false)
+                    }
+                    .controlSize(.small)
+                }
+                .padding(8)
+                .background(
+                    RoundedRectangle(cornerRadius: 8)
+                        .fill(Color.orange.opacity(0.1))
+                )
+            }
+
+            HStack {
+                Button("恢复默认") {
+                    draftRepo = BuildConfig.defaultGithubRepo
+                    draftBranch = BuildConfig.defaultGithubBranch
+                }
+                Spacer()
+                Button("取消") {
+                    vm.showGithubConfigSheet = false
+                }
+                Button("保存") {
+                    vm.saveGithubConfig(repo: draftRepo, branch: draftBranch)
+                    vm.showGithubConfigSheet = false
+                }
+                .buttonStyle(.borderedProminent)
+            }
+        }
+        .padding(18)
+        .frame(width: 440)
+        .onAppear {
+            draftRepo = vm.githubRepo
+            draftBranch = vm.githubBranch
         }
     }
 }

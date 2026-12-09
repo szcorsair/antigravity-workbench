@@ -6,16 +6,16 @@
 - **严禁触碰客户端包体**：
   - 严禁解包、修改、重打包或重签名 `/Applications/Antigravity.app`（含 `~/Applications` 及 `Insiders` 渠道）内的 `app.asar`、二进制文件、`Info.plist` 或派生克隆 `.app` 副本。
   - 严禁修改 `~/.antigravity/argv.json` 写入固定调试端口（如 `9222`/`9223`），避免在系统范围长期暴露固定端口。
-  - 严禁引入远程在线自更新链路（如从外部仓库拉取并执行脚本）。
+  - 后台 CDP 注入守护进程（`core/daemon/`）严禁引入远程在线自更新链路；仅允许本项目桌面控制台与 `install.mjs sync` 从用户指定的本项目 GitHub 仓库（默认 `szcorsair/antigravity-workbench` 的 `main` 分支）拉取已验证的核心源码，并强制经 `core/manifest.json` SHA-256 完整性校验与 `core.prev` 回滚备份后热部署（默认保护目标机 `user/` 个人配置/分类卡与本地 `.git` 开发仓不被覆盖）。
 
 ## 2. 职责分层与桌面控制端边界（状态壳与业务解耦）
 
 - **业务功能层（`core/`、`user/`）**：
   - 所有主题样式（`core/styles/`）、界面汉化（`core/i18n.json`、`core/runtime/60-i18n-engine.js`）、底栏及轮次统计（`core/daemon/protobuf.mjs`、`core/daemon/sqlite-metrics.mjs`、`core/runtime/50-telemetry-ui.js`）与嵌入式设置面板（`core/runtime/75-settings-ui.js`）均只在源码仓库维护。
   - 部署目标固定为 `~/.gemini/antigravity/workbench-theme`，由后台守护服务 `com.antigravity.workbench-theme` 负责连接与重连注入。
-- **macOS 控制端 APP（`macos-app/` -> `Antigravity 控制台.app`）**：
-  - **纯状态与部署壳层**：控制端 APP 仅负责展示客户端/CDP/守护服务/注入状态、检测源码与运行目录差异，并调用本仓库 `install.mjs` 执行快速部署（`install`）、CDP 启动/重启（`relaunch`）、单次重注入（`verify`）、回滚（`rollback`）与停用还原（`uninstall`）。
-  - **禁止内置业务功能**：严禁将主题 CSS、前端注入脚本、词典数据或具体模块功能开关硬编码进 macOS APP，确保后续增改任何业务功能时无需改动或重编译控制端 APP，点按「快速部署」即可同步热生效。
+- **跨平台桌面控制端 APP（`macos-app/` -> `Antigravity 控制台.app`、`windows-app/` -> `Antigravity 控制台.exe`）**：
+  - **纯状态、GitHub 同步与部署壳层**：控制端 APP 仅负责展示客户端/CDP/守护服务/注入/云端同步状态、检测源码与运行目录差异、按手动或 5 分钟周期触发 GitHub 同步（含零预装冷启动引导），并调用本仓库 `install.mjs` 执行同步（`sync`）、快速部署（`install`）、CDP 启动/重启（`relaunch`）、单次重注入（`verify`）、回滚（`rollback`）与停用还原（`uninstall`）。
+  - **禁止内置业务功能**：严禁将主题 CSS、前端注入脚本、词典数据或具体模块功能开关硬编码进控制端 APP，确保后续增改任何业务功能时无需改动或重编译控制端 APP，点按「立即从 GitHub 更新」/「快速部署」或等待 5 分钟自动更新即可同步热生效。
 
 ## 3. 增改功能与快速部署规范
 

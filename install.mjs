@@ -4,6 +4,7 @@
  *
  * Subcommands:
  *   node install.mjs status       [--channel auto|stable|insiders] [--target-dir <dir>]
+ *   node install.mjs sync         [--repo owner/repo] [--branch main] [--workspace <dir>] [--target-dir <dir>] [--check-only] [--force] [--no-deploy] [--allow-git-workspace]
  *   node install.mjs install      [--channel auto|stable|insiders] [--preset codex-pure-white|codex-dark] [--only <features>] [--without <features>] [--minimal] [--with-launcher] [--target-dir <dir>] [--sync-user]
  *   node install.mjs relaunch     [--channel auto|stable|insiders] [--force] [--target-dir <dir>]
  *   node install.mjs doctor       [--channel auto|stable|insiders] [--target-dir <dir>]
@@ -51,6 +52,12 @@ import {
   inspectSystemService,
   uninstallSystemService
 } from './core/installer/service.mjs';
+import {
+  DEFAULT_GITHUB_REPO,
+  DEFAULT_GITHUB_BRANCH,
+  readGithubSyncSummary,
+  syncWorkspaceFromGithub
+} from './core/installer/github-sync.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -109,6 +116,7 @@ async function runDoctor() {
   const env = await detectEnvironment(channel);
   const integrity = verifyCoreIntegrity(targetDir);
   const live = await inspectLiveWindow(env);
+  const githubSync = readGithubSyncSummary(__dirname);
 
   const cdpMissingFlag = !live.reachable && env.cdpStatus === 'missing_opt_in_flag';
   const remediation = cdpMissingFlag ? `node ${JSON.stringify(path.join(targetDir, 'install.mjs'))} relaunch` : null;
@@ -160,6 +168,7 @@ async function runStatus() {
     ? verifyCoreIntegrity(targetDir)
     : { ok: false, reason: 'not_installed', modified: [] };
   const live = await inspectLiveWindow(env);
+  const githubSync = readGithubSyncSummary(__dirname);
 
   let configEnabled = null;
   const userConfigPath = path.join(targetDir, 'user', 'config.json');
@@ -215,7 +224,8 @@ async function runStatus() {
       dictCount: live.state?.dictCount || 0,
       pillMounted: Boolean(live.state?.pillMounted),
       themeMode: live.state?.themeMode || null
-    }
+    },
+    githubSync
   };
 
   console.log(JSON.stringify(statusPayload, null, 2));
@@ -461,6 +471,7 @@ async function runVerify() {
   spawnSync(process.execPath, daemonArgs, { stdio: 'inherit' });
   const env = await detectEnvironment(channel);
   const live = await inspectLiveWindow(env);
+  const githubSync = readGithubSyncSummary(__dirname);
   const cdpStatus = live.reachable ? 'ready' : env.cdpStatus;
   const remediation =
     !live.reachable && cdpStatus === 'missing_opt_in_flag'
@@ -521,6 +532,7 @@ async function runRollback() {
 
   const env = await detectEnvironment('auto');
   const live = await inspectLiveWindow(env);
+  const githubSync = readGithubSyncSummary(__dirname);
   console.log(
     JSON.stringify(
       {
@@ -561,6 +573,34 @@ async function runUninstall() {
   );
 }
 
+async function runSync() {
+  const repo = getArg('--repo', DEFAULT_GITHUB_REPO);
+  const branch = getArg('--branch', DEFAULT_GITHUB_BRANCH);
+  const workspaceDir = path.resolve(getArg('--workspace', __dirname));
+  const defaultTarget = path.join(os.homedir(), '.gemini', 'antigravity', SERVICE_IDS.installDirName);
+  const targetDir = path.resolve(getArg('--target-dir', defaultTarget));
+  const checkOnly = hasFlag('--check-only');
+  const force = hasFlag('--force');
+  const noDeploy = hasFlag('--no-deploy');
+  const allowGitWorkspace = hasFlag('--allow-git-workspace');
+
+  const res = await syncWorkspaceFromGithub({
+    repo,
+    branch,
+    workspaceDir,
+    targetDir,
+    checkOnly,
+    force,
+    noDeploy,
+    allowGitWorkspace
+  });
+  console.log(JSON.stringify(res, null, 2));
+  if (!res.ok) {
+    if (res.error) console.error(`[Sync Error] ${res.error}`);
+    process.exit(res.code === 'git_workspace_protected' ? 3 : 1);
+  }
+}
+
 switch (subcommand) {
   case 'build-manifest': {
     const m = buildManifest(__dirname);
@@ -574,6 +614,9 @@ switch (subcommand) {
   }
   case 'status':
     await runStatus();
+    break;
+  case 'sync':
+    await runSync();
     break;
   case 'doctor':
     await runDoctor();
@@ -608,7 +651,8 @@ switch (subcommand) {
   default:
     console.log(`antigravity-workbench-theme CLI Usage:
   node install.mjs status         [--channel auto|stable|insiders] [--target-dir <dir>]
-  node install.mjs install        [--channel auto|stable|insiders] [--preset codex-pure-white|codex-dark] [--only theme,i18n,metrics,fixes,suggest] [--without <list>] [--minimal] [--with-launcher] [--sync-user]
+  node install.mjs sync           [--repo owner/repo] [--branch main] [--workspace <dir>] [--target-dir <dir>] [--check-only] [--force] [--no-deploy] [--allow-git-workspace]
+  node install.mjs install        [--channel auto|stable|insiders] [--preset codex-pure-white|codex-dark] [--only theme,i18n,metrics,fixes,suggest] [--without <list>] [--minimal] [--with-launcher] [--target-dir <dir>] [--sync-user]
   node install.mjs relaunch       [--channel auto|stable|insiders] [--force]
   node install.mjs doctor         [--channel auto|stable|insiders]
   node install.mjs verify         [--safe-mode] [--channel auto|stable|insiders]

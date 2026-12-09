@@ -226,7 +226,8 @@ int main() {
         "\\"antigravity\\": {\\"channel\\": \\"stable\\", \\"appExists\\": true, \\"appVersion\\": \\"2.36.0\\", \\"cdpStatus\\": \\"ready\\", \\"runningProcesses\\": [{\\"pid\\": 1234, \\"channel\\": \\"stable\\", \\"hasCdpFlag\\": true}], \\"portFile\\": \\"C:\\\\\\\\Users\\\\\\\\Test\\\\\\\\DevToolsActivePort\\", \\"portFileExists\\": true},"
         "\\"daemon\\": {\\"platform\\": \\"win32\\", \\"label\\": \\"AntigravityWorkbenchThemeDaemon\\", \\"autostartMethod\\": \\"schtasks\\", \\"serviceFile\\": \\"C:\\\\\\\\x.vbs\\", \\"installed\\": true, \\"loaded\\": true, \\"running\\": true, \\"pid\\": 5678, \\"state\\": \\"running\\", \\"lastExitCode\\": null, \\"outLog\\": \\"a\\", \\"errLog\\": \\"b\\", \\"outTail\\": \\"hello \\\\u4e2d\\\\u6587\\", \\"errTail\\": \\"\\"},"
         "\\"deployment\\": {\\"workspaceDir\\": \\"C:\\\\\\\\Users\\\\\\\\Test\\\\\\\\src\\", \\"targetDir\\": \\"C:\\\\\\\\Users\\\\\\\\Test\\\\\\\\run\\", \\"workspaceValid\\": true, \\"installed\\": true, \\"rollbackAvailable\\": true, \\"inSync\\": true, \\"changedCount\\": 0, \\"changedFiles\\": [], \\"configEnabled\\": true, \\"targetIntegrityClean\\": true, \\"targetModifiedCount\\": 0},"
-        "\\"liveWindow\\": {\\"reachable\\": true, \\"port\\": 51234, \\"title\\": \\"Antigravity\\", \\"reason\\": null, \\"injected\\": true, \\"version\\": \\"1.4.0-stable-abcd1234\\", \\"dictCount\\": 5400, \\"pillMounted\\": true, \\"themeMode\\": \\"light\\"}"
+        "\\"liveWindow\\": {\\"reachable\\": true, \\"port\\": 51234, \\"title\\": \\"Antigravity\\", \\"reason\\": null, \\"injected\\": true, \\"version\\": \\"1.4.0-stable-abcd1234\\", \\"dictCount\\": 5400, \\"pillMounted\\": true, \\"themeMode\\": \\"light\\"},"
+        "\\"githubSync\\": {\\"repo\\": \\"szcorsair/antigravity-workbench\\", \\"branch\\": \\"main\\", \\"isGitRepo\\": false, \\"syncedCommit\\": \\"9b3eb30123456789\\", \\"syncedShortSha\\": \\"9b3eb30\\", \\"syncedMessage\\": \\"Keep project order\\", \\"syncedAt\\": \\"2026-12-09T03:00:00Z\\", \\"lastCheckedAt\\": \\"2026-12-09T03:05:00Z\\", \\"lastCheckStatus\\": \\"up_to_date\\", \\"lastError\\": null}"
     "}";
 
     StatusReport r;
@@ -238,10 +239,19 @@ int main() {
     assert(r.daemon.autostart_method == "schtasks");
     assert(r.daemon.out_tail == "hello 中文");
     assert(r.live_window.port.has_value() && *r.live_window.port == 51234);
+    assert(r.github_sync.has_value() && r.github_sync->synced_short_sha.value_or("") == "9b3eb30");
+
+    // 1.5 Parse sync command payload
+    SyncCommandReport sr;
+    const std::string sync_json = "{\\"ok\\": true, \\"status\\": \\"updated\\", \\"shortSha\\": \\"9b3eb30\\", \\"commitMessage\\": \\"Fix sync\\", \\"updated\\": true, \\"deployed\\": true, \\"filesSynced\\": 42}";
+    assert(parse_sync_report(sync_json, sr, err));
+    assert(sr.ok && sr.status == "updated" && sr.updated && sr.deployed && sr.files_synced == 42);
 
     // 2. Banner state coverage
     auto b_ok = compute_banner_summary(r, "", "");
     assert(b_ok.tone == Tone::Green);
+    auto b_boot = compute_banner_summary(std::nullopt, "", "", true, "szcorsair/antigravity-workbench", "main");
+    assert(b_boot.tone == Tone::Blue);
     auto b_act = compute_banner_summary(r, "部署中", "");
     assert(b_act.tone == Tone::Blue);
     auto b_err = compute_banner_summary(r, "", "boom");
@@ -273,7 +283,7 @@ int main() {
 
     // 4. Layout non-overlap & bounds verification across window sizes & DPI scales
     const float scales[] = {1.0f, 1.25f, 1.5f, 2.0f};
-    const std::pair<int, int> sizes[] = {{740, 460}, {790, 476}, {790, 668}, {1200, 820}};
+    const std::pair<int, int> sizes[] = {{760, 556}, {810, 568}, {810, 736}, {1200, 820}};
     for (float s : scales) {
         for (auto [bw, bh] : sizes) {
             int cw = static_cast<int>(bw * s);
@@ -282,16 +292,22 @@ int main() {
                 auto L = compute_dashboard_layout(cw, ch, logs, s);
                 assert(L.banner.valid());
                 assert(L.card_client.valid() && L.card_daemon.valid() && L.card_live.valid() && L.card_sync.valid());
+                assert(L.github_strip.valid());
                 assert(!overlaps(L.card_client, L.card_daemon));
                 assert(!overlaps(L.card_client, L.card_live));
                 assert(!overlaps(L.card_daemon, L.card_sync));
                 assert(!overlaps(L.card_live, L.card_sync));
+                assert(!overlaps(L.card_live, L.github_strip));
+                assert(!overlaps(L.card_sync, L.github_strip));
                 assert(!overlaps(L.banner, L.card_client));
                 assert(!overlaps(L.auto_refresh_chk, L.refresh_btn));
+                assert(!overlaps(L.gh_auto_update_chk, L.gh_config_btn));
+                assert(!overlaps(L.gh_config_btn, L.gh_sync_btn));
                 const Rect acts[] = {L.btn_deploy, L.btn_relaunch, L.btn_verify, L.btn_rollback, L.btn_uninstall};
                 for (int i = 0; i < 5; ++i) {
                     assert(acts[i].valid());
                     assert(!overlaps(L.card_live, acts[i]));
+                    assert(!overlaps(L.github_strip, acts[i]));
                     for (int j = i + 1; j < 5; ++j) {
                         assert(!overlaps(acts[i], acts[j]));
                     }

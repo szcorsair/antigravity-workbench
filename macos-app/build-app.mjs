@@ -27,6 +27,8 @@ function getFlagValue(flag, fallback) {
   return idx !== -1 && idx + 1 < args.length ? args[idx + 1] : fallback;
 }
 const defaultWorkspacePath = getFlagValue('--default-workspace', ROOT_DIR);
+const defaultGithubRepo = getFlagValue('--default-repo', 'szcorsair/antigravity-workbench');
+const defaultGithubBranch = getFlagValue('--default-branch', 'main');
 
 const APP_DISPLAY_NAME = 'Antigravity 控制台';
 const EXEC_NAME = 'AntigravityControl';
@@ -133,10 +135,18 @@ try {
   fs.mkdirSync(macosDir, { recursive: true });
   fs.mkdirSync(resourcesDir, { recursive: true });
 
+  const bootstrapScriptPath = path.join(ROOT_DIR, 'core', 'installer', 'bootstrap-sync.mjs');
+  const bootstrapScriptBase64 = fs.readFileSync(bootstrapScriptPath).toString('base64');
   const buildConfigSwift = path.join(tmpBuildDir, 'BuildConfig.swift');
   fs.writeFileSync(
     buildConfigSwift,
-    `enum BuildConfig {\n    static let defaultWorkspacePath = ${JSON.stringify(defaultWorkspacePath)}\n}\n`,
+    `enum BuildConfig {
+    static let defaultWorkspacePath = ${JSON.stringify(defaultWorkspacePath)}
+    static let defaultGithubRepo = ${JSON.stringify(defaultGithubRepo)}
+    static let defaultGithubBranch = ${JSON.stringify(defaultGithubBranch)}
+    static let bootstrapScriptBase64 = ${JSON.stringify(bootstrapScriptBase64)}
+}
+`,
     'utf8'
   );
 

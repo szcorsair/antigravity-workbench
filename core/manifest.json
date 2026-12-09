@@ -52,6 +52,10 @@
       "sha256": "058cc108af890da13103cbfe0019aa0d8a891a65bfc254e4a8dfbe7e9bb40d4a",
       "bytes": 475980
     },
+    "installer/bootstrap-sync.mjs": {
+      "sha256": "558220cf56689d66d93724714a52335a9747147658b4e207e75d1ef02eac08a3",
+      "bytes": 13323
+    },
     "installer/cdp-launch.mjs": {
       "sha256": "b1c10022f9d695128b795ae061a9e68fc884a787db9303f55acfc74f12545e12",
       "bytes": 31367
@@ -63,6 +67,10 @@
     "installer/features.mjs": {
       "sha256": "a882ce851fd51c26984f64c688fe9c52e099f640e6914f79c216e3c70315fec5",
       "bytes": 6304
+    },
+    "installer/github-sync.mjs": {
+      "sha256": "786da40fd22af12be37f42477aae9d87b2a108848a36f633637777329fa25d12",
+      "bytes": 29920
     },
     "installer/manifest.mjs": {
       "sha256": "f16adf526e3098a8ffa91038f7616cd30eebf70add5cff38c8c80117b8a1c006",

@@ -462,6 +462,35 @@ struct LiveWindowStatus {
     std::optional<std::string> theme_mode;
 };
 
+struct GithubSyncStatus {
+    std::string repo;
+    std::string branch;
+    bool is_git_repo = false;
+    std::optional<std::string> synced_commit;
+    std::optional<std::string> synced_short_sha;
+    std::optional<std::string> synced_message;
+    std::optional<std::string> synced_at;
+    std::optional<std::string> last_checked_at;
+    std::optional<std::string> last_check_status;
+    std::optional<std::string> last_error;
+};
+
+struct SyncCommandReport {
+    bool ok = false;
+    std::string status;
+    std::string code;
+    std::string repo;
+    std::string branch;
+    std::optional<std::string> commit;
+    std::optional<std::string> short_sha;
+    std::optional<std::string> commit_message;
+    bool not_modified = false;
+    bool updated = false;
+    bool deployed = false;
+    int files_synced = 0;
+    std::optional<std::string> error;
+};
+
 struct StatusReport {
     bool ok = false;
     std::string timestamp;
@@ -470,6 +499,7 @@ struct StatusReport {
     DaemonStatus daemon;
     DeploymentStatus deployment;
     LiveWindowStatus live_window;
+    std::optional<GithubSyncStatus> github_sync;
 };
 
 inline bool parse_status_report(const std::string& raw_json, StatusReport& out, std::string& err) {
@@ -565,6 +595,47 @@ inline bool parse_status_report(const std::string& raw_json, StatusReport& out, 
     r.live_window.pill_mounted = lw_j->get("pillMounted") ? lw_j->get("pillMounted")->as_bool(false) : false;
     r.live_window.theme_mode = lw_j->get("themeMode") ? lw_j->get("themeMode")->as_opt_string() : std::nullopt;
 
+    if (const auto* gh_j = root.get("githubSync"); gh_j && gh_j->is_object()) {
+        GithubSyncStatus gh;
+        gh.repo = gh_j->get("repo") ? gh_j->get("repo")->as_string() : "";
+        gh.branch = gh_j->get("branch") ? gh_j->get("branch")->as_string() : "";
+        gh.is_git_repo = gh_j->get("isGitRepo") ? gh_j->get("isGitRepo")->as_bool(false) : false;
+        gh.synced_commit = gh_j->get("syncedCommit") ? gh_j->get("syncedCommit")->as_opt_string() : std::nullopt;
+        gh.synced_short_sha = gh_j->get("syncedShortSha") ? gh_j->get("syncedShortSha")->as_opt_string() : std::nullopt;
+        gh.synced_message = gh_j->get("syncedMessage") ? gh_j->get("syncedMessage")->as_opt_string() : std::nullopt;
+        gh.synced_at = gh_j->get("syncedAt") ? gh_j->get("syncedAt")->as_opt_string() : std::nullopt;
+        gh.last_checked_at = gh_j->get("lastCheckedAt") ? gh_j->get("lastCheckedAt")->as_opt_string() : std::nullopt;
+        gh.last_check_status = gh_j->get("lastCheckStatus") ? gh_j->get("lastCheckStatus")->as_opt_string() : std::nullopt;
+        gh.last_error = gh_j->get("lastError") ? gh_j->get("lastError")->as_opt_string() : std::nullopt;
+        r.github_sync = std::move(gh);
+    }
+
+    out = std::move(r);
+    return true;
+}
+
+inline bool parse_sync_report(const std::string& raw_json, SyncCommandReport& out, std::string& err) {
+    JsonValue root;
+    JsonParser parser(raw_json);
+    if (!parser.parse(root, err)) return false;
+    if (!root.is_object()) {
+        err = "sync root is not a JSON object";
+        return false;
+    }
+    SyncCommandReport r;
+    r.ok = root.get("ok") ? root.get("ok")->as_bool(false) : false;
+    r.status = root.get("status") ? root.get("status")->as_string() : "";
+    r.code = root.get("code") ? root.get("code")->as_string() : "";
+    r.repo = root.get("repo") ? root.get("repo")->as_string() : "";
+    r.branch = root.get("branch") ? root.get("branch")->as_string() : "";
+    r.commit = root.get("commit") ? root.get("commit")->as_opt_string() : std::nullopt;
+    r.short_sha = root.get("shortSha") ? root.get("shortSha")->as_opt_string() : std::nullopt;
+    r.commit_message = root.get("commitMessage") ? root.get("commitMessage")->as_opt_string() : std::nullopt;
+    r.not_modified = root.get("notModified") ? root.get("notModified")->as_bool(false) : false;
+    r.updated = root.get("updated") ? root.get("updated")->as_bool(false) : false;
+    r.deployed = root.get("deployed") ? root.get("deployed")->as_bool(false) : false;
+    r.files_synced = root.get("filesSynced") ? root.get("filesSynced")->as_int(0) : 0;
+    r.error = root.get("error") ? root.get("error")->as_opt_string() : std::nullopt;
     out = std::move(r);
     return true;
 }
@@ -580,12 +651,23 @@ struct BannerSummary {
 inline BannerSummary compute_banner_summary(
     const std::optional<StatusReport>& report,
     const std::string& active_action_label,
-    const std::string& error_message) {
+    const std::string& error_message,
+    bool needs_bootstrap = false,
+    const std::string& github_repo = "",
+    const std::string& github_branch = "") {
     if (!active_action_label.empty()) {
         return {Tone::Blue, active_action_label, "正在执行后台命令，完成后将自动刷新状态"};
     }
     if (!error_message.empty()) {
         return {Tone::Red, "巡检异常", error_message};
+    }
+    if (needs_bootstrap) {
+        std::string src = github_repo.empty() ? "GitHub 仓库" : (github_repo + " (" + (github_branch.empty() ? "main" : github_branch) + ")");
+        return {
+            Tone::Blue,
+            "尚未拉取 GitHub 云端配置与核心源码",
+            "点击下方「从 GitHub 拉取并生成」即可直接拉取 " + src + " 并自动生成运行环境"
+        };
     }
     if (!report.has_value()) {
         return {Tone::Neutral, "正在读取本机状态…", "正在连接本地环境与 CDP 端口"};
@@ -795,6 +877,11 @@ struct DashboardLayout {
     Rect card_live;
     Rect card_sync;
 
+    Rect github_strip;
+    Rect gh_auto_update_chk;
+    Rect gh_config_btn;
+    Rect gh_sync_btn;
+
     Rect btn_deploy;
     Rect btn_relaunch;
     Rect btn_verify;
@@ -862,7 +949,22 @@ inline DashboardLayout compute_dashboard_layout(int client_w, int client_h, bool
 
     L.card_live = {pad, y, card_w, card_h};
     L.card_sync = {pad + card_w + gap, y, card_w_right, card_h};
-    y += card_h + sc(14);
+    y += card_h + gap;
+
+    // 2.5 GitHub Cloud Sync Strip
+    const int gh_h = sc(52);
+    L.github_strip = {pad, y, content_w, gh_h};
+    const int gh_btn_h = sc(28);
+    const int gh_sync_w = sc(146);
+    const int gh_cfg_w = sc(58);
+    const int gh_chk_w = sc(126);
+    const int gh_chk_h = sc(24);
+    const int gh_btn_y = L.github_strip.y + (gh_h - gh_btn_h) / 2;
+    int gx = L.github_strip.right() - sc(12);
+    L.gh_sync_btn = {gx - gh_sync_w, gh_btn_y, gh_sync_w, gh_btn_h}; gx -= gh_sync_w + sc(8);
+    L.gh_config_btn = {gx - gh_cfg_w, gh_btn_y, gh_cfg_w, gh_btn_h}; gx -= gh_cfg_w + sc(10);
+    L.gh_auto_update_chk = {gx - gh_chk_w, L.github_strip.y + (gh_h - gh_chk_h) / 2, gh_chk_w, gh_chk_h};
+    y = L.github_strip.bottom() + gap;
 
     // 3. Action Toolbar (5 buttons: 3 left, 2 right)
     const int act_h = sc(36);
