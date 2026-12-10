@@ -1,24 +1,22 @@
 #!/usr/bin/env node
 /**
- * macos-app/pack-release.mjs — Build Self-Contained macOS Apple Silicon Release Archive
+ * macos-app/pack-release.mjs — Build Clean macOS Apple Silicon DMG Installer
  *
  * Produces:
- *   dist/antigravity-workbench-macos-arm64-v<version>.zip
+ *   dist/Antigravity-Workbench-arm64-v<version>.dmg
  *
- * Includes:
- *   - Full CDP core + user config + install.mjs + install-mac.sh
- *   - Prebuilt dist/Antigravity 控制台.app (arm64, zero Xcode required on target Mac)
+ * Includes ONLY:
+ *   - Prebuilt Antigravity 控制台.app (arm64, embeds cold-start GitHub bootstrapper + 5-min auto-sync)
+ *   - /Applications symlink for standard drag-to-install UX
  *
  * Options:
- *   --with-local-user   Bundle ~/.gemini/antigravity/workbench-theme/user/* into archive user/
- *                       without modifying repository tracked user/ defaults
- *   --skip-build        Reuse existing dist/Antigravity 控制台.app instead of rebuilding
+ *   --skip-build   Reuse existing dist/Antigravity 控制台.app instead of rebuilding
  */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { buildManifest, verifyCoreIntegrity } from '../core/installer/manifest.mjs';
 
@@ -26,21 +24,21 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
 
 if (process.platform !== 'darwin') {
-  console.error('[ERROR] macOS release archive can only be built on macOS (darwin).');
+  console.error('[ERROR] macOS DMG release can only be built on macOS (darwin).');
   process.exit(1);
 }
 
 const args = process.argv.slice(2);
-const withLocalUser = args.includes('--with-local-user');
 const skipBuild = args.includes('--skip-build');
 
 const APP_DISPLAY_NAME = 'Antigravity 控制台.app';
 const pkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8'));
-const version = pkg.version || '1.4.0';
-const bundleName = `antigravity-workbench-macos-arm64-v${version}`;
+const version = pkg.version || '1.5.0';
+const dmgName = `Antigravity-Workbench-arm64-v${version}.dmg`;
+const volName = `Antigravity 控制台 v${version}`;
 const distDir = path.join(ROOT_DIR, 'dist');
 const distAppPath = path.join(distDir, APP_DISPLAY_NAME);
-const outZipPath = path.join(distDir, `${bundleName}.zip`);
+const outDmgPath = path.join(distDir, dmgName);
 
 const manifest = buildManifest(ROOT_DIR);
 const preCheck = verifyCoreIntegrity(ROOT_DIR);
@@ -49,24 +47,21 @@ if (!preCheck.ok) {
   process.exit(1);
 }
 
-const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-mac-release-'));
-const stageDir = path.join(tmpDir, bundleName);
-const verifyDir = path.join(tmpDir, 'verify');
-const releaseAppSource = skipBuild ? distAppPath : path.join(tmpDir, 'built-app', APP_DISPLAY_NAME);
-
-function stripDsStore(dir) {
-  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-    const full = path.join(dir, entry.name);
-    if (entry.name === '.DS_Store') {
-      fs.rmSync(full, { force: true });
-    } else if (entry.isDirectory()) {
-      stripDsStore(full);
-    }
-  }
-}
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-mac-dmg-'));
+const dmgStageDir = path.join(tmpDir, 'dmg-root');
+const verifyMountDir = path.join(tmpDir, 'verify-mount');
+const stagedAppPath = path.join(dmgStageDir, APP_DISPLAY_NAME);
+let mounted = false;
 
 try {
-  if (!skipBuild) {
+  fs.mkdirSync(dmgStageDir, { recursive: true });
+
+  if (skipBuild) {
+    if (!fs.existsSync(distAppPath)) {
+      throw new Error(`--skip-build specified, but missing built app bundle: ${distAppPath}`);
+    }
+    execFileSync('/usr/bin/ditto', [distAppPath, stagedAppPath], { stdio: 'inherit' });
+  } else {
     execFileSync(
       process.execPath,
       [
@@ -75,107 +70,87 @@ try {
         '--default-workspace',
         '~/.gemini/antigravity/workbench-source',
         '--out',
-        releaseAppSource
+        stagedAppPath
       ],
       { cwd: ROOT_DIR, stdio: 'inherit' }
     );
   }
 
-  if (!fs.existsSync(releaseAppSource)) {
-    throw new Error(`Missing built app bundle: ${releaseAppSource}`);
+  if (!fs.existsSync(stagedAppPath)) {
+    throw new Error(`Missing built app bundle: ${stagedAppPath}`);
   }
 
-  fs.mkdirSync(stageDir, { recursive: true });
-
-  const includeItems = [
-    'LICENSE',
-    'package.json',
-    'AGENTS.md',
-    'README.md',
-    'install.mjs',
-    'install-mac.sh',
-    'core',
-    'user',
-    'macos-app'
-  ];
-
-  for (const item of includeItems) {
-    const src = path.join(ROOT_DIR, item);
-    if (!fs.existsSync(src)) continue;
-    execFileSync('/usr/bin/ditto', [src, path.join(stageDir, item)], { stdio: 'inherit' });
-  }
-
-  let bundledLocalUserFiles = [];
-  if (withLocalUser) {
-    const localUserDir = path.join(os.homedir(), '.gemini', 'antigravity', 'workbench-theme', 'user');
-    if (!fs.existsSync(localUserDir)) {
-      throw new Error(`--with-local-user specified, but local user dir does not exist: ${localUserDir}`);
-    }
-    const stageUserDir = path.join(stageDir, 'user');
-    fs.mkdirSync(stageUserDir, { recursive: true });
-    for (const file of ['config.json', 'custom.css', 'custom.js', 'i18n.override.json']) {
-      const src = path.join(localUserDir, file);
-      if (fs.existsSync(src)) {
-        fs.copyFileSync(src, path.join(stageUserDir, file));
-        bundledLocalUserFiles.push(file);
-      }
-    }
-  }
-
-  const stageAppPath = path.join(stageDir, APP_DISPLAY_NAME);
-  execFileSync('/usr/bin/ditto', [releaseAppSource, stageAppPath], { stdio: 'inherit' });
-
-  const stageInstallSh = path.join(stageDir, 'install-mac.sh');
-  if (fs.existsSync(stageInstallSh)) {
-    fs.chmodSync(stageInstallSh, 0o755);
-  }
-
-  stripDsStore(stageDir);
+  // Standard macOS drag-to-Applications symlink
+  fs.symlinkSync('/Applications', path.join(dmgStageDir, 'Applications'));
 
   fs.mkdirSync(distDir, { recursive: true });
-  fs.rmSync(outZipPath, { force: true });
+  fs.rmSync(outDmgPath, { force: true });
 
-  // Use macOS ditto to preserve Mach-O permissions, symlinks, and ad-hoc code signature
-  execFileSync('/usr/bin/ditto', ['-c', '-k', '--norsrc', '--keepParent', stageDir, outZipPath], {
-    stdio: 'inherit'
-  });
+  execFileSync(
+    '/usr/bin/hdiutil',
+    [
+      'create',
+      '-volname',
+      volName,
+      '-srcfolder',
+      dmgStageDir,
+      '-ov',
+      '-format',
+      'UDZO',
+      '-imagekey',
+      'zlib-level=9',
+      outDmgPath
+    ],
+    { stdio: 'inherit' }
+  );
 
-  // Round-trip verification: unpack zip and verify core SHA-256 + App code signature + shell syntax
-  fs.mkdirSync(verifyDir, { recursive: true });
-  execFileSync('/usr/bin/ditto', ['-x', '-k', outZipPath, verifyDir], { stdio: 'inherit' });
+  // Round-trip verification: verify DMG checksum, mount read-only, verify app signature & Applications symlink
+  execFileSync('/usr/bin/hdiutil', ['verify', outDmgPath], { stdio: 'inherit' });
 
-  const unpackedRoot = path.join(verifyDir, bundleName);
-  const integrity = verifyCoreIntegrity(unpackedRoot);
-  if (!integrity.ok) {
-    throw new Error(`Unpacked archive core integrity check failed: ${JSON.stringify(integrity.modified)}`);
+  fs.mkdirSync(verifyMountDir, { recursive: true });
+  execFileSync(
+    '/usr/bin/hdiutil',
+    ['attach', '-nobrowse', '-readonly', '-mountpoint', verifyMountDir, outDmgPath],
+    { stdio: 'inherit' }
+  );
+  mounted = true;
+
+  const mountedApp = path.join(verifyMountDir, APP_DISPLAY_NAME);
+  if (!fs.existsSync(mountedApp)) {
+    throw new Error(`Mounted DMG missing ${APP_DISPLAY_NAME}`);
+  }
+  execFileSync('/usr/bin/codesign', ['--verify', '--deep', '--strict', mountedApp], { stdio: 'inherit' });
+
+  const appsLink = path.join(verifyMountDir, 'Applications');
+  const linkTarget = fs.readlinkSync(appsLink);
+  if (linkTarget !== '/Applications') {
+    throw new Error(`Unexpected Applications symlink target in DMG: ${linkTarget}`);
   }
 
-  const unpackedApp = path.join(unpackedRoot, APP_DISPLAY_NAME);
-  execFileSync('/usr/bin/codesign', ['--verify', '--deep', '--strict', unpackedApp], { stdio: 'inherit' });
+  execFileSync('/usr/bin/hdiutil', ['detach', verifyMountDir], { stdio: 'inherit' });
+  mounted = false;
 
-  const unpackedInstallSh = path.join(unpackedRoot, 'install-mac.sh');
-  execFileSync('/bin/bash', ['-n', unpackedInstallSh], { stdio: 'inherit' });
-
-  const zipStat = fs.statSync(outZipPath);
-  const zipSha256 = crypto.createHash('sha256').update(fs.readFileSync(outZipPath)).digest('hex');
+  const dmgStat = fs.statSync(outDmgPath);
+  const dmgSha256 = crypto.createHash('sha256').update(fs.readFileSync(outDmgPath)).digest('hex');
 
   console.log(
     JSON.stringify(
       {
         ok: true,
-        zipPath: outZipPath,
-        bytes: zipStat.size,
-        sha256: zipSha256,
+        dmgPath: outDmgPath,
+        bytes: dmgStat.size,
+        sha256: dmgSha256,
         version: manifest.version,
-        filesVerified: Object.keys(manifest.files).length,
-        withLocalUser,
-        bundledLocalUserFiles,
-        appVerified: true
+        appVerified: true,
+        applicationsLinkVerified: true
       },
       null,
       2
     )
   );
 } finally {
+  if (mounted) {
+    spawnSync('/usr/bin/hdiutil', ['detach', '-force', verifyMountDir], { stdio: 'ignore' });
+  }
   fs.rmSync(tmpDir, { recursive: true, force: true });
 }

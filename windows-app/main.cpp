@@ -21,6 +21,7 @@
 #include <dwmapi.h>
 #include <gdiplus.h>
 #include <shellapi.h>
+#include <shlobj.h>
 #include <shobjidl.h>
 
 #include <algorithm>
@@ -80,7 +81,8 @@ enum ControlId : int {
     kIdToggleLogs = 1016,
     kIdGhAutoUpdate = 1017,
     kIdGhConfig = 1018,
-    kIdGhSync = 1019
+    kIdGhSync = 1019,
+    kIdInstallSelf = 1020
 };
 
 enum class ButtonStyle {
@@ -183,14 +185,75 @@ std::string expand_workspace_template(const std::string& raw) {
     return s;
 }
 
-std::string get_exe_dir() {
+std::string get_exe_path() {
     wchar_t buf[MAX_PATH * 4]{};
     DWORD len = GetModuleFileNameW(nullptr, buf, static_cast<DWORD>(std::size(buf)));
     if (len == 0) return "";
-    std::wstring full(buf, len);
-    auto pos = full.find_last_of(L"\\/");
-    if (pos == std::wstring::npos) return "";
-    return wide_to_utf8(full.substr(0, pos));
+    return wide_to_utf8(std::wstring(buf, len));
+}
+
+std::string get_exe_dir() {
+    std::string full = get_exe_path();
+    auto pos = full.find_last_of("\\/");
+    if (pos == std::string::npos) return "";
+    return full.substr(0, pos);
+}
+
+std::string normalize_win_path_cmp(const std::string& s) {
+    std::string r = s;
+    for (char& c : r) {
+        if (c == '/') c = '\\';
+        else if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    }
+    while (r.size() > 3 && r.back() == '\\') r.pop_back();
+    return r;
+}
+
+std::string get_installed_exe_path() {
+    std::string local_app_data = get_env_utf8(L"LOCALAPPDATA");
+    if (local_app_data.empty()) return "";
+    return join_path(join_path(local_app_data, "Programs\\Antigravity 控制台"), "Antigravity 控制台.exe");
+}
+
+bool is_running_from_installed_location() {
+    std::string cur = get_exe_path();
+    std::string dst = get_installed_exe_path();
+    if (cur.empty() || dst.empty()) return true;
+    return normalize_win_path_cmp(cur) == normalize_win_path_cmp(dst);
+}
+
+bool create_windows_shortcut(
+    const std::wstring& lnk_path,
+    const std::wstring& target_path,
+    const std::wstring& working_dir,
+    const std::wstring& description) {
+    IShellLinkW* psl = nullptr;
+    HRESULT hr = CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&psl));
+    if (FAILED(hr) || !psl) return false;
+
+    psl->SetPath(target_path.c_str());
+    if (!working_dir.empty()) psl->SetWorkingDirectory(working_dir.c_str());
+    psl->SetIconLocation(target_path.c_str(), 0);
+    if (!description.empty()) psl->SetDescription(description.c_str());
+
+    IPersistFile* ppf = nullptr;
+    hr = psl->QueryInterface(IID_PPV_ARGS(&ppf));
+    bool ok = false;
+    if (SUCCEEDED(hr) && ppf) {
+        hr = ppf->Save(lnk_path.c_str(), TRUE);
+        ok = SUCCEEDED(hr);
+        ppf->Release();
+    }
+    psl->Release();
+    return ok;
+}
+
+std::wstring get_known_csidl_dir(int csidl) {
+    wchar_t buf[MAX_PATH]{};
+    if (SUCCEEDED(SHGetFolderPathW(nullptr, csidl, nullptr, SHGFP_TYPE_CURRENT, buf))) {
+        return std::wstring(buf);
+    }
+    return L"";
 }
 
 std::string read_registry_string(const wchar_t* value_name) {
@@ -656,6 +719,7 @@ struct ActionPayload {
     std::string stamp;
     bool is_relaunch = false;
     bool is_force_relaunch = false;
+    bool is_auto_post_bootstrap = false;
     CommandExecResult result;
 };
 
@@ -882,6 +946,9 @@ public:
     std::optional<StatusReport> report;
     std::string error_message;
     bool needs_bootstrap = false;
+    bool pending_auto_relaunch_after_bootstrap = false;
+    bool show_self_install_btn = false;
+    HANDLE* singleton_mutex_ptr = nullptr;
     std::string active_action_label;
     std::string command_log =
         "就绪。支持直接从 GitHub 拉取已验证核心源码并热部署（保留每台电脑独立的分类卡与个人开关）。";
@@ -929,6 +996,7 @@ public:
     HWND hTabErr = nullptr;
     HWND hBtnCollapseLog = nullptr;
     HWND hLogEdit = nullptr;
+    HWND hBtnInstallSelf = nullptr;
     HWND hBtnChooseDir = nullptr;
     HWND hBtnOpenSrc = nullptr;
     HWND hBtnOpenTarget = nullptr;
@@ -943,6 +1011,7 @@ public:
         workspace_path = resolve_initial_workspace();
         node_path = resolve_node_executable();
         needs_bootstrap = !file_exists_utf8(join_path(workspace_path, "install.mjs"));
+        show_self_install_btn = !is_running_from_installed_location();
 
         std::string saved_repo = trim_copy(read_registry_string(kRegGithubRepoValue));
         std::string saved_branch = trim_copy(read_registry_string(kRegGithubBranchValue));
@@ -1098,6 +1167,7 @@ public:
         );
         SendMessageW(hLogEdit, EM_SETLIMITTEXT, 256 * 1024, 0);
 
+        hBtnInstallSelf = create_owner_btn(kIdInstallSelf, "安装到本机", ButtonStyle::Secondary);
         hBtnChooseDir = create_owner_btn(kIdChooseDir, "切换目录…", ButtonStyle::Secondary);
         hBtnOpenSrc = create_owner_btn(kIdOpenSrc, "打开源码", ButtonStyle::Secondary);
         hBtnOpenTarget = create_owner_btn(kIdOpenTarget, "打开运行目录", ButtonStyle::Secondary);
@@ -1118,7 +1188,13 @@ public:
     void apply_layout() {
         RECT cr{};
         GetClientRect(hwnd, &cr);
-        layout = compute_dashboard_layout(cr.right - cr.left, cr.bottom - cr.top, show_logs, dpi_scale);
+        layout = compute_dashboard_layout(
+            cr.right - cr.left,
+            cr.bottom - cr.top,
+            show_logs,
+            dpi_scale,
+            show_self_install_btn
+        );
 
         move_ctrl(hAutoRefresh, layout.auto_refresh_chk, true);
         move_ctrl(hBtnRefresh, layout.refresh_btn, true);
@@ -1139,6 +1215,7 @@ public:
         move_ctrl(hBtnCollapseLog, layout.log_collapse_btn, show_logs);
         move_ctrl(hLogEdit, layout.log_edit, show_logs);
 
+        move_ctrl(hBtnInstallSelf, layout.footer_install_btn, show_self_install_btn);
         move_ctrl(hBtnChooseDir, layout.footer_choose_btn, true);
         move_ctrl(hBtnOpenSrc, layout.footer_open_src_btn, true);
         bool has_target = report.has_value() && !report->deployment.target_dir.empty();
@@ -1235,9 +1312,10 @@ public:
         EnableWindow(hBtnVerify, (!busy && installed) ? TRUE : FALSE);
         EnableWindow(hBtnRollback, (!busy && rollback_ok) ? TRUE : FALSE);
         EnableWindow(hBtnUninstall, (!busy && installed) ? TRUE : FALSE);
+        EnableWindow(hBtnInstallSelf, !busy ? TRUE : FALSE);
         EnableWindow(hBtnChooseDir, !busy ? TRUE : FALSE);
 
-        for (HWND b : {hBtnRefresh, hBtnGhConfig, hBtnGhSync, hBtnDeploy, hBtnRelaunch, hBtnVerify, hBtnRollback, hBtnUninstall, hTabCmd, hTabOut, hTabErr, hBtnToggleLogs}) {
+        for (HWND b : {hBtnRefresh, hBtnGhConfig, hBtnGhSync, hBtnDeploy, hBtnRelaunch, hBtnVerify, hBtnRollback, hBtnUninstall, hTabCmd, hTabOut, hTabErr, hBtnInstallSelf, hBtnToggleLogs}) {
             if (b) InvalidateRect(b, nullptr, FALSE);
         }
     }
@@ -1331,6 +1409,9 @@ public:
 
         is_syncing_github = true;
         std::string stamp = current_time_hms();
+        if (use_bootstrap) {
+            github_sync_note = "正在首次从 GitHub 拉取并初始化运行环境…";
+        }
         if (manual) {
             active_action_label = use_bootstrap
                 ? "正在从 GitHub 首次拉取并生成运行环境…"
@@ -1450,6 +1531,9 @@ public:
                 if (!out_t.empty()) combined += "\n" + out_t + "\n";
                 command_log = std::move(combined);
                 refresh_log_box();
+                if (guard->used_bootstrap && (parsed.status == "updated" || parsed.status == "deployed_local")) {
+                    pending_auto_relaunch_after_bootstrap = true;
+                }
                 trigger_refresh_status();
             }
         } else {
@@ -1568,13 +1652,22 @@ public:
             refresh_log_box();
         }
         InvalidateRect(hwnd, nullptr, FALSE);
+
+        if (pending_auto_relaunch_after_bootstrap && report.has_value()) {
+            pending_auto_relaunch_after_bootstrap = false;
+            if (report->antigravity.app_exists && !report->live_window.reachable &&
+                active_action_label.empty() && !is_syncing_github) {
+                run_cli_action("首次初始化完成，正在以 CDP 模式启动/重启客户端…", {"relaunch"}, true, false, true);
+            }
+        }
     }
 
     void run_cli_action(
         const std::string& label,
         std::vector<std::string> sub_args,
         bool is_relaunch = false,
-        bool is_force_relaunch = false) {
+        bool is_force_relaunch = false,
+        bool is_auto_post_bootstrap = false) {
         if (!active_action_label.empty() || shutting_down.load()) return;
         if (node_path.empty()) {
             node_path = resolve_node_executable();
@@ -1611,12 +1704,13 @@ public:
         std::string ws_copy = workspace_path;
         std::string script_copy = install_script;
 
-        action_thread = std::thread([this, node_copy, ws_copy, script_copy, sub_args, stamp, is_relaunch, is_force_relaunch]() {
+        action_thread = std::thread([this, node_copy, ws_copy, script_copy, sub_args, stamp, is_relaunch, is_force_relaunch, is_auto_post_bootstrap]() {
             auto* payload = new ActionPayload();
             payload->subcommand_args = sub_args;
             payload->stamp = stamp;
             payload->is_relaunch = is_relaunch;
             payload->is_force_relaunch = is_force_relaunch;
+            payload->is_auto_post_bootstrap = is_auto_post_bootstrap;
 
             std::vector<std::string> full_args = {"--disable-warning=ExperimentalWarning", script_copy};
             full_args.insert(full_args.end(), sub_args.begin(), sub_args.end());
@@ -1649,7 +1743,17 @@ public:
         sync_controls_state();
         InvalidateRect(hwnd, nullptr, FALSE);
 
-        if (guard->is_relaunch && !guard->is_force_relaunch &&
+        if (guard->is_auto_post_bootstrap) {
+            if (guard->result.exit_code == 0) {
+                github_sync_note = "首次初始化完成，已以 CDP 模式启动 Antigravity 并接入注入";
+            } else if (guard->result.exit_code == 2 &&
+                       guard->result.stdout_text.find("active_conversation_detected") != std::string::npos) {
+                github_sync_note = "首次初始化完成；检测到活跃对话已跳过自动重启，稍后可手动点击重启客户端";
+            } else {
+                github_sync_note = "首次初始化完成；可点击「以 CDP 启动/重启客户端」完成接入";
+            }
+            InvalidateRect(hwnd, nullptr, FALSE);
+        } else if (guard->is_relaunch && !guard->is_force_relaunch &&
             guard->result.exit_code == 2 &&
             guard->result.stdout_text.find("active_conversation_detected") != std::string::npos) {
             int ans = MessageBoxW(
@@ -1665,6 +1769,100 @@ public:
         }
 
         trigger_refresh_status();
+    }
+
+    void install_self_to_local_programs() {
+        std::string cur_exe = get_exe_path();
+        std::string dst_exe = get_installed_exe_path();
+        if (cur_exe.empty() || dst_exe.empty()) {
+            MessageBoxW(
+                hwnd,
+                utf8_to_wide("无法解析当前路径或 %LOCALAPPDATA% 安装目录。").c_str(),
+                kWindowTitle,
+                MB_OK | MB_ICONERROR
+            );
+            return;
+        }
+
+        auto slash_pos = dst_exe.find_last_of("\\/");
+        std::string dst_dir = (slash_pos == std::string::npos) ? "" : dst_exe.substr(0, slash_pos);
+        if (dst_dir.empty()) return;
+
+        std::wstring dst_dir_w = utf8_to_wide(dst_dir);
+        std::wstring cur_exe_w = utf8_to_wide(cur_exe);
+        std::wstring dst_exe_w = utf8_to_wide(dst_exe);
+
+        int dir_rc = SHCreateDirectoryExW(hwnd, dst_dir_w.c_str(), nullptr);
+        if (dir_rc != ERROR_SUCCESS && dir_rc != ERROR_ALREADY_EXISTS && dir_rc != ERROR_FILE_EXISTS) {
+            MessageBoxW(
+                hwnd,
+                utf8_to_wide("创建安装目录失败：" + dst_dir).c_str(),
+                kWindowTitle,
+                MB_OK | MB_ICONERROR
+            );
+            return;
+        }
+
+        if (!CopyFileW(cur_exe_w.c_str(), dst_exe_w.c_str(), FALSE)) {
+            DWORD err = GetLastError();
+            MessageBoxW(
+                hwnd,
+                utf8_to_wide("复制控制台至安装目录失败（错误码 " + std::to_string(err) + "）。如已打开旧版控制台，请先关闭后重试。").c_str(),
+                kWindowTitle,
+                MB_OK | MB_ICONERROR
+            );
+            return;
+        }
+
+        std::string managed_ws = get_managed_workspace_path();
+        if (!is_git_workspace_dir(workspace_path) && !managed_ws.empty()) {
+            write_registry_workspace(managed_ws);
+        }
+
+        std::wstring ws_w = utf8_to_wide(managed_ws.empty() ? workspace_path : managed_ws);
+        std::wstring desc_w = utf8_to_wide("Antigravity Workbench 状态巡检与快速部署控制台");
+        std::wstring lnk_name = utf8_to_wide("Antigravity 控制台.lnk");
+
+        bool start_ok = false;
+        std::wstring start_dir = get_known_csidl_dir(CSIDL_PROGRAMS);
+        if (!start_dir.empty()) {
+            start_ok = create_windows_shortcut(start_dir + L"\\" + lnk_name, dst_exe_w, ws_w, desc_w);
+        }
+
+        bool desk_ok = false;
+        std::wstring desk_dir = get_known_csidl_dir(CSIDL_DESKTOPDIRECTORY);
+        if (!desk_dir.empty()) {
+            desk_ok = create_windows_shortcut(desk_dir + L"\\" + lnk_name, dst_exe_w, ws_w, desc_w);
+        }
+
+        std::string msg = "已将控制台安装到本机固定目录：\n" + dst_exe + "\n\n";
+        msg += std::string("• 开始菜单快捷方式：") + (start_ok ? "已创建" : "创建失败") + "\n";
+        msg += std::string("• 桌面快捷方式：") + (desk_ok ? "已创建" : "创建失败") + "\n\n";
+        msg += "后续可直接删除下载目录中的临时安装包。是否立即从安装目录重新打开？";
+
+        int ans = MessageBoxW(
+            hwnd,
+            utf8_to_wide(msg).c_str(),
+            utf8_to_wide("安装完成").c_str(),
+            MB_YESNO | MB_ICONINFORMATION | MB_DEFBUTTON1
+        );
+        if (ans == IDYES) {
+            if (singleton_mutex_ptr && *singleton_mutex_ptr) {
+                ReleaseMutex(*singleton_mutex_ptr);
+                CloseHandle(*singleton_mutex_ptr);
+                *singleton_mutex_ptr = nullptr;
+            }
+            STARTUPINFOW si{};
+            si.cb = sizeof(si);
+            PROCESS_INFORMATION pi{};
+            std::wstring cmdline = L"\"" + dst_exe_w + L"\"";
+            if (CreateProcessW(dst_exe_w.c_str(), cmdline.data(), nullptr, nullptr, FALSE, 0, nullptr,
+                               ws_w.empty() ? nullptr : ws_w.c_str(), &si, &pi)) {
+                CloseHandle(pi.hThread);
+                CloseHandle(pi.hProcess);
+                DestroyWindow(hwnd);
+            }
+        }
     }
 
     void choose_workspace_dir() {
@@ -1924,7 +2122,7 @@ public:
 
         // 1. Header Banner
         BannerSummary banner = compute_banner_summary(
-            report, active_action_label, error_message, needs_bootstrap, github_repo, github_branch
+            report, active_action_label, error_message, needs_bootstrap, github_repo, github_branch, is_syncing_github
         );
         Gdiplus::Color dot_col = tone_gdi_color(banner.tone);
         Gdiplus::Color border_col(110, dot_col.GetR(), dot_col.GetG(), dot_col.GetB());
@@ -2333,6 +2531,9 @@ public:
                     case kIdToggleLogs:
                         set_show_logs(!show_logs);
                         break;
+                    case kIdInstallSelf:
+                        install_self_to_local_programs();
+                        break;
                     case kIdChooseDir:
                         choose_workspace_dir();
                         break;
@@ -2427,6 +2628,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
     RegisterClassExW(&wc);
 
     ControlWindow ctrl;
+    ctrl.singleton_mutex_ptr = &hMutex;
 
     // Size initial window according to primary monitor DPI
     HDC screenDC = GetDC(nullptr);

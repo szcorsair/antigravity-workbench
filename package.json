@@ -1,6 +1,6 @@
 {
   "name": "antigravity-workbench-theme",
-  "version": "1.5.0",
+  "version": "1.5.1",
   "description": "CDP-based comprehensive Chinese UI localization (5,400+ entries), Codex light & dark theme, unified telemetry (topbar quota/speed capsules, fused 4-segment bottom bar, per-turn stats), and prompt suggestions for Antigravity.",
   "type": "module",
   "license": "MIT",

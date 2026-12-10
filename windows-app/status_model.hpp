@@ -654,7 +654,8 @@ inline BannerSummary compute_banner_summary(
     const std::string& error_message,
     bool needs_bootstrap = false,
     const std::string& github_repo = "",
-    const std::string& github_branch = "") {
+    const std::string& github_branch = "",
+    bool is_syncing_github = false) {
     if (!active_action_label.empty()) {
         return {Tone::Blue, active_action_label, "正在执行后台命令，完成后将自动刷新状态"};
     }
@@ -662,11 +663,18 @@ inline BannerSummary compute_banner_summary(
         return {Tone::Red, "巡检异常", error_message};
     }
     if (needs_bootstrap) {
+        if (is_syncing_github) {
+            return {
+                Tone::Blue,
+                "正在首次从 GitHub 拉取并初始化运行环境…",
+                "完成后将自动安装后台守护并以 CDP 模式启动 Antigravity，请稍候"
+            };
+        }
         std::string src = github_repo.empty() ? "GitHub 仓库" : (github_repo + " (" + (github_branch.empty() ? "main" : github_branch) + ")");
         return {
             Tone::Blue,
             "尚未拉取 GitHub 云端配置与核心源码",
-            "点击下方「从 GitHub 拉取并生成」即可直接拉取 " + src + " 并自动生成运行环境"
+            "点击下方「从 GitHub 拉取并生成」即可自动拉取 " + src + " 并启动注入"
         };
     }
     if (!report.has_value()) {
@@ -896,6 +904,7 @@ struct DashboardLayout {
     Rect log_edit;
 
     Rect footer_path;
+    Rect footer_install_btn;
     Rect footer_choose_btn;
     Rect footer_open_src_btn;
     Rect footer_open_target_btn;
@@ -903,7 +912,12 @@ struct DashboardLayout {
     Rect footer_updated_lbl;
 };
 
-inline DashboardLayout compute_dashboard_layout(int client_w, int client_h, bool show_logs, float dpi_scale) {
+inline DashboardLayout compute_dashboard_layout(
+    int client_w,
+    int client_h,
+    bool show_logs,
+    float dpi_scale,
+    bool show_self_install = false) {
     auto sc = [dpi_scale](int px) {
         return std::max(1, static_cast<int>(std::lround(px * dpi_scale)));
     };
@@ -1025,13 +1039,20 @@ inline DashboardLayout compute_dashboard_layout(int client_w, int client_h, bool
     const int w_open_tg = sc(92);
     const int w_open_src = sc(72);
     const int w_choose = sc(78);
+    const int w_install = sc(86);
 
     int fr = pad + content_w;
     L.footer_updated_lbl = {fr - w_upd, footer_y, w_upd, footer_h}; fr -= w_upd + f_gap;
     L.footer_toggle_logs_btn = {fr - w_toggle, f_btn_y, w_toggle, f_btn_h}; fr -= w_toggle + sc(10);
     L.footer_open_target_btn = {fr - w_open_tg, f_btn_y, w_open_tg, f_btn_h}; fr -= w_open_tg + f_gap;
     L.footer_open_src_btn = {fr - w_open_src, f_btn_y, w_open_src, f_btn_h}; fr -= w_open_src + f_gap;
-    L.footer_choose_btn = {fr - w_choose, f_btn_y, w_choose, f_btn_h}; fr -= w_choose + sc(10);
+    L.footer_choose_btn = {fr - w_choose, f_btn_y, w_choose, f_btn_h}; fr -= w_choose + f_gap;
+    if (show_self_install) {
+        L.footer_install_btn = {fr - w_install, f_btn_y, w_install, f_btn_h};
+        fr -= w_install + sc(10);
+    } else {
+        fr -= sc(4);
+    }
 
     const int path_w = std::max(sc(80), fr - pad);
     L.footer_path = {pad, footer_y, path_w, footer_h};

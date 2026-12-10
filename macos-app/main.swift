@@ -419,142 +419,168 @@ final class WorkbenchController: ObservableObject {
             return
         }
 
-        isSyncingGithub = true
-        defer { isSyncingGithub = false }
+        var shouldAutoRelaunch = false
 
-        let stamp = Self.currentHms()
-        let installScript = (workspacePath as NSString).appendingPathComponent("install.mjs")
-        let syncModule = (workspacePath as NSString).appendingPathComponent("core/installer/github-sync.mjs")
-        let useBootstrap = !(FileManager.default.fileExists(atPath: installScript) && FileManager.default.fileExists(atPath: syncModule))
-
-        if manual {
-            activeActionLabel = useBootstrap
-                ? "正在从 GitHub 首次拉取并生成运行环境…"
-                : "正在从 GitHub 检查并热部署更新…"
-            showLogs = true
-            selectedLogTab = .command
-            commandLog = "[\(stamp)] 正在连接 GitHub（\(githubRepo) @ \(githubBranch)）…\n请稍候…"
-        }
-
-        var tmpBootstrapUrl: URL?
-        defer {
-            if let url = tmpBootstrapUrl {
-                try? FileManager.default.removeItem(at: url)
+        do {
+            isSyncingGithub = true
+            var tmpBootstrapUrl: URL?
+            defer {
+                if let url = tmpBootstrapUrl {
+                    try? FileManager.default.removeItem(at: url)
+                }
+                isSyncingGithub = false
+                if manual {
+                    activeActionLabel = nil
+                }
             }
+
+            let stamp = Self.currentHms()
+            let installScript = (workspacePath as NSString).appendingPathComponent("install.mjs")
+            let syncModule = (workspacePath as NSString).appendingPathComponent("core/installer/github-sync.mjs")
+            let useBootstrap = !(FileManager.default.fileExists(atPath: installScript) && FileManager.default.fileExists(atPath: syncModule))
+
+            if useBootstrap {
+                githubSyncNote = "正在首次从 GitHub 拉取并初始化运行环境…"
+            }
+
             if manual {
-                activeActionLabel = nil
-            }
-        }
-
-        let res: CommandExecResult
-        let cmdPreview: String
-
-        if useBootstrap {
-            guard let scriptData = Data(base64Encoded: BuildConfig.bootstrapScriptBase64) else {
-                let err = "内置冷启动引导脚本损坏，请重新编译控制台。"
-                githubSyncError = err
-                if manual { commandLog = "[\(stamp)] [ERROR] \(err)" }
-                return
-            }
-            let tmpPath = URL(fileURLWithPath: NSTemporaryDirectory())
-                .appendingPathComponent("ag-gh-bootstrap-\(UUID().uuidString).mjs")
-            do {
-                try scriptData.write(to: tmpPath, options: .atomic)
-                tmpBootstrapUrl = tmpPath
-            } catch {
-                let err = "写入临时引导脚本失败：\(error.localizedDescription)"
-                githubSyncError = err
-                if manual { commandLog = "[\(stamp)] [ERROR] \(err)" }
-                return
+                activeActionLabel = useBootstrap
+                    ? "正在从 GitHub 首次拉取并生成运行环境…"
+                    : "正在从 GitHub 检查并热部署更新…"
+                showLogs = true
+                selectedLogTab = .command
+                commandLog = "[\(stamp)] 正在连接 GitHub（\(githubRepo) @ \(githubBranch)）…\n请稍候…"
             }
 
-            let args = [
-                "--disable-warning=ExperimentalWarning",
-                tmpPath.path,
-                "--repo", githubRepo,
-                "--branch", githubBranch,
-                "--workspace", workspacePath
-            ]
-            cmdPreview = "node <bootstrap-sync.mjs> --repo \(githubRepo) --branch \(githubBranch)"
-            let cwd = FileManager.default.fileExists(atPath: workspacePath) ? workspacePath : NSTemporaryDirectory()
-            res = await Self.runProcess(executable: node, arguments: args, cwd: cwd)
-        } else {
-            var args = [
-                "--disable-warning=ExperimentalWarning",
-                installScript,
-                "sync",
-                "--repo", githubRepo,
-                "--branch", githubBranch,
-                "--workspace", workspacePath
-            ]
-            if force {
-                args.append("--force")
+            let res: CommandExecResult
+            let cmdPreview: String
+
+            if useBootstrap {
+                guard let scriptData = Data(base64Encoded: BuildConfig.bootstrapScriptBase64) else {
+                    let err = "内置冷启动引导脚本损坏，请重新编译控制台。"
+                    githubSyncError = err
+                    if manual { commandLog = "[\(stamp)] [ERROR] \(err)" }
+                    return
+                }
+                let tmpPath = URL(fileURLWithPath: NSTemporaryDirectory())
+                    .appendingPathComponent("ag-gh-bootstrap-\(UUID().uuidString).mjs")
+                do {
+                    try scriptData.write(to: tmpPath, options: .atomic)
+                    tmpBootstrapUrl = tmpPath
+                } catch {
+                    let err = "写入临时引导脚本失败：\(error.localizedDescription)"
+                    githubSyncError = err
+                    if manual { commandLog = "[\(stamp)] [ERROR] \(err)" }
+                    return
+                }
+
+                let args = [
+                    "--disable-warning=ExperimentalWarning",
+                    tmpPath.path,
+                    "--repo", githubRepo,
+                    "--branch", githubBranch,
+                    "--workspace", workspacePath
+                ]
+                cmdPreview = "node <bootstrap-sync.mjs> --repo \(githubRepo) --branch \(githubBranch)"
+                let cwd = FileManager.default.fileExists(atPath: workspacePath) ? workspacePath : NSTemporaryDirectory()
+                res = await Self.runProcess(executable: node, arguments: args, cwd: cwd)
+            } else {
+                var args = [
+                    "--disable-warning=ExperimentalWarning",
+                    installScript,
+                    "sync",
+                    "--repo", githubRepo,
+                    "--branch", githubBranch,
+                    "--workspace", workspacePath
+                ]
+                if force {
+                    args.append("--force")
+                }
+                cmdPreview = "node install.mjs sync --repo \(githubRepo) --branch \(githubBranch)\(force ? " --force" : "")"
+                res = await Self.runProcess(executable: node, arguments: args, cwd: workspacePath)
             }
-            cmdPreview = "node install.mjs sync --repo \(githubRepo) --branch \(githubBranch)\(force ? " --force" : "")"
-            res = await Self.runProcess(executable: node, arguments: args, cwd: workspacePath)
-        }
 
-        let finishStamp = Self.currentHms()
-        lastGithubCheckText = finishStamp
+            let finishStamp = Self.currentHms()
+            lastGithubCheckText = finishStamp
 
-        var parsed: SyncCommandReport?
-        if let data = res.stdout.data(using: .utf8) {
-            parsed = try? JSONDecoder().decode(SyncCommandReport.self, from: data)
-        }
-
-        let modeTag = manual ? "手动" : "自动"
-        if res.exitCode == 0, let p = parsed, p.ok == true {
-            githubSyncError = nil
-            if let sha = p.shortSha, !sha.isEmpty {
-                lastGithubCommitShort = sha
-            }
-            if let msg = p.commitMessage, !msg.isEmpty {
-                lastGithubCommitMessage = msg
+            var parsed: SyncCommandReport?
+            if let data = res.stdout.data(using: .utf8) {
+                parsed = try? JSONDecoder().decode(SyncCommandReport.self, from: data)
             }
 
-            let status = p.status ?? "up_to_date"
-            let shortSha = p.shortSha ?? lastGithubCommitShort ?? "-"
-            let summaryLine: String
-            switch status {
-            case "updated":
-                summaryLine = "已于 \(finishStamp) \(modeTag)更新至 \(shortSha) 并完成热部署（本机分类卡已保留）"
-                needsBootstrap = false
-            case "deployed_local":
-                summaryLine = "远端无新提交（\(shortSha)），已补齐本地热部署"
-                needsBootstrap = false
-            default:
-                summaryLine = p.notModified == true
-                    ? "已是最新（\(shortSha) · 304 零配额检查）"
-                    : "已是最新（\(shortSha)）"
-            }
-            githubSyncNote = summaryLine
-
-            if manual || status == "updated" || status == "deployed_local" {
-                var combined = "[\(stamp)] $ \(cmdPreview) (exit 0)\n\(summaryLine)\n"
+            let modeTag = manual ? "手动" : "自动"
+            if res.exitCode == 0, let p = parsed, p.ok == true {
+                githubSyncError = nil
+                if let sha = p.shortSha, !sha.isEmpty {
+                    lastGithubCommitShort = sha
+                }
                 if let msg = p.commitMessage, !msg.isEmpty {
-                    combined += "最新提交：\(shortSha) \(msg)\n"
+                    lastGithubCommitMessage = msg
                 }
-                if !res.stdout.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    combined += "\n" + res.stdout.trimmingCharacters(in: .whitespacesAndNewlines) + "\n"
-                }
-                commandLog = combined
-                await refreshStatus()
-            }
-        } else {
-            let errDetail = parsed?.error
-                ?? (!res.stderr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    ? res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
-                    : res.stdout.trimmingCharacters(in: .whitespacesAndNewlines))
-            let cleanErr = errDetail.isEmpty ? "同步失败（退出码 \(res.exitCode)）" : errDetail
-            githubSyncError = cleanErr
-            githubSyncNote = "\(modeTag)检查失败（已保留现有运行版本）"
 
-            if manual {
-                var combined = "[\(stamp)] $ \(cmdPreview) (exit \(res.exitCode))\n[ERROR] \(cleanErr)\n"
-                if !res.stderr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    combined += "\n[stderr]\n" + res.stderr.trimmingCharacters(in: .whitespacesAndNewlines) + "\n"
+                let status = p.status ?? "up_to_date"
+                let shortSha = p.shortSha ?? lastGithubCommitShort ?? "-"
+                let summaryLine: String
+                switch status {
+                case "updated":
+                    summaryLine = "已于 \(finishStamp) \(modeTag)更新至 \(shortSha) 并完成热部署（本机分类卡已保留）"
+                    needsBootstrap = false
+                case "deployed_local":
+                    summaryLine = "远端无新提交（\(shortSha)），已补齐本地热部署"
+                    needsBootstrap = false
+                default:
+                    summaryLine = p.notModified == true
+                        ? "已是最新（\(shortSha) · 304 零配额检查）"
+                        : "已是最新（\(shortSha)）"
                 }
-                commandLog = combined
+                githubSyncNote = summaryLine
+
+                if manual || status == "updated" || status == "deployed_local" {
+                    var combined = "[\(stamp)] $ \(cmdPreview) (exit 0)\n\(summaryLine)\n"
+                    if let msg = p.commitMessage, !msg.isEmpty {
+                        combined += "最新提交：\(shortSha) \(msg)\n"
+                    }
+                    if !res.stdout.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        combined += "\n" + res.stdout.trimmingCharacters(in: .whitespacesAndNewlines) + "\n"
+                    }
+                    commandLog = combined
+                    await refreshStatus()
+                    if useBootstrap && (status == "updated" || status == "deployed_local") {
+                        if report?.antigravity.appExists == true && report?.liveWindow.reachable != true {
+                            shouldAutoRelaunch = true
+                        }
+                    }
+                }
+            } else {
+                let errDetail = parsed?.error
+                    ?? (!res.stderr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        ? res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+                        : res.stdout.trimmingCharacters(in: .whitespacesAndNewlines))
+                let cleanErr = errDetail.isEmpty ? "同步失败（退出码 \(res.exitCode)）" : errDetail
+                githubSyncError = cleanErr
+                githubSyncNote = "\(modeTag)检查失败（已保留现有运行版本）"
+
+                if manual {
+                    var combined = "[\(stamp)] $ \(cmdPreview) (exit \(res.exitCode))\n[ERROR] \(cleanErr)\n"
+                    if !res.stderr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        combined += "\n[stderr]\n" + res.stderr.trimmingCharacters(in: .whitespacesAndNewlines) + "\n"
+                    }
+                    commandLog = combined
+                }
+            }
+        }
+
+        if shouldAutoRelaunch {
+            let relaunchRes = await executeCliAction(
+                label: "首次初始化完成，正在以 CDP 模式启动/重启客户端…",
+                subcommandArgs: ["relaunch"]
+            )
+            if relaunchRes.exitCode == 0 {
+                githubSyncNote = "首次初始化完成，已以 CDP 模式启动 Antigravity 并接入注入"
+            } else if relaunchRes.exitCode == 2 && relaunchRes.stdout.contains("active_conversation_detected") {
+                githubSyncNote = "首次初始化完成；检测到活跃对话已跳过自动重启，稍后可手动点击重启客户端"
+            } else {
+                githubSyncNote = "首次初始化完成；可点击「以 CDP 启动/重启客户端」完成接入"
             }
         }
     }
@@ -846,10 +872,17 @@ struct DashboardView: View {
             return BannerSummary(color: .red, title: "巡检异常", subtitle: err)
         }
         if vm.needsBootstrap {
+            if vm.isSyncingGithub {
+                return BannerSummary(
+                    color: .blue,
+                    title: "正在首次从 GitHub 拉取并初始化运行环境…",
+                    subtitle: "完成后将自动安装后台守护并以 CDP 模式启动 Antigravity，请稍候"
+                )
+            }
             return BannerSummary(
                 color: .blue,
                 title: "尚未拉取 GitHub 云端配置与核心源码",
-                subtitle: "点击下方「从 GitHub 更新」即可直接拉取 \(vm.githubRepo) (\(vm.githubBranch)) 并自动生成运行环境"
+                subtitle: "点击下方「从 GitHub 拉取并生成」即可自动拉取 \(vm.githubRepo) (\(vm.githubBranch)) 并启动注入"
             )
         }
         guard let r = vm.report else {

@@ -252,6 +252,9 @@ int main() {
     assert(b_ok.tone == Tone::Green);
     auto b_boot = compute_banner_summary(std::nullopt, "", "", true, "szcorsair/antigravity-workbench", "main");
     assert(b_boot.tone == Tone::Blue);
+    auto b_boot_syncing = compute_banner_summary(std::nullopt, "", "", true, "szcorsair/antigravity-workbench", "main", true);
+    assert(b_boot_syncing.tone == Tone::Blue);
+    assert(b_boot_syncing.title.find("正在首次") != std::string::npos);
     auto b_act = compute_banner_summary(r, "部署中", "");
     assert(b_act.tone == Tone::Blue);
     auto b_err = compute_banner_summary(r, "", "boom");
@@ -289,7 +292,8 @@ int main() {
             int cw = static_cast<int>(bw * s);
             int ch = static_cast<int>(bh * s);
             for (bool logs : {false, true}) {
-                auto L = compute_dashboard_layout(cw, ch, logs, s);
+              for (bool self_inst : {false, true}) {
+                auto L = compute_dashboard_layout(cw, ch, logs, s, self_inst);
                 assert(L.banner.valid());
                 assert(L.card_client.valid() && L.card_daemon.valid() && L.card_live.valid() && L.card_sync.valid());
                 assert(L.github_strip.valid());
@@ -319,11 +323,19 @@ int main() {
                     assert(!overlaps(L.log_tab_err, L.log_collapse_btn));
                     assert(!overlaps(L.log_edit, L.footer_path));
                 }
-                assert(!overlaps(L.footer_path, L.footer_choose_btn));
+                if (self_inst) {
+                    assert(L.footer_install_btn.valid());
+                    assert(!overlaps(L.footer_path, L.footer_install_btn));
+                    assert(!overlaps(L.footer_install_btn, L.footer_choose_btn));
+                } else {
+                    assert(!L.footer_install_btn.valid());
+                    assert(!overlaps(L.footer_path, L.footer_choose_btn));
+                }
                 assert(!overlaps(L.footer_choose_btn, L.footer_open_src_btn));
                 assert(!overlaps(L.footer_open_src_btn, L.footer_open_target_btn));
                 assert(!overlaps(L.footer_open_target_btn, L.footer_toggle_logs_btn));
                 assert(!overlaps(L.footer_toggle_logs_btn, L.footer_updated_lbl));
+              }
             }
         }
     }
