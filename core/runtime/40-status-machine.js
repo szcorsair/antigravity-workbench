@@ -115,14 +115,19 @@
     const stKindRaw = st && st.pendingKind ? String(st.pendingKind) : 'idle';
     const stKind =
       stKindRaw === 'llm' || stKindRaw === 'compact' || stKindRaw === 'tool' ? stKindRaw : 'idle';
+    const loadingCompactMatch = Boolean(
+      loadingText && /^(?:compacting|正在压缩上下文)(?:\s*·|\s*$)/i.test(loadingText)
+    );
     const liveBusy = Boolean(
       hasProvider
-        ? effRunStatus === 2 || execCase === 'modelRequest' || loadingRetryMatch || stopBtnActive
-        : loadingRetryMatch || stopBtnActive
+        ? effRunStatus === 2 || execCase === 'modelRequest' || loadingRetryMatch || loadingCompactMatch || stopBtnActive
+        : loadingRetryMatch || loadingCompactMatch || stopBtnActive
     );
 
     let effKind = stKind;
-    if (effKind === 'idle' && liveBusy) {
+    if (loadingCompactMatch && effKind !== 'compact') {
+      effKind = 'compact';
+    } else if (effKind === 'idle' && liveBusy) {
       effKind = 'llm';
     }
     const isExecuting = Boolean(!liveDefinitelyStopped && (effKind === 'llm' || effKind === 'compact' || effKind === 'tool'));

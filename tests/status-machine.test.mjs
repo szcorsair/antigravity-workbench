@@ -241,3 +241,27 @@ test('Offline, real terminal error, and daemon timeout turn red while user cance
   assert.equal(fmtWaitDuration(65), '1m05s');
   assert.equal(isUserCancelError('Cancelled by user'), true);
 });
+
+test('v2.40.0 Compacting hook timer text (EN and localized ZH) promotes running/slow state to compact kind', () => {
+  const enCompact = computeStatusSnapshot({
+    now: NOW,
+    st: { pendingKind: 'idle' },
+    live: { hasProvider: true, matched: true, aspStatus: 2, effRunStatus: 2, hasTrajectory: true, loadingText: 'Compacting · 39s' },
+    waitSec: 39,
+    lastHb: NOW
+  });
+  assert.equal(enCompact.visualState, 'running');
+  assert.equal(enCompact.effKind, 'compact');
+  assert.equal(enCompact.chipText, '正在压缩...');
+
+  const zhSlowCompact = computeStatusSnapshot({
+    now: NOW,
+    st: { pendingKind: 'idle' },
+    live: { hasProvider: true, matched: true, aspStatus: 2, effRunStatus: 2, hasTrajectory: true, loadingText: '正在压缩上下文 · 1 分钟 20 秒' },
+    waitSec: 80,
+    lastHb: NOW
+  });
+  assert.equal(zhSlowCompact.visualState, 'slow');
+  assert.equal(zhSlowCompact.effKind, 'compact');
+  assert.equal(zhSlowCompact.chipText, '压缩中 · 1m20s');
+});

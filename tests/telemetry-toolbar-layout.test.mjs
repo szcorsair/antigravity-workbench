@@ -1672,3 +1672,122 @@ test('v2.36.0 Swarm iframe skips telemetry timers/listeners and guards; Orchestr
     assert.match(pillText.innerHTML, /5h 88%/, `${label} must resolve to gemini pool (88%)`);
   }
 });
+
+test('v2.40.0 split panes mount topbar capsules on top-right pane and bind bottom bar to route-matching conversation-view', () => {
+  const cidLeft = '11111111-2222-3333-4444-555555555555';
+  const cidRight = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+  const body = new FakeElement('BODY');
+  body._isRoot = true;
+
+  const splitRoot = new FakeElement('DIV', { attrs: { 'data-split-panes': 'true' } });
+  const makePane = (paneCid, isTopRight, tbWidth, annWidth) => {
+    const paneAttrs = { 'data-tiling-pane': 'top' };
+    if (isTopRight) paneAttrs['data-edge-right'] = '';
+    const pane = new FakeElement('DIV', { attrs: paneAttrs });
+
+    const tb = new FakeElement('DIV', {
+      className: 'flex w-full items-center justify-between @container/titlebar',
+      computedStyle: { display: 'flex', flexDirection: 'row' },
+      left: isTopRight ? 500 : 0,
+      top: 0,
+      width: tbWidth,
+      height: 40
+    });
+    const titleSlot = new FakeElement('DIV', { width: 120, height: 24 });
+    tb.appendChild(titleSlot);
+    if (annWidth > 0) {
+      const ann = new FakeElement('DIV', {
+        attrs: { 'data-testid': 'titlebar-service-announcement-slot' },
+        width: annWidth,
+        height: 24
+      });
+      tb.appendChild(ann);
+    }
+    const rightGroup = new FakeElement('DIV', {
+      className: 'shrink-0 flex items-center gap-1',
+      computedStyle: { display: 'flex', flexDirection: 'row' },
+      width: 80,
+      height: 28
+    });
+    const nativeBtn = new FakeElement('BUTTON', { width: 28, height: 28 });
+    rightGroup.appendChild(nativeBtn);
+    tb.appendChild(rightGroup);
+    pane.appendChild(tb);
+
+    const view = new FakeElement('DIV', {
+      attrs: { 'data-testid': 'conversation-view', 'data-cascade-id': paneCid }
+    });
+    const box = new FakeElement('DIV', {
+      id: 'antigravity.agentSidePanelInputBox',
+      width: 760,
+      height: 100
+    });
+    const footer = new FakeElement('DIV', {
+      className: 'flex items-center justify-between gap-2 px-2 py-1',
+      computedStyle: { display: 'flex', flexDirection: 'row' },
+      width: 740,
+      height: 32
+    });
+    const leftGroup = new FakeElement('DIV', {
+      className: 'flex items-center gap-1',
+      computedStyle: { display: 'flex', flexDirection: 'row' },
+      width: 210,
+      height: 28
+    });
+    const modelTrigger = new FakeElement('BUTTON', {
+      attrs: {
+        'data-testid': 'model-selector-trigger',
+        'aria-label': 'Select model, current: Gemini 4 Neon (Extra High)'
+      },
+      width: 174,
+      height: 28
+    });
+    leftGroup.appendChild(modelTrigger);
+    const rightControls = new FakeElement('DIV', {
+      className: 'flex items-center gap-1',
+      computedStyle: { display: 'flex', flexDirection: 'row' },
+      width: 140,
+      height: 28
+    });
+    const sendBtn = new FakeElement('BUTTON', {
+      attrs: { 'data-testid': 'send-button' },
+      width: 28,
+      height: 28
+    });
+    rightControls.appendChild(sendBtn);
+    footer.appendChild(leftGroup);
+    footer.appendChild(rightControls);
+    box.appendChild(footer);
+    view.appendChild(box);
+    pane.appendChild(view);
+
+    return { pane, tb, rightGroup, box, view, modelTrigger };
+  };
+
+  const left = makePane(cidLeft, false, 480, 0);
+  const right = makePane(cidRight, true, 520, 190);
+  splitRoot.appendChild(left.pane);
+  splitRoot.appendChild(right.pane);
+  body.appendChild(splitRoot);
+
+  const env = mountTelemetryBundle({ body, cid: cidRight });
+  const snapRight = makeUnifiedSnapshot(cidRight);
+  env.win.__ag_render_metrics(snapRight);
+
+  const topbarHost = env.doc.getElementById('ag-topbar-capsules');
+  assert.ok(topbarHost, 'Topbar capsules must mount in split pane mode');
+  assert.equal(topbarHost.parentElement, right.rightGroup, 'Topbar capsules must prefer top-right split pane titlebar');
+  assert.equal(
+    topbarHost.getAttribute('data-top-density'),
+    'tight',
+    'Service announcement slot width (190px) must reduce available topbar width (520-120-28-190-24=158 -> tight)'
+  );
+
+  const pill = env.doc.getElementById('ag-live-metrics-pill');
+  assert.ok(pill, 'Bottom metrics pill must mount in split pane mode');
+  assert.ok(
+    right.box.contains(pill),
+    'Bottom metrics pill must mount inside the split pane matching route cidRight, not the first DOM pane cidLeft'
+  );
+  assert.equal(left.box.contains(pill), false);
+});

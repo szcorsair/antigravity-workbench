@@ -1311,6 +1311,28 @@
   // ============================================================================
   function telFindHostTitlebar() {
     try {
+      const splitTopRight = document.querySelector(
+        '[data-split-panes="true"] [data-tiling-pane="top"][data-edge-right] [class*="@container/titlebar"]'
+      );
+      if (splitTopRight) return splitTopRight;
+      const all = document.querySelectorAll ? document.querySelectorAll('[class*="@container/titlebar"]') : null;
+      if (all && all.length > 1) {
+        let best = null;
+        let bestScore = -Infinity;
+        for (let i = 0; i < all.length; i++) {
+          const el = all[i];
+          const rect = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+          if (rect && rect.width === 0 && rect.height === 0) continue;
+          const right = rect ? rect.right : i;
+          const top = rect ? rect.top : 0;
+          const score = right - top * 10;
+          if (score > bestScore) {
+            bestScore = score;
+            best = el;
+          }
+        }
+        if (best) return best;
+      }
       return document.querySelector('[class*="@container/titlebar"]');
     } catch (e) {
       return null;
@@ -1363,6 +1385,12 @@
           const ch = parent.children[i];
           if (ch !== host && ch.getBoundingClientRect) {
             nativeRightW += Math.ceil(ch.getBoundingClientRect().width || 0);
+          }
+        }
+        for (let i = 1; i < kids.length; i++) {
+          const k = kids[i];
+          if (k !== parent && (!k.contains || !k.contains(parent)) && k.getBoundingClientRect) {
+            nativeRightW += Math.ceil(k.getBoundingClientRect().width || 0);
           }
         }
       } else {
@@ -1961,11 +1989,22 @@
     return '';
   }
 
+  function extractConvViewCascadeId(box) {
+    try {
+      const convView = box && box.closest ? box.closest('[data-testid="conversation-view"]') : null;
+      const attrCid = convView ? String(convView.getAttribute('data-cascade-id') || '').trim() : '';
+      return AG_UUID_RE.test(attrCid) ? attrCid : '';
+    } catch (e) {
+      return '';
+    }
+  }
+
   function discoverConversationPanes() {
     const panes = [];
     try {
       const boxes = document.querySelectorAll('[id="' + SELECTORS.inputBoxId + '"]');
-      let mainFound = false;
+      const routeCid = extractCascadeId();
+      const mainCandidates = [];
       let sideFound = false;
       for (let i = 0; i < boxes.length; i++) {
         const box = boxes[i];
@@ -1984,16 +2023,42 @@
             cid: extractSideCascadeId(sideContent)
           });
         } else {
-          if (mainFound) continue;
-          mainFound = true;
-          panes.push({
-            key: 'main',
-            pillId: 'ag-live-metrics-pill',
-            inputBox: box,
-            container: (box.closest && box.closest('[data-testid="conversation-view"]')) || document,
-            cid: extractCascadeId()
-          });
+          const container = (box.closest && box.closest('[data-testid="conversation-view"]')) || document;
+          const viewCid = extractConvViewCascadeId(box);
+          mainCandidates.push({ box, container, viewCid });
         }
+      }
+      if (mainCandidates.length > 0) {
+        let chosen = mainCandidates[0];
+        if (mainCandidates.length > 1) {
+          const matchedRoute = routeCid
+            ? mainCandidates.find((c) => c.viewCid && c.viewCid === routeCid)
+            : null;
+          if (matchedRoute) {
+            chosen = matchedRoute;
+          } else {
+            const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+            const focused = activeEl
+              ? mainCandidates.find(
+                  (c) =>
+                    c.container &&
+                    c.container !== document &&
+                    typeof c.container.contains === 'function' &&
+                    c.container.contains(activeEl)
+                )
+              : null;
+            if (focused) chosen = focused;
+          }
+        }
+        const resolvedCid =
+          mainCandidates.length > 1 ? chosen.viewCid || routeCid : routeCid || chosen.viewCid;
+        panes.unshift({
+          key: 'main',
+          pillId: 'ag-live-metrics-pill',
+          inputBox: chosen.box,
+          container: chosen.container,
+          cid: resolvedCid
+        });
       }
     } catch (e) {}
     return panes;
@@ -3332,7 +3397,11 @@
       for (let i = 0; i < mutations.length; i++) {
         const m = mutations[i];
         if (m.type === 'attributes') {
-          if (m.attributeName === 'data-cascade-id') {
+          if (
+            m.attributeName === 'data-cascade-id' ||
+            m.attributeName === 'data-tiling-pane' ||
+            m.attributeName === 'data-edge-right'
+          ) {
             hitPane = true;
             break;
           }
@@ -3380,7 +3449,7 @@
         childList: true,
         subtree: true,
         attributes: true,
-        attributeFilter: ['data-cascade-id']
+        attributeFilter: ['data-cascade-id', 'data-tiling-pane', 'data-edge-right']
       });
     } catch (e) {}
   }

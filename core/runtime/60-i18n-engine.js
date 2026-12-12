@@ -1276,6 +1276,23 @@
       }],
       [/^You can upgrade to a\s+(.+?)\s+plan to receive higher rate limits\.?$/i, (m, plan) => '您可以升级到 ' + plan + ' 计划以获得更高的速率限制。'],
       [/^The original\s+(.+?)\s+model for advanced workflows\.?$/i, (m, model) => '适用于高级工作流的初代 ' + model + ' 模型'],
+      [/^Compacting\s*·\s*(\d+m\s+\d+s|\d+[smhd])$/i, (m, dur) => '正在压缩上下文 · ' + formatCompactDurationZh(dur)],
+      [/^Waiting for approval to\s+([^:]+?)(?::\s*(.+))?$/i, (m, act, target) => {
+        const actMap = {
+          read: '读取',
+          write: '写入',
+          run: '运行',
+          'run (unsandboxed)': '运行（非沙盒）',
+          use: '使用',
+          'download from': '从以下来源下载',
+          'grant administrator access': '授予管理员权限',
+          'grant administrator access for': '授予管理员权限',
+          access: '访问'
+        };
+        const actTrim = act.trim();
+        const actZh = actMap[actTrim.toLowerCase()] || lookupDict(actTrim) || actTrim;
+        return '等待批准' + (/^[\u4e00-\u9fff]/.test(actZh) ? '' : ' ') + actZh + (target ? '：' + target : '');
+      }],
       [/^Waiting for (\d+) timers$/i, (m, n) => '正在等待 ' + n + ' 个计时器'],
       [/^Waiting for timer$/i, () => '正在等待计时器'],
       [/^(\d+) (subagents\/tasks|subagents?|tasks?) running$/i, (m, n, kind) => {
@@ -1308,6 +1325,24 @@
       [/^Yes, always allow (.+)$/i, (m, target) => '是，始终允许 ' + target],
       [/^(\d+) tools? enabled$/i, (m, num) => num + ' 个工具已启用'],
       [/^(\d+)\s+tools?$/i, (m, num) => num + ' 个工具'],
+      [/^(\d+)\s+rules?\s+exceeded the rules budget and (?:was|were) demoted from full inline content to a file-path pointer\.?$/i, (m, n) => {
+        return n + ' 条规则超出规则预算，已从完整内联内容降级为文件路径指针。';
+      }],
+      [/^(\d+)\s+items?\s+in\s+(.+?)\s+exceeded the customization budget and (?:was|were) excluded from context\.?$/i, (m, n, label) => {
+        const lTrim = label.trim();
+        const ctxGroupMap = {
+          skills: '技能',
+          rules: '规则',
+          'mcp tools': 'MCP 工具',
+          subagents: '子代理',
+          plugins: '插件',
+          workflows: '工作流',
+          flows: '流程',
+          tools: '内置工具'
+        };
+        const lZh = ctxGroupMap[lTrim.toLowerCase()] || lookupDict(lTrim) || lTrim;
+        return lZh + '中有 ' + n + ' 项超出自定义项预算，已从上下文中排除。';
+      }],
       [/^(\d+)\s+tools?\s+excluded$/i, (m, num) => num + ' 个工具已排除'],
       [/^Exceeded the rules token budget\.\s+Full rule content\s+\(([\d,]+)\s+tokens?\)\s+was replaced with a lightweight file-path pointer in context\.$/i, (m, num) => {
         return '已超出规则 Token 预算。完整规则内容 (' + num + ' 个 Token) 已在上下文中替换为轻量级文件路径指针。';
@@ -1639,6 +1674,11 @@
         return '已清除以下网站的网站数据：' + site + retrySuffix;
       }],
       [/^No sites match\s+"(.+?)"\.?$/i, (m, q) => '没有匹配“' + q + '”的网站。'],
+      [/^Side Question:\s+(.+)$/i, (m, title) => '旁路提问：' + title],
+      [/^Topic:\s+(.+)$/i, (m, title) => '主题：' + title],
+      [/^Forked from\s+(.+)$/i, (m, title) => '分支自：' + title],
+      [/^Recording shortcut for\s+(.+)$/i, (m, cmd) => '正在录制快捷键：' + (lookupDict(cmd.trim()) || cmd.trim())],
+      [/^Back to modes,\s*choose model for\s+(.+)$/i, (m, mode) => '返回模式，为 ' + (lookupDict(mode.trim()) || mode.trim()) + ' 选择模型'],
       [/^(?:Delete|Edit) side question(?:\s+title)?:\s*(.+)$/i, (m, title) => (/^Delete/i.test(m) ? '删除侧边提问：' : '编辑侧边提问标题：') + title],
       [/^Detached at\s+(.+)$/i, (m, ref) => '已分离于 ' + ref],
       [/^Details for\s+(.+)$/i, (m, name) => name + ' 的详情'],
@@ -1917,6 +1957,7 @@
           el.nodeType === 1 &&
           typeof el.getAttribute === 'function' &&
           (el.getAttribute('data-testid') === 'conversation-navigator-turn' ||
+            el.getAttribute('data-testid') === 'side-question-tab-header-name' ||
             el.getAttribute('data-lexical-editor') === 'true')
       );
     }

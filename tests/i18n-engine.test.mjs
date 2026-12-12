@@ -1589,3 +1589,97 @@ test('v2.39.0 i18n fixes translate compacted context-usage-indicator, context-us
   assert.equal(panelBar.getAttribute('aria-label'), '25% of the context window used');
   assert.equal(searchEmpty.textContent, 'No settings match “theme”');
 });
+
+test('v2.40.0 i18n fixes translate compacting timers, approvals, context budget notes, split/side-question chrome, and protect project/side-question user titles', () => {
+  const env = createMockEnv();
+  const compactSec = env.el('span', { id: 'c-sec', text: 'Compacting · 39s' });
+  const compactMin = env.el('span', { id: 'c-min', text: 'Compacting · 1m 20s' });
+  const scrollTopBtn = env.el('button', { id: 'scroll-top', attrs: { 'aria-label': 'Scroll to Top' } });
+  const sideHeader = env.el('div', { id: 'sq-hdr', attrs: { 'aria-label': 'Side Question header' } });
+  const sideTitleWrap = env.el('span', {
+    id: 'sq-wrap',
+    attrs: { 'data-testid': 'side-question-tab-header-title', title: 'Side Question: Background Task Completion Time' }
+  });
+  const sideName = env.el('span', {
+    id: 'sq-name',
+    attrs: {
+      'data-testid': 'side-question-tab-header-name',
+      'aria-label': 'Edit side question title: Settings'
+    },
+    text: 'Settings'
+  });
+  sideTitleWrap.appendChild(sideName);
+  const projName = env.el('span', {
+    id: 'proj-name',
+    attrs: { 'data-testid': 'project-header-name' },
+    text: 'Network'
+  });
+  const projMachine = env.el('span', {
+    id: 'proj-mach',
+    attrs: { 'data-testid': 'project-header-machine' },
+    text: ' · Studio'
+  });
+  const projOffline = env.el('span', {
+    id: 'proj-off',
+    attrs: { 'data-testid': 'project-header-offline' },
+    text: '· Offline'
+  });
+  const approvalCmd = env.el('span', { id: 'appr-cmd', text: 'Waiting for approval to run: npm test' });
+  const rulesDemoted = env.el('span', {
+    id: 'rules-dem',
+    text: '2 rules exceeded the rules budget and were demoted from full inline content to a file-path pointer.'
+  });
+  const itemsExcl = env.el('span', {
+    id: 'items-excl',
+    text: '3 items in Skills exceeded the customization budget and were excluded from context.'
+  });
+  const topicSr = env.el('span', { id: 'topic-sr', text: 'Topic: Build Pipeline' });
+  const forkedFrom = env.el('span', { id: 'fork-from', text: 'Forked from Release Prep' });
+  const splitClose = env.el('button', { id: 'split-close', text: 'Close split view', attrs: { 'aria-label': 'Remove From Split' } });
+
+  for (const n of [
+    compactSec,
+    compactMin,
+    scrollTopBtn,
+    sideHeader,
+    sideTitleWrap,
+    projName,
+    projMachine,
+    projOffline,
+    approvalCmd,
+    rulesDemoted,
+    itemsExcl,
+    topicSr,
+    forkedFrom,
+    splitClose
+  ]) {
+    env.body.appendChild(n);
+  }
+
+  env.inject({ version: '1.5.2-v240' });
+
+  assert.equal(compactSec.textContent, '正在压缩上下文 · 39 秒');
+  assert.equal(compactMin.textContent, '正在压缩上下文 · 1 分钟 20 秒');
+  assert.equal(scrollTopBtn.getAttribute('aria-label'), '滚动到顶部');
+  assert.equal(sideHeader.getAttribute('aria-label'), '旁路提问标题栏');
+  assert.equal(sideTitleWrap.getAttribute('title'), '旁路提问：Background Task Completion Time');
+  assert.equal(sideName.textContent, 'Settings', 'User side question title text must stay untouched');
+  assert.equal(sideName.getAttribute('aria-label'), '编辑侧边提问标题：Settings');
+  assert.equal(projName.textContent, 'Network', 'User project name must stay untouched');
+  assert.equal(projMachine.textContent, ' · Studio', 'Machine name must stay untouched');
+  assert.equal(projOffline.textContent, '· 离线');
+  assert.equal(approvalCmd.textContent, '等待批准运行：npm test');
+  assert.equal(rulesDemoted.textContent, '2 条规则超出规则预算，已从完整内联内容降级为文件路径指针。');
+  assert.equal(itemsExcl.textContent, '技能中有 3 项超出自定义项预算，已从上下文中排除。');
+  assert.equal(topicSr.textContent, '主题：Build Pipeline');
+  assert.equal(forkedFrom.textContent, '分支自：Release Prep');
+  assert.equal(splitClose.textContent, '关闭分屏视图');
+  assert.equal(splitClose.getAttribute('aria-label'), '退出拆分');
+
+  // Lossless toggle-off restore
+  env.inject({ i18n: false, dict: {}, version: '1.5.2-v240-off' });
+  assert.equal(compactSec.textContent, 'Compacting · 39s');
+  assert.equal(scrollTopBtn.getAttribute('aria-label'), 'Scroll to Top');
+  assert.equal(sideTitleWrap.getAttribute('title'), 'Side Question: Background Task Completion Time');
+  assert.equal(sideName.getAttribute('aria-label'), 'Edit side question title: Settings');
+});

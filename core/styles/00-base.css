@@ -274,7 +274,7 @@ button[data-project-card="true"],
   color: var(--ag-sidebar-header-fg, #404040) !important;
 }
 
-button[data-testid="project-header"] span,
+button[data-testid="project-header"] span:not([data-testid="project-header-machine"]):not([data-testid="project-header-offline"]),
 button[data-project-card="true"] span {
   font-weight: 450 !important;
   letter-spacing: -0.01em !important;
