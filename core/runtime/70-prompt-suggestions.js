@@ -3,7 +3,7 @@
  */
   function cleanupPromptSuggestionsDom() {
     try {
-      document.querySelectorAll('.ag-prompt-ghost-overlay').forEach((el) => {
+      document.querySelectorAll('.ag-prompt-ghost-overlay, .ag-prompt-manual-btn').forEach((el) => {
         if (el.parentElement) el.parentElement.removeAttribute('data-ag-has-suggestion');
         el.remove();
       });
@@ -28,6 +28,7 @@
     if (!document.body) return;
     (function initPromptSuggestions() {
       const OVERLAY_CLASS = 'ag-prompt-ghost-overlay';
+      const MANUAL_BTN_CLASS = 'ag-prompt-manual-btn';
       const HAS_SUGGESTION_ATTR = 'data-ag-has-suggestion';
       const CANCEL_BTN_SELECTOR =
         '[data-testid="input-cancel-button"], [data-tooltip-id="input-send-button-cancel-tooltip"], [aria-label^="Cancel ("], [aria-label^="取消生成"]';
@@ -38,12 +39,15 @@
       const SUBAGENT_CONV_SELECTOR = '[data-testid="subagent-tab-conversation"]';
       const CONV_VIEW_SELECTOR = '[data-testid="conversation-view"]';
       const USER_MSG_SELECTOR = '[data-testid="user-message-content"], .agy-user-bubble';
+      const COMPACT_CMD_RE = /^\/compact(?:\s|$)/i;
       const MAX_DISMISSED_CACHE = 64;
+      const MAX_SCOPE_SUGGESTION_CACHE = 32;
       const ASSISTANT_MAX_CHARS = 1400;
       const ASSISTANT_HEAD_CHARS = 400;
       const ASSISTANT_TAIL_CHARS = 1000;
       const INFLIGHT_TIMEOUT_MS = 90000;
       const RETRY_BACKOFF_MS = 2500;
+      const MANUAL_FEEDBACK_MS = 2600;
       const CASCADE_PLACEHOLDER_RE =
         /^(?:conversation|new|draft|empty|none|null|undefined|unknown|placeholder|default|pending)$/i;
       const CASCADE_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -124,8 +128,10 @@
       let scanTimer = null;
       let fastReconcileRafId = null;
       const paneStates = new Map();
+      const scopeSuggestionCache = new Map();
       const dismissedFingerprints = new Set();
       const createdOverlays = new Set();
+      const createdManualBtns = new Set();
       const pendingRafs = new Set();
 
       function isValidCascadeId(raw) {
@@ -144,19 +150,38 @@
         }
       }
 
-      function truncateAssistantText(text) {
-        if (!text || text.length <= ASSISTANT_MAX_CHARS) return text;
-        let headEnd = ASSISTANT_HEAD_CHARS;
+      function rememberScopeSuggestion(scopeKey, fingerprint, suggestion) {
+        if (!scopeKey || !fingerprint || !suggestion) return;
+        scopeSuggestionCache.delete(scopeKey);
+        scopeSuggestionCache.set(scopeKey, { fingerprint, suggestion });
+        if (scopeSuggestionCache.size > MAX_SCOPE_SUGGESTION_CACHE) {
+          const oldest = scopeSuggestionCache.keys().next().value;
+          scopeSuggestionCache.delete(oldest);
+        }
+      }
+
+      function forgetScopeSuggestion(scopeKey) {
+        if (!scopeKey) return;
+        scopeSuggestionCache.delete(scopeKey);
+      }
+
+      function truncateHeadTailText(text, maxChars, headChars, tailChars) {
+        if (!text || text.length <= maxChars) return text;
+        let headEnd = headChars;
         const lastHeadCode = text.charCodeAt(headEnd - 1);
         if (lastHeadCode >= 0xd800 && lastHeadCode <= 0xdbff) {
           headEnd -= 1;
         }
-        let tailStart = text.length - ASSISTANT_TAIL_CHARS;
+        let tailStart = text.length - tailChars;
         const firstTailCode = text.charCodeAt(tailStart);
         if (firstTailCode >= 0xdc00 && firstTailCode <= 0xdfff) {
           tailStart += 1;
         }
         return `${text.slice(0, headEnd)}\n...\n${text.slice(tailStart)}`;
+      }
+
+      function truncateAssistantText(text) {
+        return truncateHeadTailText(text, ASSISTANT_MAX_CHARS, ASSISTANT_HEAD_CHARS, ASSISTANT_TAIL_CHARS);
       }
 
       function createPaneState(scopeKey) {
@@ -166,11 +191,14 @@
           currentFingerprint: '',
           inflightFingerprint: '',
           inflightReqId: '',
+          inflightManual: false,
           inflightTimer: null,
           retryFingerprint: '',
           retryAfterMs: 0,
           retryCount: 0,
           retryTimer: null,
+          manualFeedbackText: '',
+          manualFeedbackTimer: null,
           wasGenerating: false
         };
       }
@@ -192,6 +220,28 @@
         }
         state.inflightReqId = '';
         state.inflightFingerprint = '';
+        state.inflightManual = false;
+      }
+
+      function clearManualFeedback(state) {
+        if (!state) return;
+        if (state.manualFeedbackTimer) {
+          clearTimeout(state.manualFeedbackTimer);
+          state.manualFeedbackTimer = null;
+        }
+        state.manualFeedbackText = '';
+      }
+
+      function setManualFeedback(state, text) {
+        if (!state || disposed) return;
+        clearManualFeedback(state);
+        state.manualFeedbackText = String(text || '');
+        if (!state.manualFeedbackText) return;
+        state.manualFeedbackTimer = setTimeout(() => {
+          state.manualFeedbackTimer = null;
+          state.manualFeedbackText = '';
+          if (!disposed) syncOverlays();
+        }, MANUAL_FEEDBACK_MS);
       }
 
       function clearRetryState(state) {
@@ -232,6 +282,7 @@
         state.currentSuggestion = '';
         state.currentFingerprint = '';
         clearRetryState(state);
+        clearManualFeedback(state);
         if (clearInflight) {
           clearInflightState(state);
         }
@@ -247,6 +298,7 @@
             const st = paneStates.get(editor);
             clearInflightState(st);
             clearRetryState(st);
+            clearManualFeedback(st);
             paneStates.delete(editor);
           }
         }
@@ -725,6 +777,111 @@
         return text.length === 0;
       }
 
+      function buildManualFallbackFingerprint(pane) {
+        if (!pane || !pane.scopeKey) return '';
+        return `${hashText(pane.scopeKey)}_manual`;
+      }
+
+      function buildManualFallbackTurn(pane) {
+        if (!pane || !pane.cascadeId || hasVisibleHomeGreeting()) return null;
+        return {
+          fingerprint: buildManualFallbackFingerprint(pane),
+          conversationId: pane.conversationId,
+          paneSlot: pane.paneSlot || `${pane.kind || 'main'}:0`,
+          scopeKey: pane.scopeKey,
+          lastUser: '',
+          lastAssistant: '',
+          justCompacted: false,
+          isManualFallback: true
+        };
+      }
+
+      function isMatchingTurnFingerprint(pane, fp) {
+        if (!pane || !fp) return false;
+        if (pane.turn) {
+          return pane.turn.fingerprint === fp;
+        }
+        return Boolean(pane.cascadeId && !hasVisibleHomeGreeting() && fp === buildManualFallbackFingerprint(pane));
+      }
+
+      // Extract lightweight DOM multi-turn fallback context WITHOUT calling getBoundingClientRect()
+      function extractDomFallbackContext(pane, lastUserEl, lastAssistantEl) {
+        const empty = { initialGoal: '', recentHistory: [] };
+        if (!pane || !pane.container || !pane.container.querySelectorAll) return empty;
+
+        const rawUserNodes = pane.container.querySelectorAll(USER_MSG_SELECTOR);
+        const rawAssistantNodes = pane.container.querySelectorAll('[data-markdown-root]');
+        const items = [];
+        for (let i = 0; i < rawUserNodes.length; i++) {
+          const el = rawUserNodes[i];
+          if (!belongsToPane(el, pane) || isElementHidden(el)) continue;
+          const text = getNodeText(el);
+          if (!text || COMPACT_CMD_RE.test(text)) continue;
+          items.push({ role: 'user', el, text });
+        }
+        for (let i = 0; i < rawAssistantNodes.length; i++) {
+          const el = rawAssistantNodes[i];
+          if (!belongsToPane(el, pane) || isElementHidden(el)) continue;
+          if (
+            el.closest &&
+            el.closest(USER_MSG_SELECTOR + ', [data-lexical-editor="true"], [data-testid="markdown-code-block-preview"]')
+          ) {
+            continue;
+          }
+          if (el.parentElement && el.parentElement.closest && el.parentElement.closest('[data-markdown-root]')) {
+            continue;
+          }
+          const text = getNodeText(el);
+          if (!text) continue;
+          items.push({ role: 'assistant', el, text });
+        }
+
+        const FOLLOWING_BIT = (typeof Node !== 'undefined' && Node.DOCUMENT_POSITION_FOLLOWING) || 4;
+        const PRECEDING_BIT = (typeof Node !== 'undefined' && Node.DOCUMENT_POSITION_PRECEDING) || 2;
+        if (items.length > 1 && typeof items[0].el.compareDocumentPosition === 'function') {
+          items.sort((a, b) => {
+            if (a.el === b.el) return 0;
+            const pos = a.el.compareDocumentPosition(b.el);
+            if (pos & FOLLOWING_BIT) return -1;
+            if (pos & PRECEDING_BIT) return 1;
+            return 0;
+          });
+        }
+
+        const turns = [];
+        let cur = null;
+        for (let i = 0; i < items.length; i++) {
+          const it = items[i];
+          if (it.role === 'user') {
+            cur = { userEl: it.el, assistantEl: null, user: it.text, assistantParts: [] };
+            turns.push(cur);
+          } else {
+            if (!cur) {
+              cur = { userEl: null, assistantEl: it.el, user: '', assistantParts: [it.text] };
+              turns.push(cur);
+            } else {
+              cur.assistantEl = it.el;
+              cur.assistantParts.push(it.text);
+            }
+          }
+        }
+
+        const completed = turns.filter((t) => t.assistantParts.length > 0);
+        if (completed.length <= 1) return empty;
+
+        const filtered = completed.filter(
+          (t) => !(lastAssistantEl && t.assistantEl === lastAssistantEl) && !(lastUserEl && t.userEl === lastUserEl && t.assistantParts.length > 0)
+        );
+        const historySource = filtered.length < completed.length ? filtered : completed.slice(0, -1);
+        const recentHistory = historySource.slice(-3).map((t) => ({
+          user: t.user.slice(-260),
+          assistant: truncateHeadTailText(t.assistantParts.join('\n\n'), 380, 120, 260)
+        }));
+        const initialGoal =
+          completed.length > 4 && completed[0].user ? completed[0].user.slice(0, 320) : '';
+        return { initialGoal, recentHistory };
+      }
+
       function extractLatestTurn(pane) {
         if (!pane || !pane.container || !pane.container.querySelectorAll) return null;
 
@@ -755,32 +912,53 @@
 
         const rawUserNodes = pane.container.querySelectorAll(USER_MSG_SELECTOR);
         let lastUserEl = null;
+        let lastUserIdx = -1;
         for (let i = rawUserNodes.length - 1; i >= 0; i--) {
           const el = rawUserNodes[i];
           if (!belongsToPane(el, pane)) continue;
           if (!isVisibleNode(el)) continue;
           lastUserEl = el;
+          lastUserIdx = i;
           break;
         }
 
         const FOLLOWING_BIT = (typeof Node !== 'undefined' && Node.DOCUMENT_POSITION_FOLLOWING) || 4;
+        let justCompacted = false;
+        let compactSig = '';
         if (
           lastUserEl &&
           typeof lastAssistantEl.compareDocumentPosition === 'function' &&
           (lastAssistantEl.compareDocumentPosition(lastUserEl) & FOLLOWING_BIT)
         ) {
-          return null;
+          const trailingUserText = getNodeText(lastUserEl);
+          if (!COMPACT_CMD_RE.test(trailingUserText)) {
+            return null;
+          }
+          justCompacted = true;
+          compactSig = `|compact:${rawUserNodes.length}:${hashText(trailingUserText)}`;
+          lastUserEl = null;
+          for (let i = lastUserIdx - 1; i >= 0; i--) {
+            const el = rawUserNodes[i];
+            if (!belongsToPane(el, pane) || isElementHidden(el)) continue;
+            const prevText = getNodeText(el);
+            if (!prevText || COMPACT_CMD_RE.test(prevText)) continue;
+            lastUserEl = el;
+            break;
+          }
         }
 
         const lastUser = lastUserEl ? getNodeText(lastUserEl) : '';
-        const fingerprint = `${hashText(pane.scopeKey)}_${hashText(lastUser.slice(-200) + '||' + lastAssistant.slice(-300))}`;
+        const fingerprint = `${hashText(pane.scopeKey)}_${hashText(lastUser.slice(-200) + '||' + lastAssistant.slice(-300) + compactSig)}`;
         return {
           fingerprint,
           conversationId: pane.conversationId,
           paneSlot: pane.paneSlot || `${pane.kind || 'main'}:0`,
           scopeKey: pane.scopeKey,
           lastUser: lastUser.slice(-600),
-          lastAssistant: truncateAssistantText(lastAssistant)
+          lastAssistant: truncateAssistantText(lastAssistant),
+          justCompacted,
+          lastUserEl,
+          lastAssistantEl
         };
       }
 
@@ -807,7 +985,28 @@
         state.wasGenerating = false;
         const turn = pane.turn;
         if (!turn) {
-          clearPaneState(state, { clearInflight: true });
+          const keepManualCurrent = Boolean(
+            state.currentFingerprint && isMatchingTurnFingerprint(pane, state.currentFingerprint)
+          );
+          const keepManualInflight = Boolean(
+            state.inflightFingerprint && isMatchingTurnFingerprint(pane, state.inflightFingerprint)
+          );
+          if (!keepManualCurrent) {
+            state.currentSuggestion = '';
+            state.currentFingerprint = '';
+            clearRetryState(state);
+          }
+          if (!keepManualInflight) {
+            clearInflightState(state);
+          }
+          if (!keepManualCurrent && !keepManualInflight && pane.scopeKey) {
+            const manualFp = buildManualFallbackFingerprint(pane);
+            const cached = manualFp ? scopeSuggestionCache.get(pane.scopeKey) : null;
+            if (cached && cached.fingerprint === manualFp && cached.suggestion && !dismissedFingerprints.has(manualFp)) {
+              state.currentFingerprint = cached.fingerprint;
+              state.currentSuggestion = cached.suggestion;
+            }
+          }
           return;
         }
 
@@ -819,6 +1018,19 @@
         }
         if (state.retryFingerprint && state.retryFingerprint !== turn.fingerprint) {
           clearRetryState(state);
+        }
+
+        if (
+          !state.currentSuggestion &&
+          !state.inflightReqId &&
+          !dismissedFingerprints.has(turn.fingerprint) &&
+          pane.scopeKey
+        ) {
+          const cached = scopeSuggestionCache.get(pane.scopeKey);
+          if (cached && cached.fingerprint === turn.fingerprint && cached.suggestion) {
+            state.currentFingerprint = cached.fingerprint;
+            state.currentSuggestion = cached.suggestion;
+          }
         }
       }
 
@@ -845,14 +1057,14 @@
         if (!matchedPane || !matchedState) return;
 
         const expectedFp = matchedState.inflightFingerprint;
+        const wasManual = Boolean(matchedState.inflightManual);
         clearInflightState(matchedState);
 
         evaluatePane(matchedPane);
         if (
           matchedPane.generating ||
-          !matchedPane.turn ||
           !expectedFp ||
-          matchedPane.turn.fingerprint !== expectedFp ||
+          !isMatchingTurnFingerprint(matchedPane, expectedFp) ||
           (matchedState.scopeKey && matchedState.scopeKey !== matchedPane.scopeKey)
         ) {
           reconcilePaneState(matchedPane, matchedState);
@@ -865,6 +1077,7 @@
           matchedState.currentFingerprint = '';
           matchedState.currentSuggestion = '';
           clearRetryState(matchedState);
+          clearManualFeedback(matchedState);
           showInvalidModelAlert(payload.invalidModel || (boot && boot.userConfig && boot.userConfig.promptSuggestionModel) || '');
           syncOverlays(panes);
           return;
@@ -872,7 +1085,11 @@
         if (!payload || !payload.ok || payload.completed === false) {
           matchedState.currentFingerprint = '';
           matchedState.currentSuggestion = '';
-          scheduleRetryAfterBackoff(matchedState, expectedFp);
+          if (wasManual) {
+            setManualFeedback(matchedState, MODULES.i18n ? '未生成，重试' : 'Retry');
+          } else {
+            scheduleRetryAfterBackoff(matchedState, expectedFp);
+          }
           syncOverlays(panes);
           return;
         }
@@ -882,39 +1099,65 @@
           removeInvalidModelAlert();
         }
         clearRetryState(matchedState);
+        clearManualFeedback(matchedState);
+        const nextSuggestion = payload.suggestion ? String(payload.suggestion).trim() : '';
         matchedState.currentFingerprint = expectedFp;
-        matchedState.currentSuggestion = payload.suggestion ? String(payload.suggestion).trim() : '';
+        matchedState.currentSuggestion = nextSuggestion;
+        if (nextSuggestion) {
+          rememberScopeSuggestion(matchedPane.scopeKey, expectedFp, nextSuggestion);
+        } else {
+          forgetScopeSuggestion(matchedPane.scopeKey);
+          if (wasManual) {
+            setManualFeedback(matchedState, MODULES.i18n ? '未生成，重试' : 'Retry');
+          }
+        }
         syncOverlays(panes);
       };
 
-      function requestSuggestion(pane, state, turn) {
-        if (!pane || !state || !turn || !turn.fingerprint) return;
-        if (pausedInvalidModel) return;
+      function requestSuggestion(pane, state, turn, { force = false, manual = false } = {}) {
+        if (!pane || !state || !turn || !turn.fingerprint) return false;
+        if (pausedInvalidModel) return false;
         if (
-          turn.fingerprint === state.currentFingerprint ||
-          dismissedFingerprints.has(turn.fingerprint) ||
-          turn.fingerprint === state.inflightFingerprint ||
-          (state.retryFingerprint === turn.fingerprint && state.retryAfterMs > Date.now())
+          !force &&
+          (turn.fingerprint === state.currentFingerprint ||
+            dismissedFingerprints.has(turn.fingerprint) ||
+            turn.fingerprint === state.inflightFingerprint ||
+            (state.retryFingerprint === turn.fingerprint && state.retryAfterMs > Date.now()))
         ) {
-          return;
+          return false;
         }
-        if (typeof window.__agRequestPromptSuggestion !== 'function') return;
+        if (force && state.inflightReqId) {
+          return false;
+        }
+        if (typeof window.__agRequestPromptSuggestion !== 'function') return false;
 
         clearInflightState(state);
+        clearManualFeedback(state);
         reqSeq += 1;
         const reqId = `ps-${Date.now()}-${reqSeq}`;
         state.inflightReqId = reqId;
         state.inflightFingerprint = turn.fingerprint;
+        state.inflightManual = Boolean(manual);
         state.inflightTimer = setTimeout(() => {
           state.inflightTimer = null;
           if (state.inflightReqId !== reqId) return;
           const timedOutFp = state.inflightFingerprint;
+          const timedOutManual = Boolean(state.inflightManual);
           state.inflightReqId = '';
           state.inflightFingerprint = '';
-          if (timedOutFp && !disposed) {
+          state.inflightManual = false;
+          if (timedOutManual) {
+            setManualFeedback(state, MODULES.i18n ? '超时，重试' : 'Timed out');
+            if (!disposed) syncOverlays();
+          } else if (timedOutFp && !disposed) {
             scheduleRetryAfterBackoff(state, timedOutFp, 250);
           }
         }, INFLIGHT_TIMEOUT_MS);
+
+        const domCtx = turn.isManualFallback
+          ? { initialGoal: '', recentHistory: [] }
+          : extractDomFallbackContext(pane, turn.lastUserEl, turn.lastAssistantEl);
+
         try {
           window.__agRequestPromptSuggestion(
             JSON.stringify({
@@ -923,14 +1166,56 @@
               conversationId: turn.conversationId,
               paneSlot: turn.paneSlot || pane.paneSlot || `${pane.kind || 'main'}:0`,
               lastUser: turn.lastUser,
-              lastAssistant: turn.lastAssistant
+              lastAssistant: turn.lastAssistant,
+              initialGoal: domCtx.initialGoal,
+              recentHistory: domCtx.recentHistory,
+              justCompacted: Boolean(turn.justCompacted),
+              force: Boolean(force),
+              manual: Boolean(manual)
             })
           );
+          return true;
         } catch {
           if (state.inflightReqId === reqId) {
             clearInflightState(state);
           }
+          return false;
         }
+      }
+
+      function triggerManualSuggestion(editor) {
+        if (disposed || !editor || pausedInvalidModel || !isEditorEmpty(editor) || isComposing) return false;
+        const panes = discoverPanes();
+        prunePaneStates(panes);
+        const pane = panes.find((p) => p.editor === editor);
+        if (!pane || isPaneDictating(pane)) return false;
+        const state = getOrCreatePaneState(pane);
+        if (state.inflightReqId) return false;
+
+        evaluatePane(pane);
+        if (pane.generating) {
+          reconcilePaneState(pane, state);
+          syncOverlays(panes);
+          return false;
+        }
+
+        const targetTurn = pane.turn || buildManualFallbackTurn(pane);
+        if (!targetTurn) {
+          syncOverlays(panes);
+          return false;
+        }
+
+        state.scopeKey = pane.scopeKey;
+        dismissedFingerprints.delete(targetTurn.fingerprint);
+        forgetScopeSuggestion(pane.scopeKey);
+        clearRetryState(state);
+        clearManualFeedback(state);
+        state.currentSuggestion = '';
+        state.currentFingerprint = '';
+
+        const started = requestSuggestion(pane, state, targetTurn, { force: true, manual: true });
+        syncOverlays(panes);
+        return started;
       }
 
       function insertTextIntoLexical(editor, text, onDone) {
@@ -999,6 +1284,7 @@
         const panes = Array.isArray(existingPanes) ? existingPanes : discoverPanes();
         prunePaneStates(panes);
         const activeOverlays = new Set();
+        const activeManualBtns = new Set();
 
         for (let i = 0; i < panes.length; i++) {
           const pane = panes[i];
@@ -1008,27 +1294,110 @@
 
           const state = paneStates.get(editor);
           let overlay = host.querySelector('.' + OVERLAY_CLASS);
+          let manualBtn = host.querySelector('.' + MANUAL_BTN_CLASS);
           let activeText = '';
+          const editorEmpty = isEditorEmpty(editor);
+          const editorBlocked = isComposing || isPaneDictating(pane);
 
           if (
             state &&
             state.currentSuggestion &&
             state.currentFingerprint &&
             !dismissedFingerprints.has(state.currentFingerprint) &&
-            !isComposing &&
-            !isPaneDictating(pane) &&
-            isEditorEmpty(editor)
+            !editorBlocked &&
+            editorEmpty
           ) {
             if (pane.turn === undefined || pane.generating === undefined) {
               evaluatePane(pane);
             }
             const scopeMatches = !state.scopeKey || state.scopeKey === pane.scopeKey;
-            const fpMatches = Boolean(pane.turn && pane.turn.fingerprint === state.currentFingerprint);
+            const fpMatches = isMatchingTurnFingerprint(pane, state.currentFingerprint);
             if (!pane.generating && scopeMatches && fpMatches) {
               activeText = state.currentSuggestion;
             } else {
               reconcilePaneState(pane, state);
             }
+          }
+
+          const paneGenerating =
+            pane.generating !== undefined
+              ? pane.generating
+              : !activeText && editorEmpty && !editorBlocked
+              ? isPaneGenerating(pane)
+              : false;
+          const hasManualContext = Boolean(
+            pane.turn || (pane.cascadeId && !hasVisibleHomeGreeting())
+          );
+          const showManualBtn = Boolean(
+            !activeText &&
+              !pausedInvalidModel &&
+              !editorBlocked &&
+              editorEmpty &&
+              !paneGenerating &&
+              hasManualContext
+          );
+
+          if (showManualBtn) {
+            if (!manualBtn) {
+              try {
+                if (typeof getComputedStyle === 'function' && getComputedStyle(host).position === 'static') {
+                  host.style.position = 'relative';
+                }
+              } catch {}
+              manualBtn = document.createElement('button');
+              manualBtn.type = 'button';
+              manualBtn.className = MANUAL_BTN_CLASS;
+              manualBtn.addEventListener('mousedown', (ev) => {
+                ev.preventDefault();
+                ev.stopPropagation();
+              });
+              manualBtn.addEventListener('click', (ev) => {
+                ev.preventDefault();
+                ev.stopPropagation();
+                const liveEditor = host.querySelector('[data-lexical-editor="true"]') || editor;
+                triggerManualSuggestion(liveEditor);
+              });
+              host.appendChild(manualBtn);
+              createdManualBtns.add(manualBtn);
+            }
+            manualBtn._agEditor = editor;
+            const isLoading = Boolean(state && state.inflightReqId);
+            const feedbackText = !isLoading && state && state.manualFeedbackText ? state.manualFeedbackText : '';
+            const nextState = isLoading ? 'loading' : feedbackText ? 'retry' : 'idle';
+            const nextLabel = isLoading
+              ? MODULES.i18n
+                ? '预测中…'
+                : 'Thinking…'
+              : feedbackText || (MODULES.i18n ? '✦ 生成预测' : '✦ Suggest');
+            const nextTitle = isLoading
+              ? MODULES.i18n
+                ? '正在基于对话上下文生成下一句预测'
+                : 'Generating next-prompt suggestion from conversation context'
+              : MODULES.i18n
+              ? '手动基于当前对话上下文生成下一句预测'
+              : 'Manually generate next-prompt suggestion from conversation context';
+            if (manualBtn.getAttribute('data-state') !== nextState) {
+              manualBtn.setAttribute('data-state', nextState);
+            }
+            manualBtn.disabled = isLoading;
+            if (manualBtn.textContent !== nextLabel) {
+              manualBtn.textContent = nextLabel;
+            }
+            if (manualBtn.title !== nextTitle) {
+              manualBtn.title = nextTitle;
+            }
+            try {
+              if (typeof getComputedStyle === 'function') {
+                const cs = getComputedStyle(editor);
+                if (cs && cs.paddingTop) {
+                  manualBtn.style.top = cs.paddingTop;
+                }
+              }
+            } catch {}
+            manualBtn.hidden = false;
+            activeManualBtns.add(manualBtn);
+          } else if (manualBtn) {
+            manualBtn.hidden = true;
           }
 
           if (!activeText) {
@@ -1100,6 +1469,12 @@
             if (!ov.isConnected) createdOverlays.delete(ov);
           }
         }
+        for (const btn of Array.from(createdManualBtns)) {
+          if (!activeManualBtns.has(btn)) {
+            btn.hidden = true;
+            if (!btn.isConnected) createdManualBtns.delete(btn);
+          }
+        }
       }
 
       function acceptSuggestion(editor) {
@@ -1115,8 +1490,7 @@
         evaluatePane(pane);
         if (
           pane.generating ||
-          !pane.turn ||
-          pane.turn.fingerprint !== state.currentFingerprint ||
+          !isMatchingTurnFingerprint(pane, state.currentFingerprint) ||
           (state.scopeKey && state.scopeKey !== pane.scopeKey)
         ) {
           reconcilePaneState(pane, state);
@@ -1132,6 +1506,7 @@
           if (disposed) return;
           if (inserted) {
             markDismissed(fp);
+            forgetScopeSuggestion(pane.scopeKey);
           } else if (
             paneStates.get(editor) === state &&
             state.currentFingerprint === fp &&
@@ -1257,8 +1632,7 @@
         evaluatePane(pane);
         if (
           pane.generating ||
-          !pane.turn ||
-          pane.turn.fingerprint !== state.currentFingerprint ||
+          !isMatchingTurnFingerprint(pane, state.currentFingerprint) ||
           (state.scopeKey && state.scopeKey !== pane.scopeKey)
         ) {
           reconcilePaneState(pane, state);
@@ -1282,6 +1656,7 @@
 
         if (e.key === 'Escape') {
           markDismissed(state.currentFingerprint);
+          forgetScopeSuggestion(pane.scopeKey);
           state.currentSuggestion = '';
           syncOverlays(panes);
         }
@@ -1289,7 +1664,12 @@
 
       function onCompositionStart() {
         isComposing = true;
-        syncOverlays();
+        for (const btn of createdManualBtns) {
+          if (btn && !btn.hidden) btn.hidden = true;
+        }
+        if (hasAnyRenderableSuggestion()) {
+          syncOverlays();
+        }
       }
 
       function onCompositionEnd() {
@@ -1298,7 +1678,13 @@
       }
 
       function onInput() {
-        if (disposed || !hasAnyRenderableSuggestion()) return;
+        if (disposed) return;
+        for (const btn of createdManualBtns) {
+          if (btn && !btn.hidden && btn._agEditor && !isEditorEmpty(btn._agEditor)) {
+            btn.hidden = true;
+          }
+        }
+        if (!hasAnyRenderableSuggestion()) return;
         syncOverlays();
       }
 
@@ -1320,11 +1706,12 @@
 
       function isOwnOverlayMutation(records) {
         if (!Array.isArray(records) || records.length === 0) return false;
+        const ownSelector = '.' + OVERLAY_CLASS + ', .' + MANUAL_BTN_CLASS;
         for (let i = 0; i < records.length; i++) {
           const r = records[i];
           if (!r) return false;
           const target = r.target;
-          if (target && target.closest && target.closest('.' + OVERLAY_CLASS)) continue;
+          if (target && target.closest && target.closest(ownSelector)) continue;
           if (r.type === 'attributes') return false;
           const nodes = [];
           if (r.addedNodes) {
@@ -1334,10 +1721,14 @@
             for (let j = 0; j < r.removedNodes.length; j++) nodes.push(r.removedNodes[j]);
           }
           if (nodes.length === 0) return false;
-          const allOverlay = nodes.every(
-            (n) => n && n.nodeType === 1 && n.classList && n.classList.contains(OVERLAY_CLASS)
+          const allOwn = nodes.every(
+            (n) =>
+              n &&
+              n.nodeType === 1 &&
+              n.classList &&
+              (n.classList.contains(OVERLAY_CLASS) || n.classList.contains(MANUAL_BTN_CLASS))
           );
-          if (!allOverlay) return false;
+          if (!allOwn) return false;
         }
         return true;
       }
@@ -1450,14 +1841,20 @@
         for (const st of paneStates.values()) {
           clearInflightState(st);
           clearRetryState(st);
+          clearManualFeedback(st);
         }
         paneStates.clear();
+        scopeSuggestionCache.clear();
         dismissedFingerprints.clear();
         for (const ov of createdOverlays) {
           if (ov.parentElement) ov.parentElement.removeAttribute(HAS_SUGGESTION_ATTR);
           ov.remove();
         }
         createdOverlays.clear();
+        for (const btn of createdManualBtns) {
+          btn.remove();
+        }
+        createdManualBtns.clear();
         cleanupPromptSuggestionsDom();
       });
     })();

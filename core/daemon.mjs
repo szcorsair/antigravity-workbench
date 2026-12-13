@@ -82,6 +82,7 @@ const quotaClient = quotaClientMod
 const promptSuggester = promptSuggestMod
   ? promptSuggestMod.createPromptSuggestionEngine({
       getConfig: () => bundleCtrl.getState().activeConfig,
+      getDatabaseSync: () => DatabaseSync,
       runOnce: cliOpts.runOnce
     })
   : null;

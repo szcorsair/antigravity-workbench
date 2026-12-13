@@ -11,19 +11,23 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFile, spawn, spawnSync } from 'node:child_process';
 import { promisify } from 'node:util';
+import { parseProto } from './protobuf.mjs';
 
 const execFileAsync = promisify(execFile);
 
-const MAX_TURNS_PER_WORKER = 12;
+const MAX_TURNS_PER_WORKER = 8;
 const WARMUP_TIMEOUT_MS = 75000;
 const TURN_TIMEOUT_MS = 30000;
 const CLEAN_CONVERSATION_TIMEOUT_MS = 10000;
 const CLEANED_IDS_LIMIT = 500;
 const MODELS_CACHE_TTL_MS = 5 * 60 * 1000;
 const MODELS_FETCH_TIMEOUT_MS = 12000;
-const CACHE_LIMIT = 100;
+const CACHE_LIMIT = 200;
 const CJK_CHAR_RE = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af]/;
 const SAFE_CONVERSATION_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const VALID_DB_CONVERSATION_ID_RE = /^[a-zA-Z0-9_-]{8,128}$/;
+const COMPACT_CMD_RE = /^\/compact(?:\s|$)/i;
+const SYSTEM_INJECTED_USER_RE = /^(?:<identity\b|<context_summary\b|<system[_-])/i;
 
 export const PROMPT_SUGGEST_AGY_SETTINGS = Object.freeze({
   agentMode: '',
@@ -271,13 +275,13 @@ export function parseAgyModelsOutput(rawOutput, { includeOrchestrator = false } 
 
 export const PROMPT_SUGGEST_SYSTEM_INSTRUCTION = [
   '你是一个无状态的聊天输入框「下一句提示词预测器」（类似 Claude Code 的 Prompt Suggestions）。',
-  '本工作进程会按顺序接收来自完全不同项目、完全不同独立会话的预测请求，每条用户消息都只包含一个独立的 <independent_dialogue_snapshot> 对话快照。',
-  '请站在当前快照中「用户」的视角，预测用户下一步最可能、最自然想发出的那一句简短跟进指令或追问。',
+  '本工作进程会按顺序接收来自完全不同项目、完全不同独立会话的预测请求，每条用户消息都只包含一个独立的 <independent_dialogue_snapshot> 对话快照（可能包含初始目标、/compact 上下文压缩摘要、最近几轮历史与最新一轮对话）。',
+  '请站在当前快照中「用户」的视角，综合整体任务目标、当前进度与最新进展，预测用户下一步最可能、最自然想发出的那一句简短跟进指令或追问。',
   '严格遵守以下规则：',
   '1. 【严格跨会话隔离】每条用户消息都是彼此完全隔离的独立快照。你必须彻底忽略本工作进程中之前所有轮次的对话内容、项目背景、文件路径、任务和预测结果，严禁将之前任何会话的内容带入当前预测。',
   '2. 只输出预测的那一句话本身，不要任何前缀、引号、解释、编号、Markdown 标记或换行。',
-  '3. 保持与当前快照用户语言一致，中文控制在 4~28 个字以内（英文控制在 3~12 个词以内），具体、自然且可直接执行。',
-  '4. 即使助手已经完成当前操作、给出结论或完整收尾，也请默认给出用户最自然的一句后续动作或延伸追问（如验证效果、跑测试、检查状态/日志、提交推送、清理遗留项、展开某项细节或继续推进下一步）；仅当当前快照仅为纯礼貌寒暄（如“谢谢/不客气”）或完全缺乏有效任务语境时，才输出 NONE（严禁借用之前轮次的上下文硬编）。',
+  '3. 保持与当前快照用户语言一致，中文控制在 4~28 个字以内（英文控制在 3~12 个词以内），紧扣主线任务、具体自然且可直接执行。',
+  '4. 若快照包含 /compact 上下文压缩摘要或标明刚完成压缩，优先依据其中的任务目标、当前进度与待办下一步（Next Steps）给出自然的续接推进指令；即使助手已经完成当前操作、给出结论或完整收尾，也请默认给出用户最自然的一句后续动作或延伸追问（如验证效果、跑测试、检查状态/日志、提交推送、清理遗留项、展开某项细节或继续推进下一步）；仅当当前快照仅为纯礼貌寒暄（如“谢谢/不客气”）或完全缺乏有效任务语境时，才输出 NONE（严禁借用之前轮次的上下文硬编）。',
   '5. 绝对不要调用任何工具或子代理，直接输出文本。'
 ].join('\n');
 
@@ -288,9 +292,343 @@ function escapeSnapshotTagContent(text) {
     .trim();
 }
 
+function safeSliceHead(text, maxChars) {
+  const s = String(text || '').trim();
+  if (!s || maxChars <= 0 || s.length <= maxChars) return s;
+  let end = maxChars;
+  const lastCode = s.charCodeAt(end - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) end -= 1;
+  return s.slice(0, end);
+}
+
+function safeSliceTail(text, maxChars) {
+  const s = String(text || '').trim();
+  if (!s || maxChars <= 0 || s.length <= maxChars) return s;
+  let start = s.length - maxChars;
+  const firstCode = s.charCodeAt(start);
+  if (firstCode >= 0xdc00 && firstCode <= 0xdfff) start += 1;
+  return s.slice(start);
+}
+
+function truncateHeadTail(text, maxChars, headChars, tailChars) {
+  const s = String(text || '').trim();
+  if (!s || s.length <= maxChars) return s;
+  const head = safeSliceHead(s, headChars);
+  const tail = safeSliceTail(s, tailChars);
+  return `${head}\n...\n${tail}`;
+}
+
+function decodeProtoUtf8(val) {
+  if (!(val instanceof Uint8Array || Buffer.isBuffer(val)) || val.length === 0) return '';
+  return Buffer.from(val).toString('utf8').trim();
+}
+
+function extractDbUserText(stepPayload) {
+  if (!stepPayload) return '';
+  const top = parseProto(stepPayload);
+  const bodyBuf = top.get(19);
+  if (!bodyBuf) return '';
+  const body = parseProto(bodyBuf);
+  const direct = decodeProtoUtf8(body.get(2));
+  if (direct) return direct;
+  const fallbackBuf = body.get(3);
+  if (fallbackBuf instanceof Uint8Array || Buffer.isBuffer(fallbackBuf)) {
+    const nested = parseProto(fallbackBuf);
+    return decodeProtoUtf8(nested.get(1));
+  }
+  return '';
+}
+
+function extractDbAssistantText(stepPayload) {
+  if (!stepPayload) return '';
+  const top = parseProto(stepPayload);
+  const bodyBuf = top.get(20);
+  if (!bodyBuf) return '';
+  const body = parseProto(bodyBuf);
+  return decodeProtoUtf8(body.get(8)) || decodeProtoUtf8(body.get(1));
+}
+
+function extractDbCheckpointSummary(stepPayload) {
+  if (!stepPayload) return '';
+  const top = parseProto(stepPayload);
+  const bodyBuf = top.get(30);
+  if (!bodyBuf) return '';
+  const body = parseProto(bodyBuf);
+  return decodeProtoUtf8(body.get(5));
+}
+
+export function summarizeCompactionCheckpoint(rawSummary, maxChars = 1400) {
+  const text = String(rawSummary || '').trim();
+  if (!text) return '';
+  if (text.length <= maxChars) return text;
+
+  const lines = text.split(/\r?\n/);
+  const sections = [];
+  let currentHeading = '';
+  let currentLines = [];
+
+  for (const line of lines) {
+    const m = line.match(/^##\s+(.+)$/);
+    if (m) {
+      if (currentHeading || currentLines.length > 0) {
+        sections.push({ heading: currentHeading, body: currentLines.join('\n').trim() });
+      }
+      currentHeading = line.trim();
+      currentLines = [];
+    } else {
+      currentLines.push(line);
+    }
+  }
+  if (currentHeading || currentLines.length > 0) {
+    sections.push({ heading: currentHeading, body: currentLines.join('\n').trim() });
+  }
+
+  const namedSections = sections.filter((s) => s.heading && s.body);
+  if (namedSections.length < 2) {
+    const headLen = Math.floor(maxChars * 0.4);
+    const tailLen = Math.max(100, maxChars - headLen - 6);
+    return truncateHeadTail(text, maxChars, headLen, tailLen);
+  }
+
+  const prioritySpecs = [
+    { re: /next\s*steps?|pending|todo|下一步|待办/i, ratio: 0.34, preferTail: false },
+    { re: /task\s*overview|goal|任务|目标/i, ratio: 0.24, preferTail: false },
+    { re: /active\s*context|current|当前|现场/i, ratio: 0.22, preferTail: true },
+    { re: /commitments?|constraints?|约束|规则/i, ratio: 0.12, preferTail: false },
+    { re: /progress|进展|进度/i, ratio: 0.16, preferTail: true }
+  ];
+
+  const picked = [];
+  const usedIdx = new Set();
+  for (const spec of prioritySpecs) {
+    const idx = namedSections.findIndex((s, i) => !usedIdx.has(i) && spec.re.test(s.heading));
+    if (idx >= 0) {
+      usedIdx.add(idx);
+      picked.push({ idx, section: namedSections[idx], spec });
+    }
+  }
+
+  if (picked.length === 0) {
+    const headLen = Math.floor(maxChars * 0.4);
+    const tailLen = Math.max(100, maxChars - headLen - 6);
+    return truncateHeadTail(text, maxChars, headLen, tailLen);
+  }
+
+  // Allocate character budget in priority order so Next Steps & Task Overview are never starved,
+  // then re-sort into original section order for natural readability.
+  const builtBlocks = [];
+  let remaining = maxChars;
+  for (let i = 0; i < picked.length && remaining > 48; i++) {
+    const { idx, section, spec } = picked[i];
+    const targetBudget = Math.min(remaining, Math.max(120, Math.floor(maxChars * spec.ratio)));
+    const headingPrefix = `${section.heading}\n`;
+    const bodyBudget = targetBudget - headingPrefix.length;
+    if (bodyBudget < 32) continue;
+    const bodyChunk =
+      section.body.length <= bodyBudget
+        ? section.body
+        : spec.preferTail
+        ? `...\n${safeSliceTail(section.body, Math.max(24, bodyBudget - 4))}`
+        : `${safeSliceHead(section.body, Math.max(24, bodyBudget - 4))}\n...`;
+    const block = `${headingPrefix}${bodyChunk}`;
+    builtBlocks.push({ idx, block });
+    remaining -= block.length + 2;
+  }
+
+  builtBlocks.sort((a, b) => a.idx - b.idx);
+  const joined = builtBlocks.map((b) => b.block).join('\n\n').trim();
+  if (!joined) {
+    const headLen = Math.floor(maxChars * 0.4);
+    const tailLen = Math.max(100, maxChars - headLen - 6);
+    return truncateHeadTail(text, maxChars, headLen, tailLen);
+  }
+  return joined.length <= maxChars ? joined : safeSliceHead(joined, maxChars);
+}
+
+export function extractConversationContextFromDb(
+  conversationId,
+  conversationsDir,
+  { DatabaseSyncImpl = null } = {}
+) {
+  const cid = String(conversationId || '').trim();
+  if (!cid || !VALID_DB_CONVERSATION_ID_RE.test(cid) || !conversationsDir || typeof DatabaseSyncImpl !== 'function') {
+    return null;
+  }
+  const dbPath = path.join(conversationsDir, `${cid}.db`);
+  if (!fs.existsSync(dbPath)) {
+    return null;
+  }
+
+  let db = null;
+  try {
+    db = new DatabaseSyncImpl(dbPath, { readOnly: true, timeout: 1000 });
+    const rows = db
+      .prepare('SELECT idx, step_type, status, step_payload FROM steps WHERE step_type IN (14, 15, 23) ORDER BY idx ASC')
+      .all();
+
+    if (!Array.isArray(rows) || rows.length === 0) {
+      return null;
+    }
+
+    const turns = [];
+    let currentTurn = null;
+    let latestCheckpoint = null;
+    let latestNonCompactUserIdx = -1;
+    let latestNonCompactUserText = '';
+
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      if (!row || !row.step_payload) continue;
+      if (row.step_type === 14) {
+        const text = extractDbUserText(row.step_payload);
+        if (!text || SYSTEM_INJECTED_USER_RE.test(text)) continue;
+        if (COMPACT_CMD_RE.test(text)) {
+          currentTurn = null;
+          continue;
+        }
+        latestNonCompactUserIdx = row.idx;
+        latestNonCompactUserText = text;
+        currentTurn = {
+          userIdx: row.idx,
+          user: text,
+          assistantIdx: -1,
+          assistantParts: []
+        };
+        turns.push(currentTurn);
+      } else if (row.step_type === 15) {
+        const text = extractDbAssistantText(row.step_payload);
+        if (!text) continue;
+        if (!currentTurn) {
+          currentTurn = {
+            userIdx: -1,
+            user: '',
+            assistantIdx: row.idx,
+            assistantParts: [text]
+          };
+          turns.push(currentTurn);
+        } else {
+          currentTurn.assistantIdx = row.idx;
+          currentTurn.assistantParts.push(text);
+        }
+      } else if (row.step_type === 23 && row.status === 3) {
+        const summaryText = extractDbCheckpointSummary(row.step_payload);
+        if (summaryText) {
+          latestCheckpoint = { idx: row.idx, summaryText };
+          currentTurn = null;
+        }
+      }
+    }
+
+    const completedTurns = turns
+      .filter((t) => t.assistantParts.length > 0)
+      .map((t) => ({
+        userIdx: t.userIdx,
+        assistantIdx: t.assistantIdx,
+        user: t.user,
+        assistant: t.assistantParts.join('\n\n')
+      }));
+
+    const lastCompleted = completedTurns.length > 0 ? completedTurns[completedTurns.length - 1] : null;
+    const lastCompletedEndIdx = lastCompleted
+      ? Math.max(lastCompleted.userIdx, lastCompleted.assistantIdx)
+      : -1;
+    const hasPendingUserTurn =
+      latestNonCompactUserIdx > lastCompletedEndIdx &&
+      (!latestCheckpoint || latestNonCompactUserIdx > latestCheckpoint.idx);
+    const justCompacted = Boolean(
+      latestCheckpoint &&
+        latestCheckpoint.idx > lastCompletedEndIdx &&
+        latestNonCompactUserIdx < latestCheckpoint.idx
+    );
+
+    if (!lastCompleted && !latestCheckpoint && !latestNonCompactUserText) {
+      return null;
+    }
+
+    let compactionSummary = '';
+    let initialGoal = '';
+    let recentHistory = [];
+    let lastUser = '';
+    let lastAssistant = '';
+
+    if (latestCheckpoint) {
+      compactionSummary = summarizeCompactionCheckpoint(
+        latestCheckpoint.summaryText,
+        justCompacted ? 1800 : 1200
+      );
+      const postCompactTurns = completedTurns.filter(
+        (t) => Math.max(t.userIdx, t.assistantIdx) > latestCheckpoint.idx
+      );
+      if (postCompactTurns.length > 0) {
+        const tailTurn = postCompactTurns[postCompactTurns.length - 1];
+        const prevTurns = postCompactTurns.slice(0, -1).slice(-3);
+        recentHistory = prevTurns.map((t) => ({
+          user: safeSliceTail(t.user, 260),
+          assistant: truncateHeadTail(t.assistant, 380, 120, 260)
+        }));
+        lastUser = safeSliceTail(tailTurn.user, 600);
+        lastAssistant = truncateHeadTail(tailTurn.assistant, 1400, 400, 1000);
+      } else if (lastCompleted) {
+        // Just compacted: attach a compact anchor of the pre-compaction last turn alongside compactionSummary
+        lastUser = safeSliceTail(lastCompleted.user, 400);
+        lastAssistant = truncateHeadTail(lastCompleted.assistant, 800, 240, 560);
+      }
+    } else if (completedTurns.length > 0) {
+      const tailTurn = completedTurns[completedTurns.length - 1];
+      const historyWindow = completedTurns.slice(0, -1).slice(-3);
+      if (completedTurns.length > 4 && completedTurns[0].user) {
+        initialGoal = safeSliceHead(completedTurns[0].user, 320);
+      }
+      recentHistory = historyWindow.map((t) => ({
+        user: safeSliceTail(t.user, 260),
+        assistant: truncateHeadTail(t.assistant, 380, 120, 260)
+      }));
+      lastUser = safeSliceTail(tailTurn.user, 600);
+      lastAssistant = truncateHeadTail(tailTurn.assistant, 1400, 400, 1000);
+    } else if (latestNonCompactUserText) {
+      lastUser = safeSliceTail(latestNonCompactUserText, 600);
+    }
+
+    const dbRevision = [
+      'v1',
+      lastCompleted ? lastCompleted.userIdx : -1,
+      lastCompleted ? lastCompleted.assistantIdx : -1,
+      latestCheckpoint ? latestCheckpoint.idx : -1,
+      latestNonCompactUserIdx,
+      completedTurns.length,
+      lastCompleted ? lastCompleted.assistant.length : 0
+    ].join(':');
+
+    return {
+      source: 'db',
+      dbRevision,
+      initialGoal,
+      compactionSummary,
+      recentHistory,
+      lastUser,
+      lastAssistant,
+      justCompacted,
+      hasPendingUserTurn,
+      latestUserText: safeSliceTail(latestNonCompactUserText, 600)
+    };
+  } catch {
+    return null;
+  } finally {
+    if (db) {
+      try {
+        db.close();
+      } catch {}
+    }
+  }
+}
+
 export function buildPromptSuggestionPrompt({
   conversationId = '',
   turnSeq = 0,
+  initialGoal = '',
+  compactionSummary = '',
+  recentHistory = [],
+  justCompacted = false,
   lastUser = '',
   lastAssistant = ''
 } = {}) {
@@ -304,14 +642,59 @@ export function buildPromptSuggestionPrompt({
     attrs.length > 0
       ? `<independent_dialogue_snapshot ${attrs.join(' ')}>`
       : '<independent_dialogue_snapshot>';
+  const safeGoal = escapeSnapshotTagContent(initialGoal);
+  const safeSummary = escapeSnapshotTagContent(compactionSummary);
+  const safeHistoryLines = [];
+  if (Array.isArray(recentHistory) && recentHistory.length > 0) {
+    const trimmed = recentHistory.slice(-3);
+    for (let i = 0; i < trimmed.length; i++) {
+      const item = trimmed[i];
+      if (!item || typeof item !== 'object') continue;
+      const u = escapeSnapshotTagContent(item.user);
+      const a = escapeSnapshotTagContent(item.assistant);
+      if (!u && !a) continue;
+      const label = `历史轮次 ${i + 1}`;
+      const segs = [];
+      if (u) segs.push(`用户：${u}`);
+      if (a) segs.push(`助手：${a}`);
+      safeHistoryLines.push(`[${label}]\n${segs.join('\n')}`);
+    }
+  }
   const safeUser = escapeSnapshotTagContent(lastUser);
   const safeAssistant = escapeSnapshotTagContent(lastAssistant);
+  const hasRichContext = Boolean(safeGoal || safeSummary || safeHistoryLines.length > 0 || justCompacted);
+
+  const bodyLines = [];
+  if (safeGoal) {
+    bodyLines.push(`【对话初始目标】\n${safeGoal}`);
+  }
+  if (safeSummary) {
+    bodyLines.push(`【上下文压缩摘要 (/compact)】\n${safeSummary}`);
+  }
+  if (safeHistoryLines.length > 0) {
+    bodyLines.push(`【最近历史轮次】\n${safeHistoryLines.join('\n\n')}`);
+  }
+  if (justCompacted) {
+    const latestParts = [
+      '【当前状态】会话刚完成 /compact 上下文压缩，用户尚未发出新消息。请优先结合上方压缩摘要中的当前进度与下一步计划（Next Steps），预测用户压缩后最可能发出的下一步推进指令。'
+    ];
+    if (safeUser) latestParts.push(`压缩前最后用户消息：${safeUser}`);
+    if (safeAssistant) latestParts.push(`压缩前最后助手回复：${safeAssistant}`);
+    bodyLines.push(latestParts.join('\n'));
+  } else if (hasRichContext) {
+    const latestParts = ['【最新一轮对话】'];
+    if (safeUser) latestParts.push(`用户：${safeUser}`);
+    if (safeAssistant) latestParts.push(`助手：${safeAssistant}`);
+    bodyLines.push(latestParts.join('\n'));
+  } else {
+    if (safeUser) bodyLines.push(`用户：${safeUser}`);
+    if (safeAssistant) bodyLines.push(`助手：${safeAssistant}`);
+  }
 
   return [
-    '[新独立会话快照：彻底忽略本工作进程之前的所有历史轮次、项目与预测，严禁跨会话复用任何信息；仅依据下方快照预测用户的下一步自然跟进指令或追问，仅在纯寒暄或完全无有效语境时输出 NONE]',
+    '[新独立会话快照：彻底忽略本工作进程之前的所有历史轮次、项目与预测，严禁跨会话复用任何信息；请综合下方对话上下文预测用户的下一步自然跟进指令或追问，仅在纯寒暄或完全无有效语境时输出 NONE]',
     openTag,
-    safeUser ? `用户：${safeUser}` : '',
-    `助手：${safeAssistant}`,
+    ...bodyLines,
     '</independent_dialogue_snapshot>',
     '仅基于上方 <independent_dialogue_snapshot> 输出用户下一步最可能发的简短指令或追问（4~28字，无解释无引号，仅纯寒暄或无语境时输出 NONE）：'
   ]
@@ -570,6 +953,7 @@ export function cleanAgyConversation(
 
 export function createPromptSuggestionEngine({
   getConfig,
+  getDatabaseSync = null,
   runOnce = false,
   platform = process.platform,
   tmpDir = os.tmpdir(),
@@ -1032,8 +1416,8 @@ export function createPromptSuggestionEngine({
   function drain() {
     if (pending || !warmed || queue.length === 0) return;
     const runModel = activeModel || getTargetModel();
-    while (queue.length > 0 && queue[0].fingerprint) {
-      const hitKey = makeCacheKey(runModel, queue[0].fingerprint);
+    while (queue.length > 0 && !queue[0].force && queue[0].cacheFingerprint) {
+      const hitKey = makeCacheKey(runModel, queue[0].cacheFingerprint);
       if (!cache.has(hitKey)) break;
       const hit = queue.shift();
       hit.resolve({ completed: true, text: cache.get(hitKey), model: runModel, fromCache: true });
@@ -1409,11 +1793,17 @@ export function createPromptSuggestionEngine({
   async function suggestWithMeta({
     fingerprint = '',
     conversationId = '',
+    conversationsDir = '',
     scopeId = '',
+    initialGoal = '',
+    recentHistory = [],
+    justCompacted = false,
+    force = false,
+    manual = false,
     lastUser = '',
     lastAssistant = ''
   } = {}) {
-    if (!isEnabled() || !lastAssistant) {
+    if (!isEnabled()) {
       return { completed: false, suggestion: '' };
     }
     const targetModel = getTargetModel();
@@ -1430,9 +1820,97 @@ export function createPromptSuggestionEngine({
         errorReason: invalidModelReason
       };
     }
-    const initialCacheKey = makeCacheKey(targetModel, fingerprint);
-    if (initialCacheKey && cache.has(initialCacheKey)) {
-      return { completed: true, suggestion: cache.get(initialCacheKey) };
+
+    const startedAt = now();
+    const shortCid =
+      String(conversationId || '')
+        .replace(/[^a-zA-Z0-9._:/-]/g, '')
+        .slice(0, 8) || 'none';
+
+    const domLastUser = String(lastUser || '').trim();
+    const domLastAssistant = String(lastAssistant || '').trim();
+    const domInitialGoal = String(initialGoal || '').trim();
+    const domRecentHistory = Array.isArray(recentHistory) ? recentHistory : [];
+    const DatabaseSyncImpl = typeof getDatabaseSync === 'function' ? getDatabaseSync() : null;
+    const dbCtx =
+      conversationId && conversationsDir && DatabaseSyncImpl
+        ? extractConversationContextFromDb(conversationId, conversationsDir, { DatabaseSyncImpl })
+        : null;
+
+    let effectiveInitialGoal = domInitialGoal;
+    let effectiveCompactionSummary = '';
+    let effectiveRecentHistory = domRecentHistory;
+    let effectiveLastUser = domLastUser;
+    let effectiveLastAssistant = domLastAssistant;
+    let effectiveJustCompacted = Boolean(justCompacted);
+    let cacheFingerprint = String(fingerprint || '').trim();
+    let ctxSource = 'dom';
+
+    if (dbCtx) {
+      const dbLagsBehindDom = Boolean(
+        domLastAssistant &&
+          (dbCtx.hasPendingUserTurn || (!dbCtx.lastAssistant && !dbCtx.justCompacted))
+      );
+      ctxSource = dbLagsBehindDom ? 'db+dom' : 'db';
+      effectiveInitialGoal = dbCtx.initialGoal || domInitialGoal;
+      effectiveCompactionSummary = dbCtx.compactionSummary || '';
+      if (dbLagsBehindDom) {
+        // Preserve DB full history/compaction summary while using freshly rendered DOM final turn
+        const mergedHistory = [...(dbCtx.recentHistory || [])];
+        if (dbCtx.lastAssistant) {
+          mergedHistory.push({
+            user: safeSliceTail(dbCtx.lastUser, 260),
+            assistant: truncateHeadTail(dbCtx.lastAssistant, 380, 120, 260)
+          });
+        }
+        effectiveRecentHistory = mergedHistory.slice(-3);
+        effectiveLastUser = domLastUser || dbCtx.latestUserText || dbCtx.lastUser;
+        effectiveLastAssistant = domLastAssistant;
+        effectiveJustCompacted = false;
+        if (fingerprint) {
+          cacheFingerprint = `${fingerprint}|${dbCtx.dbRevision}`;
+        }
+      } else {
+        effectiveRecentHistory = dbCtx.recentHistory || [];
+        effectiveLastUser = dbCtx.lastUser || domLastUser;
+        effectiveLastAssistant = dbCtx.lastAssistant || domLastAssistant;
+        effectiveJustCompacted = Boolean(dbCtx.justCompacted || justCompacted);
+        cacheFingerprint = `db:${conversationId}:${dbCtx.dbRevision}`;
+      }
+    }
+
+    const compactMode = effectiveJustCompacted
+      ? 'just'
+      : effectiveCompactionSummary
+      ? 'summary'
+      : 'none';
+    const histLabel = `${effectiveRecentHistory.length}${effectiveInitialGoal ? '+goal' : ''}`;
+    const logMetric = ({ usedModel = targetModel, cacheState, promptChars = 0, outLen = 0, status }) => {
+      const elapsedMs = Math.max(0, Math.round(now() - startedAt));
+      console.log(
+        `[PromptSuggest] cid=${shortCid} model=${usedModel} src=${ctxSource} cache=${cacheState} compact=${compactMode} hist=${histLabel} chars=${promptChars} outLen=${outLen} manual=${manual ? 1 : 0} status=${status} ms=${elapsedMs}`
+      );
+    };
+
+    const hasUsableContext = Boolean(
+      effectiveLastAssistant ||
+        effectiveCompactionSummary ||
+        (manual && (effectiveLastUser || effectiveInitialGoal || effectiveRecentHistory.length > 0))
+    );
+    if (!hasUsableContext) {
+      return { completed: false, suggestion: '' };
+    }
+
+    const initialCacheKey = makeCacheKey(targetModel, cacheFingerprint);
+    if (!force && initialCacheKey && cache.has(initialCacheKey)) {
+      const cachedText = cache.get(initialCacheKey);
+      logMetric({
+        cacheState: 'hit',
+        promptChars: 0,
+        outLen: cachedText.length,
+        status: cachedText ? 'ok' : 'empty'
+      });
+      return { completed: true, suggestion: cachedText };
     }
 
     requestSeq += 1;
@@ -1440,8 +1918,12 @@ export function createPromptSuggestionEngine({
     const promptText = buildPromptSuggestionPrompt({
       conversationId,
       turnSeq: requestSeq,
-      lastUser,
-      lastAssistant
+      initialGoal: effectiveInitialGoal,
+      compactionSummary: effectiveCompactionSummary,
+      recentHistory: effectiveRecentHistory,
+      justCompacted: effectiveJustCompacted,
+      lastUser: effectiveLastUser,
+      lastAssistant: effectiveLastAssistant
     });
 
     const outcome = await new Promise((resolve) => {
@@ -1465,11 +1947,25 @@ export function createPromptSuggestionEngine({
         const evicted = queue.shift();
         evicted.resolve({ completed: false, text: '' });
       }
-      queue.push({ scopeKey: effectiveScope, fingerprint, promptText, resolve });
+      queue.push({
+        scopeKey: effectiveScope,
+        fingerprint,
+        cacheFingerprint,
+        force: Boolean(force),
+        promptText,
+        resolve
+      });
       if (warmed) drain();
     });
 
     if (outcome && outcome.modelInvalid) {
+      logMetric({
+        usedModel: outcome.invalidModel || invalidModel || targetModel,
+        cacheState: force ? 'bypass' : 'miss',
+        promptChars: promptText.length,
+        outLen: 0,
+        status: 'model_invalid'
+      });
       return {
         completed: false,
         suggestion: '',
@@ -1480,15 +1976,24 @@ export function createPromptSuggestionEngine({
     }
 
     if (outcome && outcome.fromCache) {
+      const cachedText = typeof outcome.text === 'string' ? outcome.text : '';
+      logMetric({
+        usedModel: outcome.model || targetModel,
+        cacheState: 'hit',
+        promptChars: promptText.length,
+        outLen: cachedText.length,
+        status: cachedText ? 'ok' : 'empty'
+      });
       return {
         completed: true,
-        suggestion: typeof outcome.text === 'string' ? outcome.text : ''
+        suggestion: cachedText
       };
     }
     const completed = Boolean(outcome && outcome.completed);
     const raw = outcome && typeof outcome.text === 'string' ? outcome.text : '';
     const suggestion = completed ? cleanPromptSuggestionText(raw) : '';
-    const storeCacheKey = makeCacheKey((outcome && outcome.model) || targetModel, fingerprint);
+    const usedModel = (outcome && outcome.model) || targetModel;
+    const storeCacheKey = makeCacheKey(usedModel, cacheFingerprint);
     if (completed && storeCacheKey) {
       if (cache.size >= CACHE_LIMIT) {
         const oldestKey = cache.keys().next().value;
@@ -1496,6 +2001,13 @@ export function createPromptSuggestionEngine({
       }
       cache.set(storeCacheKey, suggestion);
     }
+    logMetric({
+      usedModel,
+      cacheState: force ? 'bypass' : 'miss',
+      promptChars: promptText.length,
+      outLen: suggestion.length,
+      status: !completed ? 'incomplete' : suggestion ? 'ok' : 'empty'
+    });
     return { completed, suggestion };
   }
 

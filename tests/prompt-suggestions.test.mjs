@@ -4,17 +4,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import { EventEmitter } from 'node:events';
 import { fileURLToPath } from 'node:url';
+import { DatabaseSync } from 'node:sqlite';
 import {
   DEFAULT_PROMPT_SUGGESTION_MODEL,
   PROMPT_SUGGEST_AGY_SETTINGS,
   PROMPT_SUGGEST_SYSTEM_INSTRUCTION,
   buildPromptSuggestionPrompt,
   cleanPromptSuggestionText,
-  createPromptSuggestionEngine
+  createPromptSuggestionEngine,
+  extractConversationContextFromDb,
+  summarizeCompactionCheckpoint
 } from '../core/daemon/prompt-suggest.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -2382,4 +2386,409 @@ test('hardening frontend: head+tail truncation, code-block preview exclusion, pa
   assert.equal(h.getVisibleOverlayText(pane.host), '运行回归测试验证', 'failed Tab insertion must restore ghost overlay');
 
   for (const fn of h.window.__ag_cleanup_fns) fn();
+});
+
+// =============================================================================
+// Multi-turn SQLite Context, /compact Checkpoint Awareness & Manual Trigger Tests
+// =============================================================================
+
+function encodeVarint(num) {
+  const bytes = [];
+  let n = num >>> 0;
+  while (n >= 0x80) {
+    bytes.push((n & 0x7f) | 0x80);
+    n >>>= 7;
+  }
+  bytes.push(n);
+  return Buffer.from(bytes);
+}
+
+function encodeLenField(fieldNum, payload) {
+  const buf = Buffer.isBuffer(payload) ? payload : Buffer.from(String(payload), 'utf8');
+  return Buffer.concat([encodeVarint((fieldNum << 3) | 2), encodeVarint(buf.length), buf]);
+}
+
+function makeUserStepPayload(text) {
+  return encodeLenField(19, encodeLenField(2, text));
+}
+
+function makeModelStepPayload({ response = '', thinking = '', toolCall = '' } = {}) {
+  const parts = [];
+  if (response) {
+    parts.push(encodeLenField(1, response));
+    parts.push(encodeLenField(8, response));
+  }
+  if (thinking) parts.push(encodeLenField(3, thinking));
+  if (toolCall) parts.push(encodeLenField(7, toolCall));
+  return encodeLenField(20, Buffer.concat(parts));
+}
+
+function makeCheckpointStepPayload(summary) {
+  return encodeLenField(30, encodeLenField(5, summary));
+}
+
+function createTempConversationDb(dir, cid, rows) {
+  const dbPath = path.join(dir, `${cid}.db`);
+  const db = new DatabaseSync(dbPath);
+  db.exec(`
+    CREATE TABLE steps (
+      idx INTEGER PRIMARY KEY,
+      step_type INTEGER NOT NULL,
+      status INTEGER NOT NULL,
+      step_payload BLOB
+    );
+  `);
+  const stmt = db.prepare('INSERT INTO steps (idx, step_type, status, step_payload) VALUES (?, ?, ?, ?)');
+  for (const r of rows) {
+    stmt.run(r.idx, r.step_type, r.status, r.step_payload);
+  }
+  db.close();
+  return dbPath;
+}
+
+test('backend: extractConversationContextFromDb parses multi-turn history, ignores thinking/tools, summarizes /compact checkpoint, and rejects path traversal', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-ps-db-'));
+  try {
+    // Path traversal or invalid IDs must return null
+    assert.equal(
+      extractConversationContextFromDb('../escape', tmpDir, { DatabaseSyncImpl: DatabaseSync }),
+      null
+    );
+
+    // 1) Multi-turn DB (>4 turns) without compaction: extracts initialGoal + last 3 history turns + latest turn, ignores thinking/tool-only steps
+    const cidMulti = '11111111-1111-4111-8111-111111111111';
+    createTempConversationDb(tmpDir, cidMulti, [
+      { idx: 0, step_type: 14, status: 3, step_payload: makeUserStepPayload('初始总目标：重构登录模块并补齐单测') },
+      { idx: 1, step_type: 15, status: 3, step_payload: makeModelStepPayload({ thinking: 'INTERNAL_THOUGHT_DO_NOT_LEAK', toolCall: 'read_file' }) },
+      { idx: 2, step_type: 15, status: 3, step_payload: makeModelStepPayload({ response: '已完成第一轮调研' }) },
+      { idx: 3, step_type: 14, status: 3, step_payload: makeUserStepPayload('第二轮：抽取 token 校验') },
+      { idx: 4, step_type: 15, status: 3, step_payload: makeModelStepPayload({ response: '第二轮抽取完成' }) },
+      { idx: 5, step_type: 14, status: 3, step_payload: makeUserStepPayload('第三轮：修改中间件') },
+      { idx: 6, step_type: 15, status: 3, step_payload: makeModelStepPayload({ response: '第三轮中间件完成' }) },
+      { idx: 7, step_type: 14, status: 3, step_payload: makeUserStepPayload('第四轮：加异常分支') },
+      { idx: 8, step_type: 15, status: 3, step_payload: makeModelStepPayload({ response: '第四轮异常分支完成' }) },
+      { idx: 9, step_type: 14, status: 3, step_payload: makeUserStepPayload('继续') },
+      { idx: 10, step_type: 15, status: 3, step_payload: makeModelStepPayload({ thinking: 'SECRET_THINKING', response: '第五轮已修复刷新竞态' }) }
+    ]);
+
+    const multiCtx = extractConversationContextFromDb(cidMulti, tmpDir, { DatabaseSyncImpl: DatabaseSync });
+    assert.ok(multiCtx);
+    assert.equal(multiCtx.justCompacted, false);
+    assert.equal(multiCtx.hasPendingUserTurn, false);
+    assert.equal(multiCtx.initialGoal, '初始总目标：重构登录模块并补齐单测');
+    assert.equal(multiCtx.recentHistory.length, 3);
+    assert.equal(multiCtx.recentHistory[0].user, '第二轮：抽取 token 校验');
+    assert.equal(multiCtx.recentHistory[2].assistant, '第四轮异常分支完成');
+    assert.equal(multiCtx.lastUser, '继续');
+    assert.equal(multiCtx.lastAssistant, '第五轮已修复刷新竞态');
+
+    const builtMulti = buildPromptSuggestionPrompt({ conversationId: cidMulti, turnSeq: 1, ...multiCtx });
+    assert.ok(builtMulti.includes('【对话初始目标】'));
+    assert.ok(builtMulti.includes('初始总目标：重构登录模块并补齐单测'));
+    assert.ok(builtMulti.includes('【最近历史轮次】'));
+    assert.ok(!builtMulti.includes('INTERNAL_THOUGHT_DO_NOT_LEAK'));
+    assert.ok(!builtMulti.includes('SECRET_THINKING'));
+
+    // 2) Just compacted conversation: /compact user step + step_type 23 summary with standard sections
+    const cidCompact = '22222222-2222-4222-8222-222222222222';
+    const bigSummary = [
+      '## 1. Task Overview',
+      '构建完整的支付对账批处理任务，确保幂等与对账报表输出。',
+      '## 2. Progress',
+      '已完成解析模块。' + '详细进度日志。'.repeat(250),
+      '## 3. Key Findings',
+      '大量中间探索记录。'.repeat(250),
+      '## 5. Active Context',
+      '当前正在编辑 reconcile-worker.mjs。',
+      '## 6. Next Steps',
+      '1. 编写对账回归测试 2. 执行端到端验证并部署',
+      '## 7. Commitments & Constraints',
+      '禁止修改生产只读表结构。'
+    ].join('\n');
+
+    createTempConversationDb(tmpDir, cidCompact, [
+      { idx: 0, step_type: 14, status: 3, step_payload: makeUserStepPayload('开始支付对账任务') },
+      { idx: 1, step_type: 15, status: 3, step_payload: makeModelStepPayload({ response: '已提交第一步修改，准备写单测。' }) },
+      { idx: 2, step_type: 14, status: 3, step_payload: makeUserStepPayload('/compact') },
+      { idx: 3, step_type: 23, status: 3, step_payload: makeCheckpointStepPayload(bigSummary) }
+    ]);
+
+    const cpCtx = extractConversationContextFromDb(cidCompact, tmpDir, { DatabaseSyncImpl: DatabaseSync });
+    assert.ok(cpCtx);
+    assert.equal(cpCtx.justCompacted, true);
+    assert.ok(cpCtx.compactionSummary.length <= 1800);
+    assert.ok(cpCtx.compactionSummary.includes('## 1. Task Overview'));
+    assert.ok(cpCtx.compactionSummary.includes('## 6. Next Steps'));
+    assert.ok(cpCtx.compactionSummary.includes('编写对账回归测试'));
+    assert.equal(cpCtx.lastUser, '开始支付对账任务', '/compact command must not overwrite lastUser');
+
+    const shortCp = summarizeCompactionCheckpoint(bigSummary, 900);
+    assert.ok(shortCp.length <= 900);
+    assert.ok(shortCp.includes('## 6. Next Steps'), 'priority budget must protect Next Steps from starvation');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('backend: suggestWithMeta uses DB-backed stable cache across DOM fingerprint changes, merges lagging DB with DOM, and supports force bypass', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-ps-engine-'));
+  const spawned = [];
+  const engine = createPromptSuggestionEngine({
+    getConfig: () => ({ enabled: true, modules: { promptSuggestions: true } }),
+    getDatabaseSync: () => DatabaseSync,
+    resolveBin: () => '/usr/local/bin/agy',
+    spawnImpl: (bin, args) => {
+      const c = createMockChild(bin, args);
+      spawned.push(c);
+      return c;
+    }
+  });
+
+  try {
+    const cid = '33333333-3333-4333-8333-333333333333';
+    createTempConversationDb(tmpDir, cid, [
+      { idx: 0, step_type: 14, status: 3, step_payload: makeUserStepPayload('修复预测上下文偏离') },
+      { idx: 1, step_type: 15, status: 3, step_payload: makeModelStepPayload({ response: '已实现 SQLite 上下文读取。' }) }
+    ]);
+
+    engine.syncState();
+    const w = spawned[0];
+    w.emitStdout({ event: 'init' });
+    w.emitStdout({ event: 'result', result: { response: 'OK' } });
+
+    // 1) Initial request uses DB context and caches under stable DB revision
+    const p1 = engine.suggestWithMeta({
+      fingerprint: 'dom-fp-1',
+      conversationId: cid,
+      conversationsDir: tmpDir,
+      lastUser: '修复预测上下文偏离',
+      lastAssistant: '已实现 SQLite 上下文读取。'
+    });
+    assert.equal(w.written.length, 2);
+    assert.ok(w.written[1].includes('已实现 SQLite 上下文读取'));
+    w.emitStdout({ event: 'result', result: { response: '跑一下回归测试' } });
+    assert.deepEqual(await p1, { completed: true, suggestion: '跑一下回归测试' });
+
+    // 2) Switching back with a DIFFERENT DOM fingerprint still hits stable DB cache without invoking worker!
+    const p2 = await engine.suggestWithMeta({
+      fingerprint: 'dom-fp-drifted-after-switch',
+      conversationId: cid,
+      conversationsDir: tmpDir,
+      lastUser: '',
+      lastAssistant: ''
+    });
+    assert.deepEqual(p2, { completed: true, suggestion: '跑一下回归测试' });
+    assert.equal(w.written.length, 2, 'stable DB cache must avoid redundant LLM calls');
+
+    // 3) force: true bypasses DB cache and updates cache with fresh output
+    const pForce = engine.suggestWithMeta({
+      fingerprint: 'dom-fp-drifted-after-switch',
+      conversationId: cid,
+      conversationsDir: tmpDir,
+      force: true,
+      manual: true
+    });
+    assert.equal(w.written.length, 3, 'force: true must bypass cache and query worker');
+    w.emitStdout({ event: 'result', result: { response: '部署到本机客户端验证' } });
+    assert.deepEqual(await pForce, { completed: true, suggestion: '部署到本机客户端验证' });
+
+    // Subsequent non-force call sees updated cached value
+    const pAfterForce = await engine.suggestWithMeta({
+      fingerprint: 'dom-fp-1',
+      conversationId: cid,
+      conversationsDir: tmpDir
+    });
+    assert.deepEqual(pAfterForce, { completed: true, suggestion: '部署到本机客户端验证' });
+
+    // 4) DB lags behind DOM (pending user step 14 in DB, assistant reply already rendered in DOM) -> merges DB history + DOM final turn
+    const cidLag = '44444444-4444-4444-8444-444444444444';
+    createTempConversationDb(tmpDir, cidLag, [
+      { idx: 0, step_type: 14, status: 3, step_payload: makeUserStepPayload('第一轮问题') },
+      { idx: 1, step_type: 15, status: 3, step_payload: makeModelStepPayload({ response: '第一轮答复' }) },
+      { idx: 2, step_type: 14, status: 3, step_payload: makeUserStepPayload('第二轮新问题') }
+    ]);
+    const pLag = engine.suggestWithMeta({
+      fingerprint: 'dom-lag-fp',
+      conversationId: cidLag,
+      conversationsDir: tmpDir,
+      lastUser: '第二轮新问题',
+      lastAssistant: '第二轮刚渲染的新答复'
+    });
+    assert.equal(w.written.length, 4);
+    assert.ok(w.written[3].includes('第一轮答复'), 'must keep DB prior history');
+    assert.ok(w.written[3].includes('第二轮刚渲染的新答复'), 'must use fresh DOM assistant text when DB lags');
+    w.emitStdout({ event: 'result', result: { response: '继续第三轮验证' } });
+    assert.deepEqual(await pLag, { completed: true, suggestion: '继续第三轮验证' });
+
+    engine.stop();
+    w.finishExit(0, 'SIGTERM');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('frontend: /compact trailing user bubble triggers justCompacted prediction and session switch restores cached suggestion immediately', () => {
+  const h = createPromptSuggestionsHarness();
+  const pane = h.makePane({
+    cascadeId: 'conv-switch-compact',
+    userText: '帮我重构状态机',
+    assistantText: '已完成第一阶段拆分，下一步补单测。'
+  });
+  h.body.appendChild(pane.view);
+
+  // Initial automatic suggestion
+  h.flushTimers();
+  assert.equal(h.requests.length, 1);
+  assert.equal(h.requests[0].justCompacted, false);
+  h.window.__ag_on_prompt_suggestion(h.requests[0].reqId, {
+    ok: true,
+    completed: true,
+    suggestion: '补充状态机单测'
+  });
+  assert.equal(h.getVisibleOverlayText(pane.host), '补充状态机单测');
+
+  // Switch to Session B -> immediately hides A overlay
+  pane.view.setAttribute('data-cascade-id', 'conv-other-b');
+  pane.userEl.textContent = '另一个会话的问题';
+  pane.assistantEl.textContent = '另一个会话的答复';
+  h.window.history.pushState({}, '', '/c/conv-other-b');
+  assert.equal(h.getVisibleOverlayText(pane.host), '');
+
+  // Switch back to Session A -> restores A suggestion immediately from scopeSuggestionCache WITHOUT sending a new request!
+  const reqCountBeforeReturn = h.requests.length;
+  pane.view.setAttribute('data-cascade-id', 'conv-switch-compact');
+  pane.userEl.textContent = '帮我重构状态机';
+  pane.assistantEl.textContent = '已完成第一阶段拆分，下一步补单测。';
+  h.window.history.pushState({}, '', '/c/conv-switch-compact');
+  h.flushTimers();
+  assert.equal(h.getVisibleOverlayText(pane.host), '补充状态机单测');
+  assert.equal(h.requests.length, reqCountBeforeReturn, 'returning to cached session must restore without redundant request');
+
+  // Append a trailing `/compact` user bubble AFTER the assistant reply -> must NOT get stuck at null; triggers justCompacted request!
+  const compactUserEl = h.document.createElement('DIV');
+  compactUserEl.setAttribute('data-testid', 'user-message-content');
+  compactUserEl.textContent = '/compact';
+  pane.view.removeChild(pane.composer);
+  pane.view.appendChild(compactUserEl);
+  pane.view.appendChild(pane.composer);
+
+  h.observers[0].trigger([{ type: 'childList', target: pane.view, addedNodes: [compactUserEl], removedNodes: [] }]);
+  h.flushTimers();
+  assert.equal(h.requests.length, reqCountBeforeReturn + 1, '/compact trailing bubble must trigger a new prediction');
+  const compactReq = h.requests[h.requests.length - 1];
+  assert.equal(compactReq.justCompacted, true);
+  assert.equal(compactReq.lastUser, '帮我重构状态机', 'must preserve real pre-compact user prompt instead of /compact');
+
+  h.window.__ag_on_prompt_suggestion(compactReq.reqId, {
+    ok: true,
+    completed: true,
+    suggestion: '按压缩计划继续补单测'
+  });
+  assert.equal(h.getVisibleOverlayText(pane.host), '按压缩计划继续补单测');
+
+  // By contrast, a normal non-/compact trailing user message still pauses prediction (returns null)
+  const pendingUserEl = h.document.createElement('DIV');
+  pendingUserEl.setAttribute('data-testid', 'user-message-content');
+  pendingUserEl.textContent = '再帮我查一下日志';
+  pane.view.removeChild(pane.composer);
+  pane.view.appendChild(pendingUserEl);
+  pane.view.appendChild(pane.composer);
+  h.observers[0].trigger([{ type: 'childList', target: pane.view, addedNodes: [pendingUserEl], removedNodes: [] }]);
+  h.flushRafs();
+  assert.equal(h.getVisibleOverlayText(pane.host), '', 'normal trailing user bubble must still hide suggestion');
+
+  for (const fn of h.window.__ag_cleanup_fns) fn();
+});
+
+test('frontend: manual generate button appears when no suggestion is shown, forces refresh, supports DB-only fallback when DOM lacks replies, and cleans up', () => {
+  const h = createPromptSuggestionsHarness();
+  const pane = h.makePane({
+    cascadeId: 'conv-manual-btn',
+    userText: '检查部署脚本',
+    assistantText: '部署脚本已校验通过。'
+  });
+  h.body.appendChild(pane.view);
+
+  const getManualBtn = () => pane.host.querySelector('.ag-prompt-manual-btn');
+
+  // 1) Initial tick sends auto request -> while inflight, manual button shows loading state
+  h.flushTimers();
+  assert.equal(h.requests.length, 1);
+  let btn = getManualBtn();
+  assert.ok(btn, 'manual button must be mounted');
+  assert.equal(btn.hidden, false);
+  assert.equal(btn.getAttribute('data-state'), 'loading');
+  assert.equal(btn.disabled, true);
+
+  // 2) Auto suggestion returns empty (NONE) -> manual button switches to clickable idle state
+  h.window.__ag_on_prompt_suggestion(h.requests[0].reqId, { ok: true, completed: true, suggestion: '' });
+  btn = getManualBtn();
+  assert.equal(btn.hidden, false);
+  assert.equal(btn.getAttribute('data-state'), 'idle');
+  assert.equal(btn.disabled, false);
+
+  // 3) Clicking manual button sends force=true & manual=true request
+  btn.dispatchEvent({ type: 'click', preventDefault() {}, stopPropagation() {} });
+  assert.equal(h.requests.length, 2);
+  assert.equal(h.requests[1].force, true);
+  assert.equal(h.requests[1].manual, true);
+  assert.equal(btn.getAttribute('data-state'), 'loading');
+  assert.equal(btn.disabled, true);
+
+  // 4) Suggestion arrives -> ghost overlay appears & manual button hides
+  h.window.__ag_on_prompt_suggestion(h.requests[1].reqId, {
+    ok: true,
+    completed: true,
+    suggestion: '执行本地快速部署'
+  });
+  assert.equal(h.getVisibleOverlayText(pane.host), '执行本地快速部署');
+  assert.equal(btn.hidden, true, 'manual button must hide while ghost suggestion is visible');
+
+  // 5) Press Escape to dismiss -> manual button reappears so user can regenerate on demand
+  pane.editor.focus();
+  h.document.dispatchEvent('keydown', { key: 'Escape' });
+  assert.equal(h.getVisibleOverlayText(pane.host), '');
+  assert.equal(btn.hidden, false, 'manual button must reappear after Escape dismiss');
+
+  // 6) Typing hides manual button immediately without layout reads
+  let editorRectReads = 0;
+  const origRect = pane.editor.getBoundingClientRect.bind(pane.editor);
+  pane.editor.getBoundingClientRect = () => {
+    editorRectReads += 1;
+    return origRect();
+  };
+  pane.editor.textContent = '我想自己写';
+  h.document.dispatchEvent('input');
+  assert.equal(btn.hidden, true, 'typing in editor must immediately hide manual button');
+  assert.equal(editorRectReads, 0, 'hiding manual button on input must not trigger layout reads');
+
+  // Clear editor again & remove DOM assistant reply to simulate virtualized/compacted empty DOM while cascadeId is still valid
+  pane.editor.textContent = '';
+  pane.view.removeChild(pane.assistantEl);
+  h.observers[0].trigger([{ type: 'childList', target: pane.view, addedNodes: [], removedNodes: [pane.assistantEl] }]);
+  h.flushTimers();
+  assert.equal(btn.hidden, false, 'manual button must remain available when cascadeId exists even if DOM has no assistant nodes');
+
+  // Clicking manual button sends DB-only fallback request (manual=true, force=true, lastAssistant='')
+  const beforeFallbackReqs = h.requests.length;
+  btn.dispatchEvent({ type: 'click', preventDefault() {}, stopPropagation() {} });
+  assert.equal(h.requests.length, beforeFallbackReqs + 1);
+  const fbReq = h.requests[h.requests.length - 1];
+  assert.equal(fbReq.manual, true);
+  assert.equal(fbReq.force, true);
+  assert.equal(fbReq.lastAssistant, '');
+  assert.equal(fbReq.conversationId, 'conv-manual-btn');
+
+  // Reply arrives from DB-backed engine -> renders ghost overlay and can be accepted!
+  h.window.__ag_on_prompt_suggestion(fbReq.reqId, {
+    ok: true,
+    completed: true,
+    suggestion: '从压缩节点继续推进'
+  });
+  assert.equal(h.getVisibleOverlayText(pane.host), '从压缩节点继续推进');
+  assert.equal(btn.hidden, true);
+
+  // Cleanup removes manual button cleanly
+  for (const fn of h.window.__ag_cleanup_fns) fn();
+  assert.equal(pane.host.querySelector('.ag-prompt-manual-btn'), null, 'cleanup must remove manual button');
 });

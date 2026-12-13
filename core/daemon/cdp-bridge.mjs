@@ -1196,6 +1196,20 @@ export function createCdpManager({
               const scopeId = paneSlot ? `${targetKey}|${paneSlot}` : conversationId || targetKey;
               const lastUser = sliceTailUtf16(req?.lastUser, 600);
               const lastAssistant = sliceTailUtf16(req?.lastAssistant, 1420);
+              const initialGoal = sliceTailUtf16(req?.initialGoal, 360);
+              const rawHistory = Array.isArray(req?.recentHistory) ? req.recentHistory.slice(-3) : [];
+              const recentHistory = rawHistory
+                .map((item) => {
+                  if (!item || typeof item !== 'object') return null;
+                  const u = sliceTailUtf16(item.user, 280);
+                  const a = sliceTailUtf16(item.assistant, 420);
+                  return u || a ? { user: u, assistant: a } : null;
+                })
+                .filter(Boolean);
+              const justCompacted = Boolean(req?.justCompacted);
+              const force = Boolean(req?.force);
+              const manual = Boolean(req?.manual);
+              const conversationsDir = endpoint.conversationsDir || '';
               void (async () => {
                 let out;
                 try {
@@ -1203,7 +1217,13 @@ export function createCdpManager({
                     const res = await promptSuggester.suggestWithMeta({
                       fingerprint,
                       conversationId,
+                      conversationsDir,
                       scopeId,
+                      initialGoal,
+                      recentHistory,
+                      justCompacted,
+                      force,
+                      manual,
                       lastUser,
                       lastAssistant
                     });
@@ -1219,7 +1239,13 @@ export function createCdpManager({
                     const suggestion = await promptSuggester.suggest({
                       fingerprint,
                       conversationId,
+                      conversationsDir,
                       scopeId,
+                      initialGoal,
+                      recentHistory,
+                      justCompacted,
+                      force,
+                      manual,
                       lastUser,
                       lastAssistant
                     });

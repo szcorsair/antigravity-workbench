@@ -90,6 +90,97 @@ html[data-ag-theme-mode="dark"] .ag-prompt-ghost-kbd:hover {
   border-color: rgba(255, 255, 255, 0.22) !important;
 }
 
+#antigravity\.agentSidePanelInputBox .ag-prompt-manual-btn,
+.ag-prompt-manual-btn {
+  position: absolute;
+  top: 0;
+  right: 6px;
+  z-index: 3;
+  appearance: none;
+  pointer-events: auto;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  height: 20px;
+  padding: 0 7px;
+  margin-top: 1px;
+  border-radius: 6px;
+  font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, sans-serif) !important;
+  font-size: 11px !important;
+  font-weight: 450 !important;
+  line-height: 1 !important;
+  letter-spacing: 0.01em !important;
+  white-space: nowrap;
+  user-select: none;
+  -webkit-user-select: none;
+  color: rgba(115, 115, 125, 0.82) !important;
+  background: rgba(0, 0, 0, 0.035) !important;
+  border: 1px solid rgba(0, 0, 0, 0.085) !important;
+  opacity: 0.82;
+  transition: opacity 120ms ease, background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.ag-prompt-manual-btn[hidden] {
+  display: none !important;
+}
+
+#antigravity\.agentSidePanelInputBox .ag-prompt-manual-btn:hover:not(:disabled),
+.ag-prompt-manual-btn:hover:not(:disabled) {
+  opacity: 1;
+  color: #171717 !important;
+  background: rgba(0, 0, 0, 0.07) !important;
+  border-color: rgba(0, 0, 0, 0.16) !important;
+}
+
+#antigravity\.agentSidePanelInputBox .ag-prompt-manual-btn[data-state="loading"],
+.ag-prompt-manual-btn[data-state="loading"] {
+  cursor: default;
+  opacity: 0.68;
+  animation: ag-prompt-manual-pulse 1.4s ease-in-out infinite;
+}
+
+#antigravity\.agentSidePanelInputBox .ag-prompt-manual-btn[data-state="retry"],
+.ag-prompt-manual-btn[data-state="retry"] {
+  opacity: 0.95;
+  color: #B45309 !important;
+  background: rgba(217, 119, 6, 0.08) !important;
+  border-color: rgba(217, 119, 6, 0.28) !important;
+}
+
+@keyframes ag-prompt-manual-pulse {
+  0%,
+  100% {
+    opacity: 0.52;
+  }
+  50% {
+    opacity: 0.88;
+  }
+}
+
+html[data-ag-theme-mode="dark"] #antigravity\.agentSidePanelInputBox .ag-prompt-manual-btn,
+html[data-ag-theme-mode="dark"] .ag-prompt-manual-btn {
+  color: rgba(185, 185, 198, 0.72) !important;
+  background: rgba(255, 255, 255, 0.06) !important;
+  border-color: rgba(255, 255, 255, 0.12) !important;
+}
+
+html[data-ag-theme-mode="dark"] #antigravity\.agentSidePanelInputBox .ag-prompt-manual-btn:hover:not(:disabled),
+html[data-ag-theme-mode="dark"] .ag-prompt-manual-btn:hover:not(:disabled) {
+  opacity: 1;
+  color: #FFFFFF !important;
+  background: rgba(255, 255, 255, 0.13) !important;
+  border-color: rgba(255, 255, 255, 0.24) !important;
+}
+
+html[data-ag-theme-mode="dark"] #antigravity\.agentSidePanelInputBox .ag-prompt-manual-btn[data-state="retry"],
+html[data-ag-theme-mode="dark"] .ag-prompt-manual-btn[data-state="retry"] {
+  color: #FBBF24 !important;
+  background: rgba(251, 191, 36, 0.12) !important;
+  border-color: rgba(251, 191, 36, 0.3) !important;
+}
+
 #ag-prompt-model-alert.ag-prompt-model-alert {
   position: fixed;
   right: 20px;
