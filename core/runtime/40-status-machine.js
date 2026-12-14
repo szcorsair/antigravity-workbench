@@ -138,11 +138,16 @@
     const liveErrRaw = hasProvider && live.lastStepErrorMsg ? String(live.lastStepErrorMsg).trim() : '';
     const isLiveNonCancelErr = Boolean(liveErrRaw && !isUserCancelError(liveErrRaw));
 
+    const execAttempt = hasProvider ? Number(live.execAttempt || 0) : 0;
+    const execRetryAtMs = hasProvider ? Number(live.execRetryAtMs || 0) : 0;
+    const isExecModelRetrying = Boolean(
+      execCase === 'modelRequest' && (execAttempt > 1 || execRetryAtMs > now)
+    );
+
     const stRetrying = Boolean(st && st.pendingRetrying);
     const liveRetrying = Boolean(
       isExecuting &&
-        hasProvider &&
-        (execCase === 'modelRequest' || Boolean(loadingRetryMatch) || isLiveNonCancelErr)
+        (Boolean(loadingRetryMatch) || (hasProvider && isExecModelRetrying))
     );
     const isRetrying = Boolean(isExecuting && !liveDefinitelyStopped && (stRetrying || liveRetrying));
 

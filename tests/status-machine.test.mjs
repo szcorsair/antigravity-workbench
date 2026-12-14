@@ -179,6 +179,51 @@ test('Model retry transitions to amber slow pulse with live countdown', () => {
   assert.equal(snap.isRetrying, true);
   assert.equal(snap.chipText, '重试连接中 · 13s');
   assert.ok(snap.noteHtml.includes('Model unavailable'));
+
+  // Normal first-attempt modelRequest (attempt 0 or 1, no retryAt) and stale live step error must NOT false-trigger retry
+  const normalModelReq = computeStatusSnapshot({
+    now: NOW,
+    st: { pendingKind: 'llm', pendingRetrying: false },
+    live: {
+      matched: true,
+      hasProvider: true,
+      hasTrajectory: true,
+      effRunStatus: 2,
+      execCase: 'modelRequest',
+      execAttempt: 1,
+      execMaxAttempts: 0,
+      execRetryAtMs: 0,
+      lastStepErrorMsg: 'previous tool step failed',
+      loadingText: '',
+      stopBtnActive: true
+    },
+    waitSec: 8,
+    lastHb: NOW - 1000
+  });
+  assert.equal(normalModelReq.visualState, 'running');
+  assert.equal(normalModelReq.isRetrying, false);
+  assert.equal(normalModelReq.chipText, '新步执行中...');
+
+  // Explicit attempt > 1 or future retryAt on modelRequest still triggers retry
+  const retryByAttempt = computeStatusSnapshot({
+    now: NOW,
+    st: { pendingKind: 'llm', pendingRetrying: false },
+    live: {
+      matched: true,
+      hasProvider: true,
+      hasTrajectory: true,
+      effRunStatus: 2,
+      execCase: 'modelRequest',
+      execAttempt: 2,
+      execMaxAttempts: 5,
+      execRetryAtMs: 0,
+      stopBtnActive: true
+    },
+    lastHb: NOW - 1000
+  });
+  assert.equal(retryByAttempt.visualState, 'slow');
+  assert.equal(retryByAttempt.isRetrying, true);
+  assert.ok(retryByAttempt.noteHtml.includes('attempt 2/5'));
 });
 
 test('Unconnected stream escalates blue (<3s) -> amber (3s-11s) -> red (>=12s)', () => {
