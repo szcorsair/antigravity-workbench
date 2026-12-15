@@ -590,7 +590,7 @@ test('60-i18n-engine translates dynamic quota-exhausted banners while preserving
       customCss: '',
       themeVars: {},
       i18nDict,
-      modules: { theme: false, i18n: true, metrics: false, promptSuggestions: false, deadlockHealer: false, zoomShortcuts: false },
+      modules: { theme: false, i18n: true, metrics: false, promptSuggestions: false, deadlockHealer: false },
       selectors: {},
       userConfig: { modules: { i18n: true } },
       customJs: ''

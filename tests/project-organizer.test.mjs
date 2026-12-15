@@ -2741,3 +2741,463 @@ test('Project organizer keeps conversations running during background tasks/suba
     for (const fn of sandbox.__ag_cleanup_fns || []) fn();
   }
 });
+
+test('Main conversation titlebar renders side-question-style status pill (running elapsed, completed hold, split panes, native view, and cleanup)', async () => {
+  const runtimeDir = path.join(ROOT_DIR, 'core', 'runtime');
+  const script = ['00-head.js', '68-project-organizer.js', '90-tail.js']
+    .map((f) => fs.readFileSync(path.join(runtimeDir, f), 'utf8'))
+    .join('\n');
+
+  let fakeNow = 1797299000000;
+  class FakeDate extends Date {
+    constructor(...args) {
+      super(...(args.length ? args : [fakeNow]));
+    }
+    static now() {
+      return fakeNow;
+    }
+  }
+
+  const elementsById = new Map();
+  const allCreatedEls = new Set();
+  const makeEl = (tag) => {
+    const attrs = new Map();
+    const el = {
+      tagName: String(tag || 'div').toUpperCase(),
+      attrs,
+      children: [],
+      parentElement: null,
+      _id: '',
+      className: '',
+      innerHTML: '',
+      textContent: '',
+      style: {},
+      get id() { return this._id; },
+      set id(v) {
+        if (this._id && elementsById.get(this._id) === this) elementsById.delete(this._id);
+        this._id = String(v || '');
+        if (this._id) elementsById.set(this._id, this);
+      },
+      setAttribute(k, v) {
+        if (k === 'id') { this.id = v; return; }
+        attrs.set(k, String(v));
+      },
+      getAttribute(k) {
+        if (k === 'id') return this._id || null;
+        return attrs.has(k) ? attrs.get(k) : null;
+      },
+      hasAttribute(k) { return k === 'id' ? Boolean(this._id) : attrs.has(k); },
+      removeAttribute(k) {
+        if (k === 'id') { this.id = ''; return; }
+        attrs.delete(k);
+      },
+      appendChild(child) {
+        if (child.parentElement && child.parentElement !== this) {
+          child.parentElement.children = child.parentElement.children.filter((c) => c !== child);
+        }
+        child.parentElement = this;
+        if (!this.children.includes(child)) this.children.push(child);
+        return child;
+      },
+      insertBefore(child, ref) {
+        if (child.parentElement) {
+          child.parentElement.children = child.parentElement.children.filter((c) => c !== child);
+        }
+        child.parentElement = this;
+        const idx = ref ? this.children.indexOf(ref) : -1;
+        if (idx >= 0) this.children.splice(idx, 0, child);
+        else this.children.push(child);
+        return child;
+      },
+      remove() {
+        if (this.parentElement) {
+          this.parentElement.children = this.parentElement.children.filter((c) => c !== this);
+          this.parentElement = null;
+        }
+        if (this._id && elementsById.get(this._id) === this) elementsById.delete(this._id);
+        allCreatedEls.delete(this);
+      },
+      contains(target) {
+        let cur = target;
+        while (cur) {
+          if (cur === this) return true;
+          cur = cur.parentElement;
+        }
+        return false;
+      },
+      closest(sel) {
+        let cur = this;
+        while (cur) {
+          if (sel === 'nav' && cur.tagName === 'NAV') return cur;
+          cur = cur.parentElement;
+        }
+        return null;
+      },
+      querySelector(sel) {
+        const stack = [...this.children];
+        while (stack.length) {
+          const cur = stack.shift();
+          if (sel === '[data-testid="breadcrumb-segment"]' && cur.getAttribute('data-testid') === 'breadcrumb-segment') return cur;
+          if (sel === 'nav' && cur.tagName === 'NAV') return cur;
+          stack.push(...cur.children);
+        }
+        return null;
+      },
+      querySelectorAll() { return []; },
+      addEventListener() {},
+      removeEventListener() {}
+    };
+    allCreatedEls.add(el);
+    return el;
+  };
+
+  const makeTitlebar = (cid, titleText) => {
+    const tb = makeEl('div');
+    tb.className = 'flex w-full min-w-0 select-none items-center justify-between overflow-hidden @container/titlebar';
+    const leftWrap = makeEl('div');
+    leftWrap.className = 'agy-layout-vars flex items-center gap-1 min-w-0 pl-2 text-secondary-foreground';
+    const navWrap = makeEl('div');
+    navWrap.className = 'flex items-center min-w-0';
+    const nav = makeEl('nav');
+    const ol = makeEl('ol');
+    const li = makeEl('li');
+    const seg = makeEl('span');
+    seg.setAttribute('data-testid', 'breadcrumb-segment');
+    seg.textContent = titleText;
+    li.appendChild(seg);
+    ol.appendChild(li);
+    nav.appendChild(ol);
+    navWrap.appendChild(nav);
+    leftWrap.appendChild(navWrap);
+    const rightToolbar = makeEl('div');
+    rightToolbar.setAttribute('data-testid', 'pane-titlebar-toolbar');
+    tb.appendChild(leftWrap);
+    tb.appendChild(rightToolbar);
+    if (cid) {
+      tb.__reactFiber$test = { memoizedProps: {}, return: { memoizedProps: { cascadeId: cid }, return: null } };
+    }
+    return { tb, leftWrap, navWrap, rightToolbar };
+  };
+
+  const primaryTb = makeTitlebar('conv-main-1', '对话提前结束异常反馈');
+  const splitTb = makeTitlebar('conv-split-2', '分屏并行任务');
+  let activeTitlebars = [primaryTb.tb];
+
+  const mockReduxState = {
+    trajectorySummaries: {
+      summaries: {
+        'conv-main-1': {
+          status: 2,
+          notFullyIdle: true,
+          lastUserInputTime: { seconds: BigInt(Math.floor((fakeNow - 4000) / 1000)), nanos: 0 },
+          annotations: {}
+        },
+        'conv-split-2': {
+          status: 2,
+          notFullyIdle: true,
+          lastUserInputTime: { seconds: BigInt(Math.floor((fakeNow - 9000) / 1000)), nanos: 0 },
+          annotations: {}
+        }
+      },
+      indexes: { active: { 'conv-main-1': true, 'conv-split-2': true }, activeSubagentsByParent: {} }
+    },
+    sidePanelV2: { conversationPanes: {} },
+    sidePanel: { isOpen: false }
+  };
+  const mockStore = { getState: () => mockReduxState, dispatch: () => {} };
+
+  const sidebarHost = makeEl('div');
+  const sidebarList = makeEl('div');
+  sidebarList.setAttribute('data-testid', 'conversation-list-sidebar');
+  sidebarList.__reactFiber$test = {
+    memoizedProps: { items: [{ type: 'header', id: 'header-p1', label: 'Antigravity客户端功能', count: 2 }] },
+    return: {
+      dependencies: { firstContext: { memoizedValue: { store: mockStore }, next: null } },
+      return: null
+    }
+  };
+  sidebarHost.appendChild(sidebarList);
+
+  let liveStateVal = {
+    hasProvider: true,
+    matched: true,
+    hasTrajectory: true,
+    effRunStatus: 2,
+    stopBtnActive: true,
+    hasBackgroundWork: false
+  };
+  let liveProbeFn = null;
+  let routeFn = null;
+  let lastReqId = '';
+  const body = makeEl('body');
+  const doc = {
+    readyState: 'complete',
+    head: makeEl('head'),
+    body,
+    hidden: false,
+    documentElement: makeEl('html'),
+    getElementsByTagName: (t) => (t === 'head' ? [doc.head] : []),
+    createElement: makeEl,
+    getElementById: (id) => elementsById.get(id) || null,
+    querySelector(sel) {
+      if (sel === '[data-testid="conversation-list-sidebar"]') return sidebarList;
+      if (sel === '[class*="@container/titlebar"]') return activeTitlebars[0] || null;
+      return null;
+    },
+    querySelectorAll(sel) {
+      if (sel === '[class*="@container/titlebar"]') return activeTitlebars.slice();
+      if (sel === '.ag-main-header-status') {
+        return Array.from(allCreatedEls).filter((el) => el.parentElement && el.className === 'ag-main-header-status');
+      }
+      return [];
+    },
+    addEventListener() {},
+    removeEventListener() {}
+  };
+
+  const loc = {
+    pathname: '/c/conv-main-1',
+    href: 'http://127.0.0.1/c/conv-main-1',
+    protocol: 'http:',
+    hostname: '127.0.0.1',
+    search: '',
+    hash: ''
+  };
+
+  const sandbox = {
+    document: doc,
+    location: loc,
+    navigator: { platform: 'MacIntel' },
+    addEventListener() {},
+    removeEventListener() {},
+    requestAnimationFrame: (fn) => { fn(); return 1; },
+    cancelAnimationFrame() {},
+    setTimeout: () => 1,
+    clearTimeout() {},
+    setInterval: (fn, ms) => {
+      if (ms === 350) liveProbeFn = fn;
+      if (ms === 400) routeFn = fn;
+      return 1;
+    },
+    clearInterval() {},
+    console,
+    Date: FakeDate,
+    Math,
+    JSON,
+    Map,
+    Set,
+    Array,
+    Object,
+    String,
+    Number,
+    Boolean,
+    Promise,
+    RegExp,
+    Error,
+    BigInt,
+    readLiveCascadeRuntimeState: () => liveStateVal,
+    __agGetProjectOrganizerData(raw) { lastReqId = JSON.parse(raw).reqId; },
+    __agSaveProjectOrganizerConfig() {}
+  };
+  sandbox.window = sandbox;
+  sandbox.self = sandbox;
+  sandbox.top = sandbox;
+
+  const bootPayload = {
+    enabled: true,
+    version: '1.5.1-test',
+    modules: { projectOrganizer: true, theme: false, i18n: false, metrics: false, promptSuggestions: false },
+    projectOrganizer: {
+      viewMode: 'categories',
+      categories: [{ id: 'cat-1', name: '项目', collapsed: false }],
+      projectCategory: { p1: 'cat-1' },
+      expandedProjectIds: ['p1'],
+      hibernatedProjectIds: [],
+      projectNames: { p1: 'Antigravity客户端功能' }
+    }
+  };
+  vm.runInNewContext(script.replace('})(__AG_BOOT_PAYLOAD__);', `})(${JSON.stringify(bootPayload)});`), sandbox);
+
+  try {
+    sandbox.__ag_on_project_organizer_data(lastReqId, {
+      ok: true,
+      lsAvailable: true,
+      conversations: [
+        { id: 'conv-main-1', projectId: 'p1', title: '对话提前结束异常反馈', runState: 'RUN_STATE_RUNNING', updateTimeMs: fakeNow },
+        { id: 'conv-split-2', projectId: 'p1', title: '分屏并行任务', runState: 'RUN_STATE_RUNNING', updateTimeMs: fakeNow }
+      ]
+    });
+    await new Promise((r) => setImmediate(r));
+    liveProbeFn();
+
+    // 1) Running capsule mounted directly inside leftWrap right after breadcrumb navWrap, using Redux lastUserInputTime (4s ago)
+    const mainPill = elementsById.get('ag-main-header-status');
+    assert.ok(mainPill, 'Running main conversation should mount #ag-main-header-status');
+    assert.equal(mainPill.parentElement, primaryTb.leftWrap, 'Capsule must mount inside leftWrap right beside breadcrumb title');
+    assert.equal(primaryTb.leftWrap.children[primaryTb.leftWrap.children.length - 1], mainPill, 'Capsule must be appended after breadcrumb wrapper');
+    assert.equal(mainPill.getAttribute('data-state'), 'running');
+    assert.ok(mainPill.innerHTML.includes('进行中 · 4s'), `Expected 4s elapsed from lastUserInputTime, got: ${mainPill.innerHTML}`);
+
+    // 2) Elapsed time increments on subsequent ticks
+    fakeNow += 3000;
+    liveProbeFn();
+    assert.ok(mainPill.innerHTML.includes('进行中 · 7s'), `Expected 7s elapsed, got: ${mainPill.innerHTML}`);
+
+    // 3) Split-pane support: both titlebars render independent capsules; only active pane holds unique #ag-main-header-status
+    activeTitlebars = [primaryTb.tb, splitTb.tb];
+    liveProbeFn();
+    const splitPill = splitTb.leftWrap.children.find((c) => c.className === 'ag-main-header-status');
+    assert.ok(splitPill, 'Second split-pane titlebar should render its own status capsule');
+    assert.equal(splitPill.id, '', 'Non-primary split-pane capsule must not duplicate #ag-main-header-status id');
+    assert.equal(splitPill.getAttribute('data-cascade-id'), 'conv-split-2');
+    assert.ok(splitPill.innerHTML.includes('进行中 · 12s'), `Expected split pane 12s elapsed, got: ${splitPill.innerHTML}`);
+    assert.equal(elementsById.get('ag-main-header-status'), mainPill, 'Primary active pane keeps #ag-main-header-status');
+
+    // 4) Primary conversation finishes -> transitions to completed green pill, then expires after 12s hold
+    activeTitlebars = [primaryTb.tb];
+    mockReduxState.trajectorySummaries.summaries['conv-main-1'] = { status: 1, notFullyIdle: false, annotations: {} };
+    delete mockReduxState.trajectorySummaries.indexes.active['conv-main-1'];
+    liveStateVal = { hasProvider: true, matched: true, hasTrajectory: true, effRunStatus: 1, stopBtnActive: false, hasBackgroundWork: false };
+    liveProbeFn();
+    assert.equal(mainPill.getAttribute('data-state'), 'completed');
+    assert.ok(mainPill.innerHTML.includes('已完成'), `Expected 已完成 pill, got: ${mainPill.innerHTML}`);
+    assert.equal(splitTb.leftWrap.children.find((c) => c.className === 'ag-main-header-status'), undefined, 'Removed split pane pill must be cleaned up');
+
+    fakeNow += 13000;
+    liveProbeFn();
+    assert.equal(elementsById.get('ag-main-header-status'), undefined, 'Completed pill must disappear after ACTIVE_DONE_HOLD_MS');
+
+    // 5) Starting a fresh turn (idle -> running) resets timer from now instead of stale lastUserInputTime
+    mockReduxState.trajectorySummaries.summaries['conv-main-1'] = {
+      status: 2,
+      notFullyIdle: true,
+      lastUserInputTime: { seconds: BigInt(Math.floor((fakeNow - 60000) / 1000)), nanos: 0 },
+      annotations: {}
+    };
+    mockReduxState.trajectorySummaries.indexes.active['conv-main-1'] = true;
+    liveStateVal = { hasProvider: true, matched: true, hasTrajectory: true, effRunStatus: 2, stopBtnActive: true, hasBackgroundWork: false };
+    liveProbeFn();
+    const restartedPill = elementsById.get('ag-main-header-status');
+    assert.ok(restartedPill, 'Restarted conversation should mount status pill');
+    assert.ok(restartedPill.innerHTML.includes('进行中') && !restartedPill.innerHTML.includes('1m'), `Fresh turn must start from 0s, got: ${restartedPill.innerHTML}`);
+    fakeNow += 2000;
+    liveProbeFn();
+    assert.ok(restartedPill.innerHTML.includes('进行中 · 2s'), `Expected 2s after restart, got: ${restartedPill.innerHTML}`);
+
+    // 6) Navigating away to non-conversation route removes the pill immediately
+    loc.pathname = '/';
+    loc.href = 'http://127.0.0.1/';
+    primaryTb.tb.__reactFiber$test = { memoizedProps: {}, return: null };
+    routeFn();
+    assert.equal(elementsById.get('ag-main-header-status'), undefined, 'Non-conversation route must remove header status pill');
+  } finally {
+    for (const fn of sandbox.__ag_cleanup_fns || []) fn();
+  }
+
+  // 7) Native viewMode (viewMode: 'native') also keeps main conversation header status pill working and cleans up on dispose
+  const nativeElementsById = new Map();
+  const nativeCreated = new Set();
+  const makeNativeEl = (tag) => {
+    const el = makeEl(tag);
+    Object.defineProperty(el, 'id', {
+      get() { return this._id; },
+      set(v) {
+        if (this._id && nativeElementsById.get(this._id) === this) nativeElementsById.delete(this._id);
+        this._id = String(v || '');
+        if (this._id) nativeElementsById.set(this._id, this);
+      }
+    });
+    const origRemove = el.remove.bind(el);
+    el.remove = () => {
+      if (el._id && nativeElementsById.get(el._id) === el) nativeElementsById.delete(el._id);
+      nativeCreated.delete(el);
+      origRemove();
+    };
+    nativeCreated.add(el);
+    return el;
+  };
+  const nativeTb = makeNativeEl('div');
+  nativeTb.className = 'flex w-full @container/titlebar';
+  const nativeLeft = makeNativeEl('div');
+  const nativeNav = makeNativeEl('nav');
+  const nativeSeg = makeNativeEl('span');
+  nativeSeg.setAttribute('data-testid', 'breadcrumb-segment');
+  nativeNav.appendChild(nativeSeg);
+  nativeLeft.appendChild(nativeNav);
+  nativeTb.appendChild(nativeLeft);
+  const nativeRedux = {
+    trajectorySummaries: {
+      summaries: { 'conv-native-1': { status: 2, notFullyIdle: true, annotations: {} } },
+      indexes: { active: { 'conv-native-1': true }, activeSubagentsByParent: {} }
+    },
+    sidePanelV2: { conversationPanes: {} },
+    sidePanel: { isOpen: false }
+  };
+  nativeTb.__reactFiber$test = {
+    memoizedProps: { cascadeId: 'conv-native-1' },
+    dependencies: { firstContext: { memoizedValue: { store: { getState: () => nativeRedux, dispatch: () => {} } }, next: null } },
+    return: null
+  };
+  let nativeProbeFn = null;
+  const nativeDoc = {
+    readyState: 'complete',
+    head: makeNativeEl('head'),
+    body: makeNativeEl('body'),
+    hidden: false,
+    documentElement: makeNativeEl('html'),
+    getElementsByTagName: (t) => (t === 'head' ? [nativeDoc.head] : []),
+    createElement: makeNativeEl,
+    getElementById: (id) => nativeElementsById.get(id) || null,
+    querySelector: (sel) => (sel === '[class*="@container/titlebar"]' ? nativeTb : null),
+    querySelectorAll: (sel) => {
+      if (sel === '[class*="@container/titlebar"]') return [nativeTb];
+      if (sel === '.ag-main-header-status') return Array.from(nativeCreated).filter((e) => e.parentElement && e.className === 'ag-main-header-status');
+      return [];
+    },
+    addEventListener() {},
+    removeEventListener() {}
+  };
+  const nativeSandbox = {
+    document: nativeDoc,
+    location: { pathname: '/c/conv-native-1', href: 'http://127.0.0.1/c/conv-native-1', protocol: 'http:', hostname: '127.0.0.1', search: '', hash: '' },
+    navigator: { platform: 'MacIntel' },
+    addEventListener() {},
+    removeEventListener() {},
+    requestAnimationFrame: (fn) => { fn(); return 1; },
+    cancelAnimationFrame() {},
+    setTimeout: () => 1,
+    clearTimeout() {},
+    setInterval: (fn, ms) => { if (ms === 350) nativeProbeFn = fn; return 1; },
+    clearInterval() {},
+    console,
+    Date: FakeDate,
+    Math, JSON, Map, Set, Array, Object, String, Number, Boolean, Promise, RegExp, Error, BigInt,
+    __agGetProjectOrganizerData() {},
+    __agSaveProjectOrganizerConfig() {}
+  };
+  nativeSandbox.window = nativeSandbox;
+  nativeSandbox.self = nativeSandbox;
+  nativeSandbox.top = nativeSandbox;
+  const nativeBoot = {
+    enabled: true,
+    version: '1.5.1-test',
+    modules: { projectOrganizer: true, theme: false, i18n: false, metrics: false, promptSuggestions: false },
+    projectOrganizer: { viewMode: 'native', categories: [], projectCategory: {}, expandedProjectIds: [], hibernatedProjectIds: [], projectNames: {} }
+  };
+  vm.runInNewContext(script.replace('})(__AG_BOOT_PAYLOAD__);', `})(${JSON.stringify(nativeBoot)});`), nativeSandbox);
+
+  nativeProbeFn();
+  const nPill = nativeElementsById.get('ag-main-header-status');
+  assert.ok(nPill, 'Native viewMode must still render main conversation header status pill without sidebar');
+  assert.equal(nPill.getAttribute('data-state'), 'running');
+  assert.ok(nPill.innerHTML.includes('进行中'));
+
+  nativeRedux.trajectorySummaries.summaries['conv-native-1'] = { status: 1, notFullyIdle: false, annotations: {} };
+  delete nativeRedux.trajectorySummaries.indexes.active['conv-native-1'];
+  nativeProbeFn();
+  assert.equal(nPill.getAttribute('data-state'), 'completed');
+  assert.ok(nPill.innerHTML.includes('已完成'));
+
+  for (const fn of nativeSandbox.__ag_cleanup_fns || []) fn();
+  assert.equal(nativeElementsById.get('ag-main-header-status'), undefined, 'Cleanup must remove #ag-main-header-status');
+});

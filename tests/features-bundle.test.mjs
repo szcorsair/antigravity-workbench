@@ -47,7 +47,6 @@ test('parseFeatureSelection resolves --only and --without flags cleanly', () => 
     bottomStatusBar: true,
     turnMetrics: true,
     deadlockHealer: false,
-    zoomShortcuts: false,
     promptSuggestions: false,
     usageAnalytics: false
   });
@@ -109,32 +108,32 @@ test('Assembled partial runtime bundles execute without ReferenceError when opti
     {
       name: 'i18n-only',
       parts: ['00-head.js', '60-i18n-engine.js', '90-tail.js'],
-      modules: { theme: false, i18n: true, metrics: false, deadlockHealer: false, zoomShortcuts: false }
+      modules: { theme: false, i18n: true, metrics: false, deadlockHealer: false }
     },
     {
       name: 'theme-only',
       parts: ['00-head.js', '20-theme-sync.js', '90-tail.js'],
-      modules: { theme: true, i18n: false, metrics: false, deadlockHealer: false, zoomShortcuts: false }
+      modules: { theme: true, i18n: false, metrics: false, deadlockHealer: false }
     },
     {
       name: 'metrics-only',
       parts: ['00-head.js', '30-antigravity-probe.js', '40-status-machine.js', '50-telemetry-ui.js', '90-tail.js'],
-      modules: { theme: false, i18n: false, metrics: true, promptSuggestions: false, deadlockHealer: false, zoomShortcuts: false }
+      modules: { theme: false, i18n: false, metrics: true, promptSuggestions: false, deadlockHealer: false }
     },
     {
       name: 'suggest-only',
       parts: ['00-head.js', '70-prompt-suggestions.js', '90-tail.js'],
-      modules: { theme: false, i18n: false, metrics: false, promptSuggestions: true, deadlockHealer: false, zoomShortcuts: false }
+      modules: { theme: false, i18n: false, metrics: false, promptSuggestions: true, deadlockHealer: false }
     },
     {
       name: 'settings-ui',
       parts: ['00-head.js', '75-settings-ui.js', '90-tail.js'],
-      modules: { theme: false, i18n: true, metrics: false, promptSuggestions: false, usageAnalytics: false, deadlockHealer: false, zoomShortcuts: false }
+      modules: { theme: false, i18n: true, metrics: false, promptSuggestions: false, usageAnalytics: false, deadlockHealer: false }
     },
     {
       name: 'analytics-only',
       parts: ['00-head.js', '69-usage-analytics.js', '90-tail.js'],
-      modules: { theme: false, i18n: true, metrics: false, promptSuggestions: false, usageAnalytics: true, deadlockHealer: false, zoomShortcuts: false }
+      modules: { theme: false, i18n: true, metrics: false, promptSuggestions: false, usageAnalytics: true, deadlockHealer: false }
     }
   ];
 

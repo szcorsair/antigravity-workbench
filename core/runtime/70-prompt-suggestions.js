@@ -379,7 +379,7 @@
 
       function hasVisibleHomeGreeting() {
         try {
-          const homeEl = document.querySelector('[data-testid="home-greeting"], [data-testid="home-splash-content"]');
+          const homeEl = document.querySelector('[data-testid="home-greeting"]');
           return Boolean(homeEl && !isElementHidden(homeEl));
         } catch {
           return false;

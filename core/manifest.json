@@ -9,8 +9,8 @@
       "bytes": 7772
     },
     "daemon/cdp-bridge.mjs": {
-      "sha256": "28b3bfd59e9c995d040eb1514b045873fafd3ae6c3a2871970ebee61afc8b7c6",
-      "bytes": 77348
+      "sha256": "d0dde8d07e2eb7b1321ecb266540f01d4d64c2f09cb54989f8837d2e4d0f813f",
+      "bytes": 77311
     },
     "daemon/cdp-relaunch.mjs": {
       "sha256": "8cc26a2c519a329245c2fa3744dbd99b0807c171196ae76c7f7cb349e9788b3b",
@@ -21,8 +21,8 @@
       "bytes": 2123
     },
     "daemon/paths.mjs": {
-      "sha256": "176275df922b0bc20e4f50414e6f542579c3d32dfe549955178724ed3fb8997e",
-      "bytes": 26486
+      "sha256": "c094c95b82d0dfe83f2c456b2d602099cd72f1e91e59abc5e94faea7c926b599",
+      "bytes": 26385
     },
     "daemon/prompt-suggest.mjs": {
       "sha256": "e9e3fbeae4c68b575390fd72088c8aaf55902c263d0eed10027d3a51d479172b",
@@ -69,8 +69,8 @@
       "bytes": 11357
     },
     "installer/features.mjs": {
-      "sha256": "4cab8925984a42b8cb337415ec282d590c4e867ca3728cd0de97a2fac41f142c",
-      "bytes": 7329
+      "sha256": "af6efd011e3bdaf87d6ab49da1df1d69990771f9f25c4500d42fc872d0a4fb9c",
+      "bytes": 7263
     },
     "installer/github-sync.mjs": {
       "sha256": "786da40fd22af12be37f42477aae9d87b2a108848a36f633637777329fa25d12",
@@ -85,12 +85,12 @@
       "bytes": 26440
     },
     "runtime/00-head.js": {
-      "sha256": "3f6200e35b994ed15b8a8019274b7d23e740232925905d9074824322034e91c2",
+      "sha256": "874952ed0ccc18b4c9f1e58797739fb3bb8a0ffec689196776b6c821a0bb3369",
       "bytes": 15231
     },
     "runtime/10-guards.js": {
-      "sha256": "cb88575132040b5a50395a71e6050141a4a253a30b5bdaafad7b97863297fc0a",
-      "bytes": 2745
+      "sha256": "937c43e8296502f0ea8fffe2b7f9faebc05b0a0c521acb190634463ff801749c",
+      "bytes": 1452
     },
     "runtime/20-theme-sync.js": {
       "sha256": "1fc1703c9b79a60e8d794a3c6b7e100ed8deca50c503c5fd69bec50079535a22",
@@ -105,24 +105,24 @@
       "bytes": 14342
     },
     "runtime/50-telemetry-ui.js": {
-      "sha256": "3183b27d68115dacfc73261dc09ef803f47d1b914a40efeba7b35ee649468658",
-      "bytes": 153759
+      "sha256": "329a286fd555ae34da53b4bbeb8b1bb66d9ed8a1c38bf2330d43adfc1a56d232",
+      "bytes": 154117
     },
     "runtime/60-i18n-engine.js": {
-      "sha256": "c9b7bbf77f8bb457fe201709ce6292467c01b18440c67145626391555e7e0965",
-      "bytes": 171314
+      "sha256": "b5ae1daa095c517b40652ef54f8a2b0df1c8731bd83778ff8811d33170fc2eea",
+      "bytes": 170499
     },
     "runtime/68-project-organizer.js": {
-      "sha256": "41d4af10dc675beaca55b566d8b2e20a38fdee0e22448a4b8b05ddd4054079c1",
-      "bytes": 205479
+      "sha256": "09ff0a4cda61761d82fe7262ffa5520b60a27336ce75a92caa27568c77a7690f",
+      "bytes": 218352
     },
     "runtime/69-usage-analytics.js": {
       "sha256": "95e4a515def10100a7537ba844e918002275ad07e02f92fdac91d66e0dcd24b0",
       "bytes": 124830
     },
     "runtime/70-prompt-suggestions.js": {
-      "sha256": "5d049bf8d9cf382d8f6af1bfdc78b68cecd9b9353654dd96302f1e635803a9aa",
-      "bytes": 77204
+      "sha256": "b8f2559a8a6982760ee9918af816b5f328aa2285ddb713261784905e8e8d179f",
+      "bytes": 77167
     },
     "runtime/75-settings-ui.js": {
       "sha256": "52e680aeaab19625465864cbd97be56a2dc0535d45a7510a8440fe7e648da845",
@@ -133,8 +133,8 @@
       "bytes": 3313
     },
     "shared.mjs": {
-      "sha256": "abfd836ae93ca5036117677955c4e1890a3a8c0e6320041a772f2ba55bb2ada6",
-      "bytes": 23101
+      "sha256": "b51b1e7d923fbefdad927fed5366b25609e99358721efd9aa0e460712d3697fc",
+      "bytes": 23082
     },
     "styles/00-base.css": {
       "sha256": "c462afb9139ec4f3944ccfa20d6aaf7d008cf9fc2216e3f3acf9a4f1660cc8bb",
@@ -157,8 +157,8 @@
       "bytes": 8248
     },
     "styles/42-project-organizer.css": {
-      "sha256": "fa6a758bfbddc1d5a24ba46e5e039f4e0c3af584f340b68cc77469a9180b4853",
-      "bytes": 43113
+      "sha256": "4cb2e21251773f8f6542c4cd4745c9587c6cc33a15505cef0d96b51cb2c79574",
+      "bytes": 43794
     },
     "styles/43-usage-analytics.css": {
       "sha256": "fbbf5caa78babeb5ca429574cfea66fd4982f3e15b8f3e139c9e80a991d01147",

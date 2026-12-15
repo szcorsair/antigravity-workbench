@@ -387,8 +387,8 @@ async function runInstall() {
   }
   if (!fs.existsSync(path.join(targetCore, 'runtime', '10-guards.js'))) {
     currentCfg.modules.deadlockHealer = false;
-    currentCfg.modules.zoomShortcuts = false;
   }
+  delete currentCfg.modules.zoomShortcuts;
   if (
     !fs.existsSync(path.join(targetCore, 'runtime', '69-usage-analytics.js')) ||
     !fs.existsSync(path.join(targetCore, 'styles', '43-usage-analytics.css')) ||

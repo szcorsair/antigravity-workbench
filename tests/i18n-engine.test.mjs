@@ -741,8 +741,7 @@ function createMockEnv({ isSwarmFrame = false } = {}) {
         i18n,
         metrics: false,
         promptSuggestions: false,
-        deadlockHealer: false,
-        zoomShortcuts: false
+        deadlockHealer: false
       },
       selectors,
       userConfig: { modules: { i18n } },

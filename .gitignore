@@ -1,5 +1,5 @@
 /.upstreams/
-/.agents/
+/.agents/plugins/
 /agy-kit/
 /dist/
 *.app/

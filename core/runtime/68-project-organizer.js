@@ -14,11 +14,13 @@
         'ag-po-confirm-backdrop',
         'ag-po-drag-ghost',
         'ag-po-drop-line',
-        'ag-sq-header-status'
+        'ag-sq-header-status',
+        'ag-main-header-status'
       ]) {
         const el = document.getElementById(id);
         if (el) el.remove();
       }
+      document.querySelectorAll('.ag-main-header-status').forEach((el) => el.remove());
       if (document.documentElement) {
         document.documentElement.removeAttribute('data-ag-po-dragging');
       }
@@ -60,6 +62,7 @@
           ? window.__ag_po_runtime_state
           : (window.__ag_po_runtime_state = {
               prevRun: Object.create(null),
+              runStartedAt: Object.create(null),
               completed: Object.create(null),
               nativeSawRunning: Object.create(null),
               lastTransitionAt: 0,
@@ -70,6 +73,9 @@
             });
       if (!runtimeState.prevRun || typeof runtimeState.prevRun !== 'object') {
         runtimeState.prevRun = Object.create(null);
+      }
+      if (!runtimeState.runStartedAt || typeof runtimeState.runStartedAt !== 'object') {
+        runtimeState.runStartedAt = Object.create(null);
       }
       if (!runtimeState.completed || typeof runtimeState.completed !== 'object') {
         runtimeState.completed = Object.create(null);
@@ -259,7 +265,9 @@
             document.querySelector('[data-testid="conversation-row-sidebar"] a[href]') ||
             document.querySelector('.bg-sidebar') ||
             document.querySelector('[data-testid="aux-pane-split"]') ||
-            document.querySelector('[data-testid="side-question-tab-content"]');
+            document.querySelector('[data-testid="side-question-tab-content"]') ||
+            document.querySelector('[class*="@container/titlebar"]') ||
+            document.querySelector('[data-testid="breadcrumb-segment"]');
           if (!seed) return;
           const fk = Object.keys(seed).find((k) => k.startsWith('__reactFiber'));
           if (!fk) return;
@@ -372,6 +380,43 @@
           seconds: typeof BigInt === 'function' ? BigInt(sec) : sec,
           nanos
         };
+      }
+
+      function parseProtoTimestampMs(ts) {
+        if (ts === null || ts === undefined) return 0;
+        if (typeof ts === 'number') {
+          return Number.isFinite(ts) && ts > 0 ? (ts < 1e12 ? Math.round(ts * 1000) : Math.round(ts)) : 0;
+        }
+        if (typeof ts === 'string') {
+          const trimmed = ts.trim();
+          if (!trimmed) return 0;
+          const num = Number(trimmed);
+          if (Number.isFinite(num) && num > 0) return num < 1e12 ? Math.round(num * 1000) : Math.round(num);
+          const parsed = Date.parse(trimmed);
+          return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+        }
+        if (typeof ts === 'object' && ts.seconds !== undefined && ts.seconds !== null) {
+          const sec = Number(ts.seconds);
+          if (!Number.isFinite(sec) || sec <= 0) return 0;
+          const nanos = Number(ts.nanos || 0);
+          return Math.round(sec * 1000 + (Number.isFinite(nanos) ? nanos / 1e6 : 0));
+        }
+        return 0;
+      }
+
+      function resolveMainRunStartMs(cid, prevState, now, reduxState) {
+        const existing = Number(runtimeState.runStartedAt[cid] || 0);
+        if (existing > 0 && existing <= now + 5000) return existing;
+        if (prevState === 'idle') return now;
+        const sum =
+          (reduxState && reduxState.trajectorySummaries && reduxState.trajectorySummaries.summaries
+            ? reduxState.trajectorySummaries.summaries[cid]
+            : null) || getReduxSummary(cid);
+        const inputMs = sum ? parseProtoTimestampMs(sum.lastUserInputTime) : 0;
+        if (inputMs > 0 && inputMs <= now + 5000 && now - inputMs < 2 * 3600 * 1000) {
+          return Math.min(inputMs, now);
+        }
+        return now;
       }
 
       function getReduxSummary(convId) {
@@ -894,6 +939,7 @@
         if (!convId || isConversationReadOnly(convId)) return false;
         delete runtimeState.completed[convId];
         delete runtimeState.prevRun[convId];
+        delete runtimeState.runStartedAt[convId];
         delete runtimeState.nativeSawRunning[convId];
         setLocalConvOverride(convId, { deleted: true }, 15000);
         conversations = conversations.filter((c) => !c || c.id !== convId);
@@ -2191,7 +2237,203 @@
         return res.changed;
       }
 
-      function reconcileRunStates(convList) {
+      function readTitlebarCascadeId(titlebar) {
+        if (!titlebar) return '';
+        try {
+          const fk = Object.keys(titlebar).find((k) => k.startsWith('__reactFiber'));
+          let f = fk ? titlebar[fk] : null;
+          for (let i = 0; i < 16 && f; i++) {
+            const p = f.memoizedProps;
+            if (p && typeof p === 'object') {
+              const raw =
+                (typeof p.cascadeId === 'string' && p.cascadeId) ||
+                (typeof p.conversationId === 'string' && p.conversationId) ||
+                '';
+              const cid = raw.trim();
+              if (cid && VALID_ID_RE.test(cid)) return cid;
+            }
+            f = f.return;
+          }
+        } catch {}
+        return '';
+      }
+
+      function findTitlebarLeftHost(titlebar) {
+        if (!titlebar) return null;
+        try {
+          const seg = typeof titlebar.querySelector === 'function' ? titlebar.querySelector('[data-testid="breadcrumb-segment"]') : null;
+          const nav =
+            (seg && typeof seg.closest === 'function' ? seg.closest('nav') : null) ||
+            (typeof titlebar.querySelector === 'function' ? titlebar.querySelector('nav') : null);
+          let cur = nav || seg;
+          while (cur && cur.parentElement && cur.parentElement !== titlebar) {
+            cur = cur.parentElement;
+          }
+          if (!cur || cur.parentElement !== titlebar) return null;
+          if (cur.getAttribute && cur.getAttribute('data-testid') === 'pane-titlebar-toolbar') return null;
+          if (cur.id === 'ag-topbar-capsules') return null;
+          return cur;
+        } catch {
+          return null;
+        }
+      }
+
+      function collectVisibleMainHeaderTargets(activeConvId) {
+        const targets = [];
+        const seenHosts = new Set();
+        try {
+          const tbs =
+            typeof document.querySelectorAll === 'function'
+              ? Array.from(document.querySelectorAll('[class*="@container/titlebar"]') || [])
+              : [];
+          if (tbs.length > 0) {
+            for (let i = 0; i < tbs.length; i++) {
+              const tb = tbs[i];
+              const host = findTitlebarLeftHost(tb);
+              if (!host || seenHosts.has(host)) continue;
+              const cid = readTitlebarCascadeId(tb) || (tbs.length === 1 ? activeConvId : '');
+              if (!cid || !VALID_ID_RE.test(cid)) continue;
+              seenHosts.add(host);
+              targets.push({ host, cid });
+            }
+            return targets;
+          }
+          if (activeConvId && VALID_ID_RE.test(activeConvId)) {
+            const seg = document.querySelector('[data-testid="breadcrumb-segment"]');
+            if (seg) {
+              const nav = typeof seg.closest === 'function' ? seg.closest('nav') : null;
+              const host =
+                (nav && nav.parentElement && nav.parentElement.parentElement) ||
+                (nav && nav.parentElement) ||
+                seg.parentElement;
+              if (host) {
+                targets.push({ host, cid: activeConvId });
+              }
+            }
+          }
+        } catch {}
+        return targets;
+      }
+
+      function probeMainConvRunStateFallback(cid, activeConvId, reduxState, nativeMap) {
+        if (!cid) return '';
+        const sum =
+          reduxState && reduxState.trajectorySummaries && reduxState.trajectorySummaries.summaries
+            ? reduxState.trajectorySummaries.summaries[cid]
+            : null;
+        const summaryActive = isReduxSummaryActive(sum, cid, reduxState);
+        const liveState = cid === activeConvId ? probeCurrentConversationLiveState(activeConvId) : null;
+        if (liveState === 'RUN_STATE_RUNNING' || summaryActive) return 'RUN_STATE_RUNNING';
+        if (liveState === 'RUN_STATE_IDLE') return 'RUN_STATE_IDLE';
+        if (nativeMap && nativeMap.has(cid)) return nativeMap.get(cid);
+        if (sum) return 'RUN_STATE_IDLE';
+        return '';
+      }
+
+      function findExistingMainHeaderPill(host) {
+        if (!host || !host.children) return null;
+        for (let i = 0; i < host.children.length; i++) {
+          const ch = host.children[i];
+          if (
+            ch &&
+            ((ch.getAttribute && ch.getAttribute('data-ag-main-header-status') === '1') ||
+              ch.id === 'ag-main-header-status')
+          ) {
+            return ch;
+          }
+        }
+        return null;
+      }
+
+      function syncMainHeaderStatusIndicators(activeConvId, precomputedTargets) {
+        if (disposed || document.hidden) return;
+        try {
+          const now = Date.now();
+          const targets = Array.isArray(precomputedTargets)
+            ? precomputedTargets
+            : collectVisibleMainHeaderTargets(activeConvId);
+          const desired = [];
+          const activeHosts = new Set();
+          let primaryHost = null;
+
+          for (let i = 0; i < targets.length; i++) {
+            const { host, cid } = targets[i];
+            if (!host || !cid) continue;
+            let st = '';
+            let label = '';
+            if (runtimeState.prevRun[cid] === 'running') {
+              st = 'running';
+              const elapsed = formatSideElapsed(now - Number(runtimeState.runStartedAt[cid] || now));
+              label = elapsed ? '进行中 · ' + elapsed : '进行中';
+            } else if (runtimeState.completed[cid]) {
+              st = 'completed';
+              label = '已完成';
+            }
+            if (!st) continue;
+            activeHosts.add(host);
+            if (!primaryHost || cid === activeConvId) {
+              primaryHost = host;
+            }
+            desired.push({ host, cid, st, label });
+          }
+
+          // Remove stale pills from hosts that are no longer visible or active
+          const staleSet = new Set();
+          if (typeof document.querySelectorAll === 'function') {
+            const existingAll = document.querySelectorAll('.ag-main-header-status');
+            for (let i = 0; i < existingAll.length; i++) {
+              staleSet.add(existingAll[i]);
+            }
+          }
+          const byId = document.getElementById('ag-main-header-status');
+          if (byId) staleSet.add(byId);
+          for (let i = 0; i < targets.length; i++) {
+            const p = findExistingMainHeaderPill(targets[i].host);
+            if (p) staleSet.add(p);
+          }
+          for (const el of staleSet) {
+            if (!el || !activeHosts.has(el.parentElement)) {
+              if (el && typeof el.remove === 'function') el.remove();
+            }
+          }
+
+          for (let i = 0; i < desired.length; i++) {
+            const item = desired[i];
+            const isPrimary = item.host === primaryHost;
+            let pill = findExistingMainHeaderPill(item.host);
+            if (!pill) {
+              pill = document.createElement('span');
+              pill.className = 'ag-main-header-status';
+              pill.setAttribute('data-ag-main-header-status', '1');
+              pill.setAttribute('data-ag-i18n-ignore', '1');
+              pill.setAttribute('role', 'status');
+              pill.setAttribute('aria-live', 'polite');
+              item.host.appendChild(pill);
+            } else if (pill.parentElement !== item.host) {
+              item.host.appendChild(pill);
+            }
+            const sig = item.st + '|' + item.label + '|' + item.cid + '|' + (isPrimary ? '1' : '0');
+            if (pill.getAttribute('data-ag-sig') !== sig) {
+              if (isPrimary) {
+                pill.id = 'ag-main-header-status';
+              } else if (pill.id) {
+                if (typeof pill.removeAttribute === 'function') pill.removeAttribute('id');
+                else pill.id = '';
+              }
+              pill.setAttribute('data-state', item.st);
+              pill.setAttribute('data-cascade-id', item.cid);
+              pill.setAttribute('data-ag-sig', sig);
+              pill.innerHTML =
+                '<span class="ag-sq-status-dot" aria-hidden="true"></span>' +
+                '<span class="ag-sq-status-text">' +
+                escHtml(item.label) +
+                '</span>';
+            }
+          }
+        } catch {}
+      }
+
+      function reconcileRunStates(convList, reduxState = null) {
         const now = Date.now();
         const activeConvId = getActiveConversationId();
         const isHidden = Boolean(document.hidden);
@@ -2213,12 +2455,16 @@
             if (prev !== 'running') {
               if (prev === 'idle') transitioned = true;
               runtimeState.prevRun[c.id] = 'running';
+              runtimeState.runStartedAt[c.id] = resolveMainRunStartMs(c.id, prev, now, reduxState);
               changed = true;
+            } else if (!runtimeState.runStartedAt[c.id]) {
+              runtimeState.runStartedAt[c.id] = resolveMainRunStartMs(c.id, prev, now, reduxState);
             }
           } else if (prev === 'running') {
             transitioned = true;
             changed = true;
             runtimeState.prevRun[c.id] = 'idle';
+            delete runtimeState.runStartedAt[c.id];
             delete runtimeState.nativeSawRunning[c.id];
             const viewingNow = Boolean(!isHidden && activeConvId && c.id === activeConvId);
             runtimeState.completed[c.id] = {
@@ -2585,7 +2831,7 @@
       function liveProbeTick(fromNativeMutation = false) {
         if (disposed) return;
         const sideChanged = sideQuestionTick();
-        if (document.hidden || poConfig.viewMode === 'native') return;
+        if (document.hidden) return;
         const activeConvId = getActiveConversationId();
         let activeChanged = false;
         if (activeConvId !== lastActiveConvId) {
@@ -2593,8 +2839,51 @@
           lastActiveConvId = activeConvId;
           activeChanged = true;
         }
+        let reduxState = null;
+        try {
+          const store = findReduxStore();
+          reduxState = store && typeof store.getState === 'function' ? store.getState() : null;
+        } catch {}
+        const headerTargets = collectVisibleMainHeaderTargets(activeConvId);
+
+        if (poConfig.viewMode === 'native') {
+          const seenIds = new Set();
+          const nativeMap = headerTargets.length > 0 ? readNativeSidebarLiveMap() : null;
+          const syntheticConvs = [];
+          for (let i = 0; i < headerTargets.length; i++) {
+            const cid = headerTargets[i].cid;
+            if (!cid || seenIds.has(cid)) continue;
+            seenIds.add(cid);
+            const rs = probeMainConvRunStateFallback(cid, activeConvId, reduxState, nativeMap);
+            if (rs) syntheticConvs.push({ id: cid, runState: rs, archived: false });
+          }
+          reconcileRunStates(syntheticConvs, reduxState);
+          syncMainHeaderStatusIndicators(activeConvId, headerTargets);
+          return;
+        }
+
         const effective = buildEffectiveConversations();
-        const rec = reconcileRunStates(effective);
+        let reconcileList = effective;
+        if (headerTargets.length > 0) {
+          const effIds = new Set();
+          for (let i = 0; i < effective.length; i++) {
+            if (effective[i] && effective[i].id) effIds.add(effective[i].id);
+          }
+          const extras = [];
+          const extraSeen = new Set();
+          for (let i = 0; i < headerTargets.length; i++) {
+            const cid = headerTargets[i].cid;
+            if (!cid || effIds.has(cid) || extraSeen.has(cid)) continue;
+            extraSeen.add(cid);
+            const rs = probeMainConvRunStateFallback(cid, activeConvId, reduxState, null);
+            if (rs) extras.push({ id: cid, runState: rs, archived: false });
+          }
+          if (extras.length > 0) {
+            reconcileList = effective.concat(extras);
+          }
+        }
+        const rec = reconcileRunStates(reconcileList, reduxState);
+        syncMainHeaderStatusIndicators(activeConvId, headerTargets);
         const sig = buildLiveSignature(effective, activeConvId);
         if (sig !== lastLiveSig || rec.changed || activeChanged || sideChanged) {
           lastLiveSig = sig;
@@ -3864,6 +4153,7 @@
         }
 
         renderToolbar(hibernatedProjects.length);
+        syncMainHeaderStatusIndicators(getActiveConversationId());
         if (poConfig.viewMode === 'native') return;
 
         const prevScroll = body.scrollTop || 0;
@@ -4858,6 +5148,7 @@
           void fetchOrganizerData(true, { silent: conversations.length > 0 });
         }
         sideQuestionTick();
+        syncMainHeaderStatusIndicators(getActiveConversationId());
         return true;
       }
 
@@ -4899,14 +5190,15 @@
         }
         sideQuestionTick();
         renderOrganizer();
+        syncMainHeaderStatusIndicators(curCid);
       };
 
       const onVisChange = () => {
         if (disposed || document.hidden) return;
         onWindowBecameVisible();
         sideQuestionTick();
+        liveProbeTick(false);
         if (poConfig.viewMode !== 'native') {
-          liveProbeTick(false);
           void fetchOrganizerData(true, { silent: true });
         }
       };
@@ -4945,6 +5237,7 @@
           }
           sideQuestionTick();
           renderOrganizer();
+          syncMainHeaderStatusIndicators(curCid);
           if (poConfig.viewMode !== 'native') {
             void fetchOrganizerData(true, { silent: true });
           }

@@ -259,7 +259,9 @@
       '#ag-settings-nav-wrap',
       '#ag-settings-pane',
       '#ag-settings-model-menu',
-      '#ag-settings-effort-menu'
+      '#ag-settings-effort-menu',
+      '#ag-main-header-status',
+      '.ag-main-header-status'
     ].join(', ');
     const TEXT_IMMUTABLE_EXCLUDE_SELECTOR = 'textarea, input, ' + CONTAINER_IMMUTABLE_EXCLUDE_SELECTOR;
 
@@ -2052,7 +2054,7 @@
       if (baseVal !== undefined && !/\s/.test(trimmed)) {
         if (
           contextEl.closest(
-            '[data-testid="branch-pill-trigger"], [data-testid="project-branch-picker"], [data-testid="project-selector-trigger"]'
+            '[data-testid="branch-pill-trigger"], [data-testid="project-selector-trigger"]'
           )
         ) {
           return null;
@@ -2087,15 +2089,6 @@
         !contextEl.closest('[aria-haspopup], [role="menuitem"], [role="menu"], header')
       ) {
         return '查看';
-      }
-      if (trimmed === 'Type' && baseVal === '类型') {
-        const pTxt = contextEl.parentElement ? contextEl.parentElement.textContent || '' : '';
-        if (
-          contextEl.closest('[data-testid="plan-command-fyi-alert"]') ||
-          /\band select\b|\/plan\b|generate a plan/i.test(pTxt)
-        ) {
-          return '键入';
-        }
       }
       if (trimmed === 'Actions' && baseVal === '操作') {
         const menuContainer = contextEl.closest('[role="menu"], [data-radix-popper-content-wrapper]');
@@ -2175,21 +2168,10 @@
           return '。对于非公司密码或 SSH 密码短语，请允许下一次提示并重新运行命令。';
         }
       }
-      if (
-        (valNorm === 'Type' || valNorm === 'and select') &&
-        ((typeof p.closest === 'function' && p.closest('[data-testid="plan-command-fyi-alert"]')) || pText.includes('generate a plan'))
-      ) {
-        return valNorm === 'Type' ? '输入' : '并选择';
-      }
       if (valNorm === 'and' && (pText.includes('Privacy Policy') || pText.includes('Terms of Service') || pText.includes('隐私政策'))) {
         return '以及';
       }
-      if (
-        valNorm === 'Variables' &&
-        ((typeof p.closest === 'function' &&
-          (p.closest('[data-testid="trigger-cel-tokens"]') || p.closest('[data-testid="trigger-cel-optional-section"]'))) ||
-          /Target|Fields|Helpers|目标|字段/.test(pText))
-      ) {
+      if (valNorm === 'Variables' && /Target|Fields|Helpers|目标|字段/.test(pText)) {
         return '变量';
       }
       if (

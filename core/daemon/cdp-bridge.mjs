@@ -853,7 +853,7 @@ export function createCdpManager({
                 const m = window.location.pathname.match(/\\/c\\/([0-9a-f-]{36})/i);
                 if (m) {
                   add(m[1]);
-                } else if (!document.querySelector('[data-testid="home-greeting"], [data-testid="home-splash-content"]')) {
+                } else if (!document.querySelector('[data-testid="home-greeting"]')) {
                   const el = document.querySelector('[data-testid=conversation-row-sidebar][data-selected=true]');
                   if (el) add(el.getAttribute('data-cascade-id'));
                 }

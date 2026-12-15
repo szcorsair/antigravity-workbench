@@ -630,8 +630,7 @@ function mountTelemetryBundle(dom, bootOverrides = {}) {
         bottomStatusBar: true,
         turnMetrics: true,
         promptSuggestions: false,
-        deadlockHealer: false,
-        zoomShortcuts: false
+        deadlockHealer: false
       },
       themeMode: 'auto',
       i18nLocale: 'zh-CN',
@@ -1090,8 +1089,7 @@ test('Wide desktop composer (768px/754px) keeps 4-segment bar centered inline vi
       bottomStatusBar: true,
       turnMetrics: true,
       promptSuggestions: false,
-      deadlockHealer: false,
-      zoomShortcuts: false
+      deadlockHealer: false
     }
   });
 
@@ -1153,8 +1151,7 @@ test('Wide desktop composer (768px/754px) keeps 4-segment bar centered inline vi
       bottomStatusBar: true,
       turnMetrics: true,
       promptSuggestions: false,
-      deadlockHealer: false,
-      zoomShortcuts: false
+      deadlockHealer: false
     }
   });
   envEn.win.__ag_render_metrics(snap);
@@ -1645,7 +1642,7 @@ test('v2.36.0 Swarm iframe skips telemetry timers/listeners and guards; Orchestr
   sandbox.__AG_BOOT_PAYLOAD__ = {
     version: '1.4.0-swarm-guard',
     enabled: true,
-    modules: { theme: true, i18n: false, metrics: true, topbarCapsules: true, bottomStatusBar: true, turnMetrics: true, deadlockHealer: true, zoomShortcuts: true }
+    modules: { theme: true, i18n: false, metrics: true, topbarCapsules: true, bottomStatusBar: true, turnMetrics: true, deadlockHealer: true }
   };
   vm.createContext(sandbox);
   vm.runInContext(src, sandbox);

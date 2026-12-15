@@ -90,11 +90,11 @@ export const FEATURE_GROUPS = Object.freeze({
   },
   fixes: {
     id: 'fixes',
-    label: '设置死锁修复与 Cmd/Ctrl + -/=/0 界面缩放快捷键',
-    configKeys: ['deadlockHealer', 'zoomShortcuts'],
+    label: '设置窗口路由死锁自愈修复',
+    configKeys: ['deadlockHealer'],
     sparsePaths: ['/core/runtime/10-guards.js'],
     coreRelPaths: ['runtime/10-guards.js'],
-    aliases: ['fixes', 'fix', 'guards', 'deadlock', 'deadlockhealer', 'zoom', 'zoomshortcuts']
+    aliases: ['fixes', 'fix', 'guards', 'deadlock', 'deadlockhealer']
   },
   suggest: {
     id: 'suggest',

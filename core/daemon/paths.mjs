@@ -356,7 +356,6 @@ export function createBundleController({ safeMode = false, cliChannel = null, ha
       sshRemote: false,
       promptSuggestions: false,
       deadlockHealer: true,
-      zoomShortcuts: true,
       cdpAutoRelaunch: true,
       customCss: true,
       customJs: false
@@ -429,7 +428,6 @@ export function createBundleController({ safeMode = false, cliChannel = null, ha
         sshRemote: false,
         promptSuggestions: false,
         deadlockHealer: true,
-        zoomShortcuts: true,
         cdpAutoRelaunch: true,
         customCss: true,
         customJs: false
@@ -469,7 +467,6 @@ export function createBundleController({ safeMode = false, cliChannel = null, ha
     if (!hasUsageAnalyticsFiles) modules.usageAnalytics = false;
     if (!hasGuardsFile) {
       modules.deadlockHealer = false;
-      modules.zoomShortcuts = false;
     }
 
     const themeVars = !safeMode && userCfg.themeVars && typeof userCfg.themeVars === 'object' ? userCfg.themeVars : {};
@@ -478,11 +475,11 @@ export function createBundleController({ safeMode = false, cliChannel = null, ha
     const normalizedSelectors = Object.assign({}, userCfg.selectors || {});
     if (
       normalizedSelectors.branchPillInBox &&
-      !String(normalizedSelectors.branchPillInBox).includes('project-branch-picker')
+      !String(normalizedSelectors.branchPillInBox).includes('branch-pill-trigger')
     ) {
       delete normalizedSelectors.branchPillInBox;
     }
-    if (normalizedSelectors.homeGreeting && !String(normalizedSelectors.homeGreeting).includes('home-splash-content')) {
+    if (normalizedSelectors.homeGreeting && !String(normalizedSelectors.homeGreeting).includes('home-greeting')) {
       delete normalizedSelectors.homeGreeting;
     }
     if (

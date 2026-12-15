@@ -26,7 +26,6 @@
       usageAnalytics: true,
       promptSuggestions: false,
       deadlockHealer: true,
-      zoomShortcuts: true,
       cdpAutoRelaunch: true,
       customCss: true,
       customJs: false
@@ -36,14 +35,14 @@
 
   const DEFAULT_PRESET = boot.preset || 'codex-pure-white';
   const DEFAULT_EXCLUDE_I18N =
-    'code, pre, kbd, samp, textarea, input, style, script, noscript, [contenteditable="true"], [contenteditable]:not([contenteditable="false"]), [data-lexical-editor="true"], [role="textbox"], [data-markdown-root], [data-testid="user-message-content"], .agy-user-bubble, .monaco-editor, .monaco-diff-editor, .xterm, [class*="onyx-key"], .prose, .markdown, [class*="chat-message"], [class*="group/file-title"], [data-testid="conversation-row-sidebar"] a[href^="/c/"], [data-testid="conversation-row-sidebar"] span.truncate, [data-testid="conversation-row-history"] a[href^="/c/"], [data-testid="conversation-row-history"] span.truncate, [data-testid="conversation-navigator-turn"], [data-testid="project-header-name"], [data-testid="project-header-machine"], [data-testid="side-question-tab-header-name"], [data-testid="side-panel-tab-strip-scroller"] .agy-aux-tab-title, #ag-live-metrics-pill, .ag-live-metrics-pill, #ag-live-metrics-tooltip, #ag-turn-metrics-tooltip, .ag-turn-metrics, .workbench-context-bar, .workbench-context-tooltip, .ag-prompt-ghost-overlay, .ag-prompt-ghost-text, .ag-prompt-ghost-kbd, #ag-project-organizer-bar, #ag-project-organizer-body, #ag-po-menu, #ag-po-submenu, #ag-po-confirm-backdrop, #ag-po-drag-ghost, #ag-po-drop-line, #ag-sq-header-status, .ag-po-side-chip, #ag-settings-nav-wrap, #ag-settings-pane, #ag-settings-model-menu, #ag-settings-effort-menu, #ag-analytics-nav-btn, #ag-analytics-pane';
+    'code, pre, kbd, samp, textarea, input, style, script, noscript, [contenteditable="true"], [contenteditable]:not([contenteditable="false"]), [data-lexical-editor="true"], [role="textbox"], [data-markdown-root], [data-testid="user-message-content"], .agy-user-bubble, .monaco-editor, .monaco-diff-editor, .xterm, [class*="onyx-key"], .prose, .markdown, [class*="chat-message"], [class*="group/file-title"], [data-testid="conversation-row-sidebar"] a[href^="/c/"], [data-testid="conversation-row-sidebar"] span.truncate, [data-testid="conversation-row-history"] a[href^="/c/"], [data-testid="conversation-row-history"] span.truncate, [data-testid="conversation-navigator-turn"], [data-testid="project-header-name"], [data-testid="project-header-machine"], [data-testid="side-question-tab-header-name"], [data-testid="side-panel-tab-strip-scroller"] .agy-aux-tab-title, #ag-live-metrics-pill, .ag-live-metrics-pill, #ag-live-metrics-tooltip, #ag-turn-metrics-tooltip, .ag-turn-metrics, .workbench-context-bar, .workbench-context-tooltip, .ag-prompt-ghost-overlay, .ag-prompt-ghost-text, .ag-prompt-ghost-kbd, #ag-project-organizer-bar, #ag-project-organizer-body, #ag-po-menu, #ag-po-submenu, #ag-po-confirm-backdrop, #ag-po-drag-ghost, #ag-po-drop-line, #ag-sq-header-status, #ag-main-header-status, .ag-main-header-status, .ag-po-side-chip, #ag-settings-nav-wrap, #ag-settings-pane, #ag-settings-model-menu, #ag-settings-effort-menu, #ag-analytics-nav-btn, #ag-analytics-pane';
 
   const SELECTORS = Object.assign(
     {
       inputBoxId: 'antigravity.agentSidePanelInputBox',
       branchPillInBox:
-        '[data-testid="branch-pill-trigger"], [data-testid="project-branch-picker"], [data-testid="project-selector-trigger"], [data-testid="location-selector-trigger"], [aria-label^="Select project"], [aria-label^="选择项目"]',
-      homeGreeting: '[data-testid="home-greeting"], [data-testid="home-splash-content"]',
+        '[data-testid="branch-pill-trigger"], [data-testid="project-selector-trigger"], [data-testid="location-selector-trigger"], [aria-label^="Select project"], [aria-label^="选择项目"]',
+      homeGreeting: '[data-testid="home-greeting"]',
       excludeI18n: DEFAULT_EXCLUDE_I18N
     },
     boot.selectors || {}
@@ -224,6 +223,7 @@
       'ag-po-drag-ghost',
       'ag-po-drop-line',
       'ag-sq-header-status',
+      'ag-main-header-status',
       'ag-analytics-pane',
       'ag-analytics-nav-btn'
     ]) {
@@ -237,7 +237,7 @@
     });
     document.querySelectorAll('[data-ag-sq-state]').forEach((el) => el.removeAttribute('data-ag-sq-state'));
     document.querySelectorAll('[data-ag-sq-aux-state]').forEach((el) => el.removeAttribute('data-ag-sq-aux-state'));
-    document.querySelectorAll('.ag-turn-metrics, .ag-live-metrics-pill, .ag-topbar-capsules, .ag-prompt-ghost-overlay').forEach((el) => el.remove());
+    document.querySelectorAll('.ag-turn-metrics, .ag-live-metrics-pill, .ag-topbar-capsules, .ag-prompt-ghost-overlay, .ag-main-header-status').forEach((el) => el.remove());
     document.querySelectorAll('[data-ag-has-suggestion]').forEach((el) => el.removeAttribute('data-ag-has-suggestion'));
     document.querySelectorAll('[data-ag-codex-settings-open]').forEach((el) => el.removeAttribute('data-ag-codex-settings-open'));
     document.querySelectorAll('[data-ag-settings-right-pane]').forEach((el) => el.removeAttribute('data-ag-settings-right-pane'));

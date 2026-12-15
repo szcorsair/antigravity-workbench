@@ -18,7 +18,6 @@
     "sshRemote": false,
     "promptSuggestions": false,
     "deadlockHealer": true,
-    "zoomShortcuts": true,
     "cdpAutoRelaunch": true,
     "customCss": true,
     "customJs": false

@@ -1377,7 +1377,14 @@
         if (titlebar.children[i] !== host) kids.push(titlebar.children[i]);
       }
       const titleEl = kids[0];
-      const titleReserve = titleEl && titleEl.getBoundingClientRect ? Math.min(200, Math.max(96, Math.round(titleEl.scrollWidth || titleEl.getBoundingClientRect().width || 120))) : 120;
+      const statusPill = titleEl && titleEl.querySelector ? titleEl.querySelector('.ag-main-header-status') : null;
+      const statusPillW =
+        statusPill && statusPill.getBoundingClientRect ? Math.ceil(statusPill.getBoundingClientRect().width || 0) : 0;
+      const baseTitleReserve =
+        titleEl && titleEl.getBoundingClientRect
+          ? Math.min(200, Math.max(96, Math.round(titleEl.scrollWidth || titleEl.getBoundingClientRect().width || 120)))
+          : 120;
+      const titleReserve = baseTitleReserve + (statusPillW > 0 ? Math.min(120, statusPillW + 8) : 0);
       let nativeRightW = 0;
       const parent = host && host.parentElement;
       if (parent && parent !== titlebar && parent.children) {
@@ -1970,7 +1977,7 @@
       const mainView = document.querySelector('[data-testid="conversation-view"][data-cascade-id]');
       const viewCid = mainView ? String(mainView.getAttribute('data-cascade-id') || '').trim() : '';
       if (AG_UUID_RE.test(viewCid)) return viewCid;
-      if (!document.querySelector('[data-testid="home-greeting"], [data-testid="home-splash-content"]')) {
+      if (!document.querySelector('[data-testid="home-greeting"]')) {
         const selRow = document.querySelector('[data-testid="conversation-row-sidebar"][data-selected="true"]');
         const selCid = selRow ? selRow.getAttribute('data-cascade-id') || '' : '';
         if (selCid) return selCid;
