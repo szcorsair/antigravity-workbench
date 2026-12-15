@@ -2853,7 +2853,16 @@
       stKind !== 'idle' ||
         (live &&
           live.matched &&
-          (live.stopBtnActive || (live.hasProvider && (Number(live.effRunStatus) === 2 || live.execCase === 'modelRequest'))))
+          (live.stopBtnActive ||
+            (live.hasProvider &&
+              (Number(live.effRunStatus) === 2 ||
+                Number(live.effRunStatus) === 3 ||
+                Number(live.effRunStatus) === 4 ||
+                live.hasBackgroundWork ||
+                live.hasActiveBackgroundTasks ||
+                live.hasRunningSubagents ||
+                Number(live.activeBgTaskCount || 0) > 0 ||
+                live.execCase === 'modelRequest'))))
     );
 
     if (activeProbe) {

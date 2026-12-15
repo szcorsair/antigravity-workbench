@@ -2792,3 +2792,145 @@ test('frontend: manual generate button appears when no suggestion is shown, forc
   for (const fn of h.window.__ag_cleanup_fns) fn();
   assert.equal(pane.host.querySelector('.ag-prompt-manual-btn'), null, 'cleanup must remove manual button');
 });
+
+test('frontend: suppresses prompt suggestions while non-daemon background tasks, running subagents, or side-question stop button are active, then resumes cleanly', () => {
+  const h = createPromptSuggestionsHarness();
+  const pane = h.makePane({
+    cascadeId: 'conv-bg-wait',
+    userText: '先只读核查方案A',
+    assistantText: '正在只读核查真实接口与页面字段，完成后立刻汇报。'
+  });
+  h.body.appendChild(pane.view);
+
+  const liveAsp = {
+    conversationId: 'conv-bg-wait',
+    status: 1,
+    executorLoopStatus: 1,
+    fullyIdle: false,
+    backgroundTasks: [{ taskSnapshot: { taskId: 'conv-bg-wait/task-230', stepIndex: 230, isDaemon: false } }]
+  };
+  const reduxState = {
+    trajectorySummaries: {
+      summaries: {
+        'conv-bg-wait': { status: 1, notFullyIdle: true, backgroundTaskCount: 1, hasRunningSubagents: false }
+      },
+      indexes: { activeSubagentsByParent: {} }
+    }
+  };
+  pane.editor.__reactFiber$test = {
+    memoizedProps: {
+      value: {
+        agentStateProvider: { getState: () => liveAsp },
+        store: { getState: () => reduxState }
+      }
+    },
+    return: null
+  };
+
+  // 1) Active non-daemon background task must block auto prompt suggestion & hide manual button
+  h.flushTimers();
+  assert.equal(h.requests.length, 0, 'must NOT request prompt suggestion while non-daemon background task is running');
+  const manualBtn = pane.host.querySelector('.ag-prompt-manual-btn');
+  assert.equal(manualBtn ? manualBtn.hidden : true, true, 'manual suggest button must stay hidden during background task');
+
+  // 2) Non-daemon task completes, only an active subagent remains -> still blocked
+  liveAsp.backgroundTasks = [];
+  reduxState.trajectorySummaries.summaries['conv-bg-wait'].hasRunningSubagents = true;
+  h.flushTimers();
+  assert.equal(h.requests.length, 0, 'must NOT request prompt suggestion while subagents are still running');
+
+  // 3) Subagent finishes; only a daemon task (isDaemon=true) remains -> allowed to suggest
+  reduxState.trajectorySummaries.summaries['conv-bg-wait'].hasRunningSubagents = false;
+  reduxState.trajectorySummaries.summaries['conv-bg-wait'].notFullyIdle = false;
+  reduxState.trajectorySummaries.summaries['conv-bg-wait'].backgroundTaskCount = 0;
+  liveAsp.backgroundTasks = [{ taskSnapshot: { taskId: 'conv-bg-wait/daemon-1', isDaemon: true } }];
+  pane.assistantEl.textContent = '方案 A 核查完毕，结论如下。';
+  h.flushTimers();
+  assert.equal(h.requests.length, 1, 'should request prompt suggestion once background tasks and subagents finish');
+
+  // 4) Side-question stop button ([data-testid="side-question-tab-stop"]) also blocks suggestions
+  const sideStop = h.document.createElement('button');
+  sideStop.setAttribute('data-testid', 'side-question-tab-stop');
+  pane.composer.appendChild(sideStop);
+  pane.assistantEl.textContent = '正在执行旁路查询…';
+  h.observers[0].trigger([{ type: 'childList', target: pane.composer, addedNodes: [sideStop], removedNodes: [] }]);
+  h.flushTimers();
+  assert.equal(h.requests.length, 1, 'side-question-tab-stop must be recognized as generating');
+
+  for (const fn of h.window.__ag_cleanup_fns) fn();
+});
+
+test('backend: extractConversationContextFromDb detects running background tool steps and skips auto prompt suggestions while allowing manual trigger', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-ps-bg-'));
+  try {
+    const cid = '2ac3c229-74a8-4093-880f-612591f5e940';
+    const dbPath = path.join(tmpDir, `${cid}.db`);
+    const db = new DatabaseSync(dbPath);
+    db.exec(`
+      CREATE TABLE steps (
+        idx INTEGER PRIMARY KEY,
+        step_type INTEGER NOT NULL,
+        status INTEGER NOT NULL,
+        step_payload BLOB
+      );
+    `);
+    const stmt = db.prepare('INSERT INTO steps (idx, step_type, status, step_payload) VALUES (?, ?, ?, ?)');
+    stmt.run(10, 14, 3, makeUserStepPayload('先只读核查方案A'));
+    stmt.run(11, 132, 2, Buffer.from('background task running'));
+    stmt.run(12, 15, 3, makeModelStepPayload({ response: '正在只读核查真实接口与页面字段，完成后立刻汇报。' }));
+    db.close();
+
+    const ctx = extractConversationContextFromDb(cid, tmpDir, { DatabaseSyncImpl: DatabaseSync });
+    assert.ok(ctx);
+    assert.equal(ctx.hasActiveSteps, true, 'running tool step 11 in current turn must flag hasActiveSteps=true');
+
+    const spawned = [];
+    const engine = createPromptSuggestionEngine({
+      getConfig: () => ({ enabled: true, modules: { promptSuggestions: true }, promptSuggestionModel: 'gemini-4-neon-medium' }),
+      getDatabaseSync: () => DatabaseSync,
+      resolveBin: () => '/usr/local/bin/agy',
+      spawnImpl: (bin, args) => {
+        const c = createMockChild(bin, args);
+        spawned.push(c);
+        return c;
+      }
+    });
+    engine.syncState();
+    const w = spawned[0];
+    w.emitStdout({ event: 'init' });
+    w.emitStdout({ event: 'result', result: { response: 'OK' } });
+    const baseWrites = w.written.length;
+
+    // Auto request must be skipped without invoking model worker
+    const autoRes = await engine.suggestWithMeta({
+      conversationId: cid,
+      conversationsDir: tmpDir,
+      fingerprint: 'fp-bg-1',
+      manual: false,
+      lastUser: '先只读核查方案A',
+      lastAssistant: '正在只读核查真实接口与页面字段，完成后立刻汇报。'
+    });
+    assert.deepEqual(autoRes, { completed: false, suggestion: '' });
+    assert.equal(w.written.length, baseWrites, 'auto suggestion must not invoke model worker while background step is active');
+
+    // Explicit manual request still works on demand
+    const pManual = engine.suggestWithMeta({
+      conversationId: cid,
+      conversationsDir: tmpDir,
+      fingerprint: 'fp-bg-1',
+      manual: true,
+      force: true,
+      lastUser: '先只读核查方案A',
+      lastAssistant: '正在只读核查真实接口与页面字段，完成后立刻汇报。'
+    });
+    assert.equal(w.written.length, baseWrites + 1);
+    w.emitStdout({ event: 'result', result: { response: '查看后台任务日志' } });
+    const manualRes = await pManual;
+    assert.equal(manualRes.completed, true);
+    assert.equal(manualRes.suggestion, '查看后台任务日志');
+
+    engine.stop();
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

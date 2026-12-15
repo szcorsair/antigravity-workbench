@@ -359,3 +359,53 @@ test('buildSidecarI18nScript translates sub-frame DOM, sets __ag_i18n_patch_vers
   assert.equal(textNode.nodeValue, 'Settings');
   assert.equal(btnEl.getAttribute('title'), 'Settings');
 });
+
+test('createMetricsReader retains pendingKind=tool when an active background tool step precedes a DONE interim PLANNER_RESPONSE in the same turn', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-bgstep-test-'));
+  try {
+    const cid = 'bbbbbbbb-cccc-dddd-eeee-ffffffffffff';
+    const dbPath = path.join(tmpDir, `${cid}.db`);
+    const nowMs = Date.now();
+    const db = new DatabaseSync(dbPath);
+    db.exec(`
+      CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, error_details BLOB, step_payload BLOB, metadata BLOB);
+      CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, size INTEGER, data BLOB);
+    `);
+
+    const insertStep = db.prepare('INSERT INTO steps VALUES (?, ?, ?, NULL, NULL, ?)');
+    // Earlier turn with a stale running tool step (must be ignored once a new user turn begins)
+    insertStep.run(1, 14, 3, encodeStepMeta(nowMs - 60000));
+    insertStep.run(2, 132, 2, encodeStepMeta(nowMs - 55000));
+    insertStep.run(3, 15, 3, encodeStepMeta(nowMs - 50000));
+    // Current turn: user(14) -> planner(15) -> background tool(132, status=2 RUNNING) -> interim planner(15, status=3 DONE)
+    insertStep.run(10, 14, 3, encodeStepMeta(nowMs - 20000));
+    insertStep.run(11, 15, 3, encodeStepMeta(nowMs - 18000));
+    insertStep.run(12, 132, 2, encodeStepMeta(nowMs - 15000)); // still RUNNING in background
+    insertStep.run(13, 15, 3, encodeStepMeta(nowMs - 10000)); // interim reply "完成后立刻汇报"
+
+    const row0 = encodeGenRow({ inTok: 1000, outTok: 200, estCtx: 2000, stepIdx: 11 });
+    const row1 = encodeGenRow({ inTok: 1200, outTok: 80, estCtx: 2400, stepIdx: 13 });
+    const insertGen = db.prepare('INSERT INTO gen_metadata VALUES (?, ?, ?)');
+    insertGen.run(0, row0.length, row0);
+    insertGen.run(1, row1.length, row1);
+
+    const reader = createMetricsReader({
+      getDatabaseSync: () => DatabaseSync,
+      getConfig: () => ({ manualContextLimit: 0, fallbackContextLimit: 256000 })
+    });
+
+    const snapDuringBg = reader.parseConversationMetrics(cid, tmpDir, { nowMs });
+    assert.equal(snapDuringBg.status.pendingKind, 'tool');
+    assert.equal(snapDuringBg.status.pendingStepIdx, 12);
+    assert.equal(snapDuringBg.session.status, 'running');
+
+    // Once background task finishes (status=3), stale step 2 from previous turn must NOT keep pendingKind active
+    db.prepare('UPDATE steps SET status = 3 WHERE idx = 12').run();
+    const snapAfterBg = reader.parseConversationMetrics(cid, tmpDir, { nowMs: nowMs + 5000, rawDbSig: 'after-bg' });
+    assert.equal(snapAfterBg.status.pendingKind, 'idle');
+    assert.equal(snapAfterBg.session.status, 'ready');
+    db.close();
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

@@ -31,7 +31,7 @@
       const MANUAL_BTN_CLASS = 'ag-prompt-manual-btn';
       const HAS_SUGGESTION_ATTR = 'data-ag-has-suggestion';
       const CANCEL_BTN_SELECTOR =
-        '[data-testid="input-cancel-button"], [data-tooltip-id="input-send-button-cancel-tooltip"], [aria-label^="Cancel ("], [aria-label^="取消生成"]';
+        '[data-testid="input-cancel-button"], [data-testid="side-question-tab-stop"], [data-tooltip-id="input-send-button-cancel-tooltip"], [aria-label^="Cancel ("], [aria-label^="取消生成"]';
       const SIDE_CONTAINER_SELECTOR = '[data-testid="side-question-tab-content"]';
       const SIDE_COMPOSER_SELECTOR = '[data-testid="side-question-tab-composer"]';
       const SUBAGENT_CONTAINER_SELECTOR = '[data-media-drop-scope="subpane"]';
@@ -393,7 +393,7 @@
             (k) => k.startsWith('__reactFiber$') || k.startsWith('__reactInternalInstance$')
           );
           let cur = fk ? node[fk] : null;
-          for (let i = 0; i < 40 && cur; i++, cur = cur.return) {
+          for (let i = 0; i < 80 && cur; i++, cur = cur.return) {
             if (
               boundaryEl &&
               cur.stateNode &&
@@ -746,12 +746,160 @@
         );
       }
 
+      function countNonDaemonBgTasks(aspState) {
+        if (!aspState || !Array.isArray(aspState.backgroundTasks) || aspState.backgroundTasks.length === 0) {
+          return 0;
+        }
+        let n = 0;
+        for (let i = 0; i < aspState.backgroundTasks.length; i++) {
+          const item = aspState.backgroundTasks[i];
+          if (!item || typeof item !== 'object') continue;
+          const snap = item.taskSnapshot;
+          if (snap && typeof snap === 'object') {
+            if (snap.isDaemon !== true) n++;
+          } else if (item.isDaemon !== true) {
+            n++;
+          }
+        }
+        return n;
+      }
+
+      function probePaneLiveActiveState(pane) {
+        const result = { active: false, bgOnly: false };
+        if (!pane) return result;
+        const expectedCid = String(pane.cascadeId || '').trim();
+        let aspState = null;
+        let reduxStore = null;
+        let registry = null;
+        try {
+          const seed = pane.editor || pane.container;
+          const fk =
+            seed &&
+            Object.keys(seed).find((k) => k.startsWith('__reactFiber$') || k.startsWith('__reactInternalInstance$'));
+          let cur = fk ? seed[fk] : null;
+          for (let i = 0; i < 120 && cur; i++, cur = cur.return) {
+            const val = cur.memoizedProps && cur.memoizedProps.value;
+            if (!val || typeof val !== 'object') continue;
+            if (!aspState && i < 80) {
+              const asp =
+                (val.cascadeContext && val.cascadeContext.state && val.cascadeContext.state.agentStateProvider) ||
+                val.agentStateProvider;
+              if (asp && typeof asp.getState === 'function') {
+                const s = asp.getState();
+                const provCid = s && s.conversationId ? String(s.conversationId).trim() : '';
+                if (!expectedCid || !provCid || provCid === expectedCid) {
+                  aspState = s;
+                }
+              }
+            }
+            if (!reduxStore && val.store && typeof val.store.getState === 'function') {
+              reduxStore = val.store;
+            }
+            if (!registry && val.registry && typeof val.registry.peek === 'function') {
+              registry = val.registry;
+            }
+            if (aspState && reduxStore && registry) break;
+          }
+        } catch {}
+
+        if (!aspState && registry && expectedCid) {
+          try {
+            const pair = registry.peek(expectedCid);
+            if (pair) {
+              const opt =
+                pair.optimisticState && typeof pair.optimisticState.getState === 'function'
+                  ? pair.optimisticState.getState()
+                  : null;
+              const tru =
+                pair.trueState && typeof pair.trueState.getState === 'function'
+                  ? pair.trueState.getState()
+                  : null;
+              const optAg = opt && opt.agentState;
+              const truAg = tru && tru.agentState;
+              const isBusyAg = (ag) => {
+                if (!ag || typeof ag !== 'object') return false;
+                const st = Number(ag.status || 0);
+                const loop = Number(ag.executorLoopStatus || 0);
+                if (st === 2 || st === 3 || st === 4 || loop === 2 || loop === 3 || loop === 4) return true;
+                if (countNonDaemonBgTasks(ag) > 0) return true;
+                if (Array.isArray(ag.pendingAgentMessages) && ag.pendingAgentMessages.length > 0) return true;
+                return false;
+              };
+              if (isBusyAg(truAg)) aspState = truAg;
+              else if (isBusyAg(optAg)) aspState = optAg;
+              else aspState = truAg || optAg || null;
+            }
+          } catch {}
+        }
+
+        if (aspState) {
+          const aspStatus = Number(aspState.status || 0);
+          const loopStatus = Number(aspState.executorLoopStatus || 0);
+          const eff = aspState.executorLoopStatus !== undefined && loopStatus !== 0 ? loopStatus : aspStatus;
+          const execCase =
+            aspState.executionStatus && aspState.executionStatus.status && aspState.executionStatus.status.case
+              ? String(aspState.executionStatus.status.case)
+              : '';
+          if (eff === 2 || eff === 3 || eff === 4 || execCase === 'modelRequest') {
+            result.active = true;
+            return result;
+          }
+          const bgCount = countNonDaemonBgTasks(aspState);
+          const pendingMsgs = Array.isArray(aspState.pendingAgentMessages) ? aspState.pendingAgentMessages.length : 0;
+          if (bgCount > 0 || pendingMsgs > 0) {
+            result.active = true;
+            result.bgOnly = true;
+            return result;
+          }
+        }
+
+        if (reduxStore && expectedCid) {
+          try {
+            const rs = reduxStore.getState();
+            const ts = rs && rs.trajectorySummaries;
+            const sum = ts && ts.summaries && ts.summaries[expectedCid];
+            if (sum && !sum.killed) {
+              const st = Number(sum.status || 0);
+              if (st === 2 || st === 3 || st === 4) {
+                result.active = true;
+                return result;
+              }
+              if (sum.hasRunningSubagents === true || sum.hasActiveChildren === true) {
+                result.active = true;
+                result.bgOnly = true;
+                return result;
+              }
+              if (!aspState && sum.notFullyIdle === true && Number(sum.backgroundTaskCount || 0) > 0) {
+                result.active = true;
+                result.bgOnly = true;
+                return result;
+              }
+            }
+            const activeSubs =
+              ts && ts.indexes && ts.indexes.activeSubagentsByParent && ts.indexes.activeSubagentsByParent[expectedCid];
+            if (activeSubs && typeof activeSubs === 'object' && Object.keys(activeSubs).length > 0) {
+              result.active = true;
+              result.bgOnly = true;
+              return result;
+            }
+          } catch {}
+        }
+
+        return result;
+      }
+
       function isPaneGenerating(pane) {
         if (!pane || !pane.container || !pane.container.querySelectorAll) return false;
+        pane.bgWaiting = false;
         const buttons = pane.container.querySelectorAll(CANCEL_BTN_SELECTOR);
         for (let i = 0; i < buttons.length; i++) {
           const btn = buttons[i];
           if (belongsToPane(btn, pane) && !isElementHidden(btn)) return true;
+        }
+        const liveState = probePaneLiveActiveState(pane);
+        if (liveState.active) {
+          pane.bgWaiting = Boolean(liveState.bgOnly);
+          return true;
         }
         return false;
       }
@@ -1581,11 +1729,13 @@
         const panes = discoverPanes();
         prunePaneStates(panes);
 
+        let anyBgWaiting = false;
         for (let i = 0; i < panes.length; i++) {
           const pane = panes[i];
           const state = getOrCreatePaneState(pane);
           evaluatePane(pane);
           reconcilePaneState(pane, state);
+          if (pane.bgWaiting) anyBgWaiting = true;
           if (pane.generating || !pane.turn) continue;
           if (
             pane.turn.fingerprint !== state.currentFingerprint &&
@@ -1596,6 +1746,9 @@
         }
 
         syncOverlays(panes);
+        if (anyBgWaiting && !scanTimer) {
+          scheduleTick(1200);
+        }
       }
 
       function scheduleTick(delayMs = 260) {

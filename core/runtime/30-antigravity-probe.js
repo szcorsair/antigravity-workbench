@@ -62,6 +62,25 @@
     );
   }
 
+  function countActiveNonDaemonBackgroundTasks(aspState) {
+    if (!aspState || !Array.isArray(aspState.backgroundTasks) || aspState.backgroundTasks.length === 0) {
+      return 0;
+    }
+    let count = 0;
+    for (let i = 0; i < aspState.backgroundTasks.length; i++) {
+      const item = aspState.backgroundTasks[i];
+      if (!item || typeof item !== 'object') continue;
+      const snap = item.taskSnapshot;
+      if (snap && typeof snap === 'object') {
+        if (snap.isDaemon === true) continue;
+        count++;
+      } else if (item.isDaemon !== true) {
+        count++;
+      }
+    }
+    return count;
+  }
+
   function getSelectedModelLabel(scopeEl) {
     try {
       const el =
@@ -117,21 +136,27 @@
       );
 
       let aspState = null;
+      let reduxStore = null;
       if (box && !isSideDraft) {
         const fk = Object.keys(box).find(
           (k) => k.startsWith('__reactFiber$') || k.startsWith('__reactInternalInstance$')
         );
         let cur = fk ? box[fk] : null;
-        for (let i = 0; i < 36 && cur; i++, cur = cur.return) {
+        for (let i = 0; i < 120 && cur; i++, cur = cur.return) {
           const val = cur.memoizedProps && cur.memoizedProps.value;
-          const asp =
-            val &&
-            ((val.cascadeContext && val.cascadeContext.state && val.cascadeContext.state.agentStateProvider) ||
-              val.agentStateProvider);
-          if (asp && typeof asp.getState === 'function') {
-            aspState = asp.getState();
-            break;
+          if (!val || typeof val !== 'object') continue;
+          if (!aspState && i < 80) {
+            const asp =
+              (val.cascadeContext && val.cascadeContext.state && val.cascadeContext.state.agentStateProvider) ||
+              val.agentStateProvider;
+            if (asp && typeof asp.getState === 'function') {
+              aspState = asp.getState();
+            }
           }
+          if (!reduxStore && val.store && typeof val.store.getState === 'function') {
+            reduxStore = val.store;
+          }
+          if (aspState && reduxStore) break;
         }
       }
 
@@ -141,11 +166,14 @@
         )
       );
       const stopScope = box || document.getElementById(SELECTORS.inputBoxId);
+      const stopBtnSelector =
+        '[data-testid="input-cancel-button"], [data-testid="side-question-tab-stop"], [data-tooltip-id="input-send-button-cancel-tooltip"], [aria-label^="Cancel ("], [aria-label^="取消生成"]';
       const stopBtnActive = Boolean(
-        stopScope &&
-          stopScope.querySelector(
-            '[data-testid="input-cancel-button"], [data-tooltip-id="input-send-button-cancel-tooltip"], [aria-label^="Cancel ("], [aria-label^="取消生成"]'
-          )
+        (stopScope && stopScope.querySelector(stopBtnSelector)) ||
+          (queryRoot &&
+            queryRoot !== stopScope &&
+            queryRoot !== document &&
+            queryRoot.querySelector('[data-testid="side-question-tab-stop"]'))
       );
 
       if (!aspState) {
@@ -153,7 +181,11 @@
           hasProvider: false,
           matched: !expectedCid,
           loadingText,
-          stopBtnActive
+          stopBtnActive,
+          activeBgTaskCount: 0,
+          hasActiveBackgroundTasks: false,
+          hasRunningSubagents: false,
+          hasBackgroundWork: false
         };
       }
 
@@ -165,7 +197,11 @@
           matched: false,
           cid: providerCid,
           loadingText: '',
-          stopBtnActive: false
+          stopBtnActive: false,
+          activeBgTaskCount: 0,
+          hasActiveBackgroundTasks: false,
+          hasRunningSubagents: false,
+          hasBackgroundWork: false
         };
       }
 
@@ -198,6 +234,28 @@
       const execLoopStatus = Number(aspState.executorLoopStatus || 0);
       const effRunStatus =
         aspState.executorLoopStatus !== undefined && execLoopStatus !== 0 ? execLoopStatus : aspStatus;
+      const activeBgTaskCount = countActiveNonDaemonBackgroundTasks(aspState);
+      const pendingAgentMessageCount = Array.isArray(aspState.pendingAgentMessages)
+        ? aspState.pendingAgentMessages.length
+        : 0;
+      let hasRunningSubagents = false;
+      if (reduxStore && typeof reduxStore.getState === 'function' && providerCid) {
+        try {
+          const rs = reduxStore.getState();
+          const ts = rs && rs.trajectorySummaries;
+          const sum = ts && ts.summaries && ts.summaries[providerCid];
+          if (sum && !sum.killed && (sum.hasRunningSubagents === true || sum.hasActiveChildren === true)) {
+            hasRunningSubagents = true;
+          }
+          const activeSubs =
+            ts && ts.indexes && ts.indexes.activeSubagentsByParent && ts.indexes.activeSubagentsByParent[providerCid];
+          if (activeSubs && typeof activeSubs === 'object' && Object.keys(activeSubs).length > 0) {
+            hasRunningSubagents = true;
+          }
+        } catch {}
+      }
+      const hasActiveBackgroundTasks = activeBgTaskCount > 0 || pendingAgentMessageCount > 0;
+      const hasBackgroundWork = Boolean(hasActiveBackgroundTasks || hasRunningSubagents);
 
       return {
         hasProvider: true,
@@ -207,6 +265,10 @@
         execLoopStatus,
         effRunStatus,
         fullyIdle: aspState.fullyIdle !== false,
+        activeBgTaskCount,
+        hasActiveBackgroundTasks,
+        hasRunningSubagents,
+        hasBackgroundWork,
         hasTrajectory: Boolean(traj),
         execCase,
         execAttempt: execVal && typeof execVal.attempt === 'number' ? execVal.attempt : 0,

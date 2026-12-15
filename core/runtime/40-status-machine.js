@@ -101,13 +101,20 @@
       ? loadingText.match(/(?:retrying|Model unavailable|attempt\s*\d+\/\d+|重试|暂不可用|不可用).*$/i)
       : null;
     const stopBtnActive = Boolean(liveUsable && live.stopBtnActive);
+    const activeBgTaskCount = hasProvider ? Number(live.activeBgTaskCount || 0) : 0;
+    const hasBackgroundWork = Boolean(
+      hasProvider &&
+        (live.hasBackgroundWork || live.hasActiveBackgroundTasks || live.hasRunningSubagents || activeBgTaskCount > 0)
+    );
 
     // Explicitly do NOT require live.fullyIdle === true: Antigravity often leaves background flags non-idle after completion.
+    // However, explicit non-daemon background tasks or active subagents mean the session is still actively working.
     const liveDefinitelyStopped = Boolean(
       hasProvider &&
         hasTrajectory &&
         effRunStatus === 1 &&
         !stopBtnActive &&
+        !hasBackgroundWork &&
         execCase !== 'modelRequest' &&
         !loadingRetryMatch
     );
@@ -120,13 +127,22 @@
     );
     const liveBusy = Boolean(
       hasProvider
-        ? effRunStatus === 2 || execCase === 'modelRequest' || loadingRetryMatch || loadingCompactMatch || stopBtnActive
+        ? effRunStatus === 2 ||
+          effRunStatus === 3 ||
+          effRunStatus === 4 ||
+          hasBackgroundWork ||
+          execCase === 'modelRequest' ||
+          loadingRetryMatch ||
+          loadingCompactMatch ||
+          stopBtnActive
         : loadingRetryMatch || loadingCompactMatch || stopBtnActive
     );
 
     let effKind = stKind;
     if (loadingCompactMatch && effKind !== 'compact') {
       effKind = 'compact';
+    } else if (effKind === 'idle' && hasBackgroundWork && effRunStatus !== 2 && execCase !== 'modelRequest') {
+      effKind = 'tool';
     } else if (effKind === 'idle' && liveBusy) {
       effKind = 'llm';
     }

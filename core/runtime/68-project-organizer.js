@@ -818,7 +818,7 @@
               archived: false,
               pinned: Boolean(sum.annotations && sum.annotations.pinned),
               starred: false,
-              runState: sum.status === 2 ? 'RUN_STATE_RUNNING' : 'RUN_STATE_IDLE',
+              runState: isReduxSummaryActive(sum, convId) ? 'RUN_STATE_RUNNING' : 'RUN_STATE_IDLE',
               updateTimeMs: Number((sum.lastModifiedTime && sum.lastModifiedTime.seconds) || 0) * 1000
             });
           }
@@ -1440,7 +1440,7 @@
             const pid = secEl ? String(secEl.getAttribute('data-sidebar-section-id') || '').trim() : '';
             const titleEl = row.querySelector('span.truncate') || link;
             const title = String(titleEl.textContent || '').trim() || '未命名对话';
-            const spinning = Boolean(row.querySelector('[data-testid="status-loading-spinner"], [class*="animate-spin"]'));
+            const spinning = Boolean(row.querySelector(NATIVE_RUNNING_ICON_SELECTOR));
             out.push({
               id: m[1],
               projectId: pid,
@@ -1456,8 +1456,28 @@
         return out;
       }
 
+      const NATIVE_RUNNING_ICON_SELECTOR =
+        '[data-testid="status-loading-spinner"], [data-testid="status-task-running"], [class*="animate-spin"]';
+
       function isRunningState(runState) {
         return runState === 'RUN_STATE_RUNNING';
+      }
+
+      function isReduxSummaryActive(sum, convId, st) {
+        if (sum && typeof sum === 'object' && !sum.killed) {
+          const status = Number(sum.status || 0);
+          if (status === 2 || status === 3 || status === 4) return true;
+          if (sum.notFullyIdle === true) return true;
+          if (Number(sum.backgroundTaskCount || 0) > 0) return true;
+          if (sum.hasRunningSubagents === true || sum.hasActiveChildren === true) return true;
+        }
+        const indexes = st && st.trajectorySummaries && st.trajectorySummaries.indexes;
+        if (indexes && convId) {
+          if (indexes.active && indexes.active[convId]) return true;
+          const activeSubs = indexes.activeSubagentsByParent && indexes.activeSubagentsByParent[convId];
+          if (activeSubs && typeof activeSubs === 'object' && Object.keys(activeSubs).length > 0) return true;
+        }
+        return false;
       }
 
       function probeCurrentConversationLiveState(activeConvId) {
@@ -1467,17 +1487,23 @@
           if (!live || !live.matched) return null;
           const stopBtn = Boolean(live.stopBtnActive);
           const execCase = String(live.execCase || '');
+          const hasBgWork = Boolean(
+            live.hasBackgroundWork ||
+              live.hasActiveBackgroundTasks ||
+              live.hasRunningSubagents ||
+              Number(live.activeBgTaskCount || 0) > 0
+          );
           if (live.hasProvider) {
             const eff = Number(live.effRunStatus || 0);
-            if (eff === 2 || execCase === 'modelRequest' || stopBtn) {
+            if (eff === 2 || eff === 3 || eff === 4 || hasBgWork || execCase === 'modelRequest' || stopBtn) {
               return 'RUN_STATE_RUNNING';
             }
-            if (live.hasTrajectory && eff === 1 && !stopBtn && execCase !== 'modelRequest') {
+            if (live.hasTrajectory && eff === 1 && !stopBtn && !hasBgWork && execCase !== 'modelRequest') {
               return 'RUN_STATE_IDLE';
             }
             return null;
           }
-          if (stopBtn) return 'RUN_STATE_RUNNING';
+          if (stopBtn || hasBgWork) return 'RUN_STATE_RUNNING';
           return null;
         } catch {
           return null;
@@ -1498,7 +1524,7 @@
             const m = href.match(/^\/c\/([a-zA-Z0-9_-]+)/);
             if (!m) continue;
             const cid = m[1];
-            const spinning = Boolean(row.querySelector('[data-testid="status-loading-spinner"], [class*="animate-spin"]'));
+            const spinning = Boolean(row.querySelector(NATIVE_RUNNING_ICON_SELECTOR));
             if (spinning) {
               map.set(cid, 'RUN_STATE_RUNNING');
               runtimeState.nativeSawRunning[cid] = true;
@@ -1538,11 +1564,12 @@
         const activeConvId = getActiveConversationId();
         const liveActiveState = probeCurrentConversationLiveState(activeConvId);
         const nativeMap = readNativeSidebarLiveMap();
+        let reduxState = null;
         let summariesMap = null;
         try {
           const store = findReduxStore();
-          const st = store && typeof store.getState === 'function' ? store.getState() : null;
-          summariesMap = (st && st.trajectorySummaries && st.trajectorySummaries.summaries) || null;
+          reduxState = store && typeof store.getState === 'function' ? store.getState() : null;
+          summariesMap = (reduxState && reduxState.trajectorySummaries && reduxState.trajectorySummaries.summaries) || null;
         } catch {}
         const out = [];
         for (let i = 0; i < baseList.length; i++) {
@@ -1551,8 +1578,12 @@
           const ov = getLocalConvOverride(c.id);
           if (ov && ov.deleted) continue;
           const sum = summariesMap ? summariesMap[c.id] : null;
+          const summaryActive = isReduxSummaryActive(sum, c.id, reduxState);
           let runState = c.runState;
-          if (nativeMap.has(c.id)) {
+          if (summaryActive) {
+            runState = 'RUN_STATE_RUNNING';
+            runtimeState.nativeSawRunning[c.id] = true;
+          } else if (nativeMap.has(c.id)) {
             const ns = nativeMap.get(c.id);
             if (ns === 'RUN_STATE_RUNNING') {
               runState = 'RUN_STATE_RUNNING';
@@ -1561,7 +1592,9 @@
             }
           }
           if (activeConvId && c.id === activeConvId && liveActiveState) {
-            runState = liveActiveState;
+            if (liveActiveState === 'RUN_STATE_RUNNING' || !summaryActive) {
+              runState = liveActiveState;
+            }
           }
           const archived =
             ov && typeof ov.archived === 'boolean'
@@ -1687,9 +1720,25 @@
       function isAgentStateRunning(agentState) {
         if (!agentState || typeof agentState !== 'object') return false;
         const status = Number(agentState.status || 0);
+        const loopStatus = Number(agentState.executorLoopStatus || 0);
         if (status === 2 || status === 3 || status === 4) return true;
+        if (loopStatus === 2 || loopStatus === 3 || loopStatus === 4) return true;
         if (agentState.fullyIdle === false) return true;
-        if (Array.isArray(agentState.backgroundTasks) && agentState.backgroundTasks.length > 0) return true;
+        if (Array.isArray(agentState.backgroundTasks)) {
+          for (let i = 0; i < agentState.backgroundTasks.length; i++) {
+            const bt = agentState.backgroundTasks[i];
+            if (!bt || typeof bt !== 'object') continue;
+            const snap = bt.taskSnapshot;
+            if (snap && typeof snap === 'object') {
+              if (snap.isDaemon !== true) return true;
+            } else if (bt.isDaemon !== true) {
+              return true;
+            }
+          }
+        }
+        if (Array.isArray(agentState.pendingAgentMessages) && agentState.pendingAgentMessages.length > 0) {
+          return true;
+        }
         return false;
       }
 
@@ -1708,14 +1757,16 @@
             }
           }
         }
-        let agentState = null;
+        let optAgentState = null;
+        let truAgentState = null;
         try {
           const sub = sideQuestionSubs.get(sideCid);
           const pair = (sub && sub.handle && sub.handle.state) || (registry && typeof registry.peek === 'function' ? registry.peek(sideCid) : null);
           if (pair) {
             const opt = pair.optimisticState && typeof pair.optimisticState.getState === 'function' ? pair.optimisticState.getState() : null;
             const tru = pair.trueState && typeof pair.trueState.getState === 'function' ? pair.trueState.getState() : null;
-            agentState = (opt && opt.agentState) || (tru && tru.agentState) || null;
+            optAgentState = (opt && opt.agentState) || null;
+            truAgentState = (tru && tru.agentState) || null;
           }
         } catch {}
         let domStop = false;
@@ -1724,10 +1775,11 @@
             domStop = Boolean(document.querySelector('[data-testid="side-question-tab-stop"]'));
           } catch {}
         }
-        if (starting || domStop || isAgentStateRunning(agentState)) {
+        if (starting || domStop || isAgentStateRunning(optAgentState) || isAgentStateRunning(truAgentState)) {
           return { running: true, definitive: true };
         }
-        if (agentState && typeof agentState.status === 'number') {
+        const anyAgentState = optAgentState || truAgentState;
+        if (anyAgentState && typeof anyAgentState.status === 'number') {
           return { running: false, definitive: true };
         }
         return { running: false, definitive: false };

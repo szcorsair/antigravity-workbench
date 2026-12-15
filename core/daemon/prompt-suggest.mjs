@@ -532,6 +532,23 @@ export function extractConversationContextFromDb(
     const lastCompletedEndIdx = lastCompleted
       ? Math.max(lastCompleted.userIdx, lastCompleted.assistantIdx)
       : -1;
+    let hasActiveSteps = false;
+    try {
+      const activeRows = db
+        .prepare('SELECT idx, step_type, status FROM steps WHERE status IN (1, 2, 8, 9, 11) ORDER BY idx DESC LIMIT 10')
+        .all();
+      const currentTurnFloorIdx = Math.max(latestNonCompactUserIdx, latestCheckpoint ? latestCheckpoint.idx : -1);
+      hasActiveSteps = activeRows.some((r) => {
+        if (!r || r.step_type === 14) return false;
+        if (r.step_type === 23) return true;
+        if (lastCompletedEndIdx < 0 || r.idx > lastCompletedEndIdx) return true;
+        const isToolLikeStep =
+          r.step_type !== 15 && r.step_type !== 17 && r.step_type !== 23 && r.step_type !== 101;
+        return Boolean(isToolLikeStep && (currentTurnFloorIdx < 0 || r.idx > currentTurnFloorIdx));
+      });
+    } catch {
+      hasActiveSteps = false;
+    }
     const hasPendingUserTurn =
       latestNonCompactUserIdx > lastCompletedEndIdx &&
       (!latestCheckpoint || latestNonCompactUserIdx > latestCheckpoint.idx);
@@ -609,6 +626,7 @@ export function extractConversationContextFromDb(
       lastAssistant,
       justCompacted,
       hasPendingUserTurn,
+      hasActiveSteps,
       latestUserText: safeSliceTail(latestNonCompactUserText, 600)
     };
   } catch {
@@ -1847,6 +1865,9 @@ export function createPromptSuggestionEngine({
     let ctxSource = 'dom';
 
     if (dbCtx) {
+      if (!manual && dbCtx.hasActiveSteps) {
+        return { completed: false, suggestion: '' };
+      }
       const dbLagsBehindDom = Boolean(
         domLastAssistant &&
           (dbCtx.hasPendingUserTurn || (!dbCtx.lastAssistant && !dbCtx.justCompacted))

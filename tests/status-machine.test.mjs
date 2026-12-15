@@ -20,7 +20,7 @@ function loadPureRuntimeHelpers() {
     part30 +
       '\n' +
       part40 +
-      '\nthis.__exports = { cleanModelLabel, normalizeModelMatchKey, isSupersededStepError, selectBestLoadingText, WAIT_DEFAULTS, fmtWaitDuration, isUserCancelError, escapeStatusHtml, computeStatusSnapshot };',
+      '\nthis.__exports = { cleanModelLabel, normalizeModelMatchKey, isSupersededStepError, selectBestLoadingText, countActiveNonDaemonBackgroundTasks, WAIT_DEFAULTS, fmtWaitDuration, isUserCancelError, escapeStatusHtml, computeStatusSnapshot };',
     ctx
   );
   return ctx.__exports;
@@ -31,6 +31,7 @@ const {
   normalizeModelMatchKey,
   isSupersededStepError,
   selectBestLoadingText,
+  countActiveNonDaemonBackgroundTasks,
   fmtWaitDuration,
   isUserCancelError,
   computeStatusSnapshot
@@ -309,4 +310,90 @@ test('v2.40.0 Compacting hook timer text (EN and localized ZH) promotes running/
   assert.equal(zhSlowCompact.visualState, 'slow');
   assert.equal(zhSlowCompact.effKind, 'compact');
   assert.equal(zhSlowCompact.chipText, '压缩中 · 1m20s');
+});
+
+test('Active non-daemon background tasks and running subagents keep session running even when effRunStatus is IDLE (1)', () => {
+  assert.equal(
+    countActiveNonDaemonBackgroundTasks({
+      backgroundTasks: [
+        { taskSnapshot: { taskId: 'c/task-1', isDaemon: true } },
+        { taskSnapshot: { taskId: 'c/task-2', isDaemon: false } }
+      ]
+    }),
+    1
+  );
+  assert.equal(
+    countActiveNonDaemonBackgroundTasks({
+      backgroundTasks: [{ taskSnapshot: { taskId: 'c/task-daemon', isDaemon: true } }]
+    }),
+    0
+  );
+
+  // Non-daemon background task active after interim PLANNER_RESPONSE (effRunStatus=1, no stop button)
+  const bgRunning = computeStatusSnapshot({
+    now: NOW,
+    st: { pendingKind: 'idle' },
+    live: {
+      matched: true,
+      hasProvider: true,
+      hasTrajectory: true,
+      aspStatus: 1,
+      effRunStatus: 1,
+      fullyIdle: false,
+      activeBgTaskCount: 1,
+      hasActiveBackgroundTasks: true,
+      hasBackgroundWork: true,
+      stopBtnActive: false
+    },
+    waitSec: 14,
+    lastHb: NOW - 1000
+  });
+  assert.equal(bgRunning.visualState, 'running');
+  assert.equal(bgRunning.isExecuting, true);
+  assert.equal(bgRunning.effKind, 'tool');
+  assert.equal(bgRunning.chipText, '工具执行中...');
+
+  // Running subagent keeps session running/slow even without stop button
+  const subSlow = computeStatusSnapshot({
+    now: NOW,
+    st: { pendingKind: 'idle' },
+    live: {
+      matched: true,
+      hasProvider: true,
+      hasTrajectory: true,
+      aspStatus: 1,
+      effRunStatus: 1,
+      fullyIdle: false,
+      activeBgTaskCount: 0,
+      hasRunningSubagents: true,
+      hasBackgroundWork: true,
+      stopBtnActive: false
+    },
+    waitSec: 70,
+    lastHb: NOW - 1000
+  });
+  assert.equal(subSlow.visualState, 'slow');
+  assert.equal(subSlow.effKind, 'tool');
+  assert.equal(subSlow.chipText, '工具等待 · 1m10s');
+
+  // Daemon-only task (activeBgTaskCount=0, hasBackgroundWork=false) stays idle
+  const daemonOnly = computeStatusSnapshot({
+    now: NOW,
+    st: { pendingKind: 'tool' },
+    live: {
+      matched: true,
+      hasProvider: true,
+      hasTrajectory: true,
+      aspStatus: 1,
+      effRunStatus: 1,
+      fullyIdle: false,
+      activeBgTaskCount: 0,
+      hasActiveBackgroundTasks: false,
+      hasBackgroundWork: false,
+      stopBtnActive: false
+    },
+    lastHb: NOW - 1000
+  });
+  assert.equal(daemonOnly.visualState, 'idle');
+  assert.equal(daemonOnly.isExecuting, false);
 });

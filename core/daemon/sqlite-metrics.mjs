@@ -480,9 +480,16 @@ export function createMetricsReader({ getDatabaseSync, getConfig }) {
           : 0;
       const activeCompactRow = activeStepRows.find((r) => r.step_type === 23) || null;
       const compactingNow = Boolean(activeCompactRow);
-      const nonUserActive = activeStepRows.filter(
-        (r) => r.step_type !== 14 && (last.maxStepIdx < 0 || r.idx > last.maxStepIdx)
-      );
+      const currentTurnFloorIdx = Math.max(lastUserStepIdx, lastCheckpointIdx);
+      const nonUserActive = activeStepRows.filter((r) => {
+        if (r.step_type === 14) return false;
+        if (last.maxStepIdx < 0 || r.idx > last.maxStepIdx) return true;
+        // Background tool/subagent steps launched in the current turn stay status=RUNNING
+        // while a subsequent PLANNER_RESPONSE finishes with an interim wait message.
+        const isToolLikeStep =
+          r.step_type !== 15 && r.step_type !== 17 && r.step_type !== 23 && r.step_type !== 101;
+        return Boolean(isToolLikeStep && (currentTurnFloorIdx < 0 || r.idx > currentTurnFloorIdx));
+      });
       const generatingPending = compactingNow || nonUserActive.length > 0;
       const latestActiveRow = activeCompactRow || nonUserActive[0] || null;
       const pendingKind = !latestActiveRow

@@ -2502,3 +2502,242 @@ test('Project organizer keeps project order fixed while running and supports lon
 
   for (const fn of sandbox.__ag_cleanup_fns) fn();
 });
+
+test('Project organizer keeps conversations running during background tasks/subagents and avoids premature 已完成 badges', async () => {
+  const runtimeDir = path.join(ROOT_DIR, 'core', 'runtime');
+  const script = ['00-head.js', '68-project-organizer.js', '90-tail.js']
+    .map((f) => fs.readFileSync(path.join(runtimeDir, f), 'utf8'))
+    .join('\n');
+
+  const elementsById = new Map();
+  let liveProbeFn = null;
+  let liveStateVal = {
+    hasProvider: true,
+    matched: true,
+    hasTrajectory: true,
+    effRunStatus: 1,
+    stopBtnActive: false,
+    activeBgTaskCount: 1,
+    hasActiveBackgroundTasks: true,
+    hasBackgroundWork: true
+  };
+
+  function makeEl(tag, id = '') {
+    const attrs = new Map();
+    const el = {
+      tagName: String(tag || 'DIV').toUpperCase(),
+      nodeType: 1,
+      id,
+      className: '',
+      style: {},
+      children: [],
+      parentElement: null,
+      _html: '',
+      get innerHTML() { return this._html; },
+      set innerHTML(v) { this._html = String(v || ''); },
+      get textContent() { return this._html.replace(/<[^>]+>/g, ''); },
+      set textContent(v) { this._html = String(v || ''); },
+      setAttribute(k, v) { attrs.set(k, String(v)); if (k === 'id') { this.id = String(v); elementsById.set(this.id, this); } },
+      getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+      removeAttribute(k) { attrs.delete(k); },
+      hasAttribute(k) { return attrs.has(k); },
+      addEventListener() {},
+      removeEventListener() {},
+      appendChild(c) { c.parentElement = this; this.children.push(c); if (c.id) elementsById.set(c.id, c); return c; },
+      insertBefore(c) { c.parentElement = this; this.children.unshift(c); if (c.id) elementsById.set(c.id, c); return c; },
+      remove() { if (this.id) elementsById.delete(this.id); },
+      closest() { return null; },
+      querySelector() { return null; },
+      querySelectorAll() { return []; }
+    };
+    if (id) elementsById.set(id, el);
+    return el;
+  }
+
+  const sidebar = makeEl('div', 'native-sidebar');
+  sidebar.setAttribute('data-testid', 'conversation-list-sidebar');
+  const nativeBgIcon = makeEl('svg');
+  nativeBgIcon.setAttribute('data-testid', 'status-task-running');
+  const rowLink = makeEl('a');
+  rowLink.setAttribute('href', '/c/conv-bg-2');
+  const nativeRow = makeEl('div');
+  nativeRow.setAttribute('data-testid', 'conversation-row-sidebar');
+  nativeRow.querySelector = (sel) => {
+    if (sel.includes('a[href^="/c/"]')) return rowLink;
+    if (sel.includes('status-task-running') && nativeBgIcon.attached) return nativeBgIcon;
+    return null;
+  };
+  nativeBgIcon.attached = true;
+  sidebar.querySelectorAll = (sel) => (sel.includes('conversation-row-sidebar') ? [nativeRow] : []);
+
+  const mockReduxState = {
+    trajectorySummaries: {
+      summaries: {
+        'conv-bg-1': { status: 1, notFullyIdle: true, backgroundTaskCount: 1, hasRunningSubagents: false, annotations: {} },
+        'conv-bg-2': { status: 1, notFullyIdle: false, backgroundTaskCount: 0, hasRunningSubagents: false, annotations: {} }
+      },
+      indexes: { active: { 'conv-bg-1': true }, activeSubagentsByParent: {} }
+    },
+    sidePanelV2: { conversationPanes: {} },
+    sidePanel: { conversationPanes: {} }
+  };
+  sidebar.__reactFiber$test = {
+    memoizedProps: {
+      items: [{ type: 'header', id: 'header-p1', label: '发票系统', count: 2 }]
+    },
+    return: {
+      memoizedProps: { value: { store: { getState: () => mockReduxState, dispatch() {} } } },
+      return: null
+    }
+  };
+
+  const scrollHost = makeEl('div');
+  scrollHost.className = 'flex-1 overflow-y-auto';
+  scrollHost.appendChild(sidebar);
+  sidebar.parentElement = scrollHost;
+
+  const doc = {
+    hidden: false,
+    head: makeEl('head'),
+    documentElement: makeEl('html'),
+    body: makeEl('body'),
+    getElementById: (id) => elementsById.get(id) || null,
+    getElementsByTagName: () => [],
+    createElement: (tag) => makeEl(tag),
+    querySelector: (sel) => (sel === '[data-testid="conversation-list-sidebar"]' ? sidebar : null),
+    querySelectorAll: () => [],
+    addEventListener() {},
+    removeEventListener() {}
+  };
+
+  let lastReqId = '';
+  const timeouts = [];
+  const sandbox = {
+    window: null,
+    document: doc,
+    navigator: { platform: 'MacIntel' },
+    addEventListener() {},
+    removeEventListener() {},
+    location: { pathname: '/c/conv-bg-1', href: 'http://127.0.0.1/c/conv-bg-1' },
+    history: { pushState() {}, replaceState() {} },
+    MutationObserver: class { observe() {} disconnect() {} },
+    requestAnimationFrame: (fn) => { fn(); return 1; },
+    cancelAnimationFrame() {},
+    setTimeout: (fn, ms) => {
+      const rec = { id: timeouts.length + 1, fn, ms, cleared: false };
+      timeouts.push(rec);
+      return rec.id;
+    },
+    clearTimeout: (id) => {
+      const rec = timeouts.find((t) => t.id === id);
+      if (rec) rec.cleared = true;
+    },
+    setInterval: (fn, ms) => { if (ms === 350) liveProbeFn = fn; return 1; },
+    clearInterval() {},
+    console,
+    Date,
+    Math,
+    JSON,
+    Map,
+    Set,
+    Array,
+    Object,
+    String,
+    Number,
+    Boolean,
+    Promise,
+    RegExp,
+    Error,
+    readLiveCascadeRuntimeState: () => liveStateVal,
+    __agGetProjectOrganizerData(raw) {
+      const parsed = JSON.parse(raw);
+      lastReqId = parsed.reqId;
+    },
+    __agSaveProjectOrganizerConfig: () => {}
+  };
+  sandbox.window = sandbox;
+  sandbox.self = sandbox;
+  sandbox.top = sandbox;
+
+  const triggerRefresh = () => {
+    const pending = timeouts.filter((t) => !t.cleared);
+    const next = pending[pending.length - 1];
+    if (next) {
+      next.cleared = true;
+      next.fn();
+    }
+  };
+
+  const bootPayload = {
+    enabled: true,
+    version: '1.5.1-test',
+    modules: { projectOrganizer: true, theme: false, i18n: false, metrics: false, promptSuggestions: false },
+    projectOrganizer: {
+      viewMode: 'categories',
+      categories: [{ id: 'cat-1', name: '业务', collapsed: false }],
+      projectCategory: { p1: 'cat-1' },
+      expandedProjectIds: ['p1'],
+      hibernatedProjectIds: [],
+      projectNames: { p1: '发票系统' }
+    }
+  };
+  vm.runInNewContext(script.replace('})(__AG_BOOT_PAYLOAD__);', `})(${JSON.stringify(bootPayload)});`), sandbox);
+
+  try {
+    // 1) Initial load: both conversations running
+    assert.ok(lastReqId, 'Initial fetchOrganizerData should issue a request');
+    sandbox.__ag_on_project_organizer_data(lastReqId, {
+      ok: true,
+      lsAvailable: true,
+      conversations: [
+        { id: 'conv-bg-1', projectId: 'p1', title: '核查发票接口', runState: 'RUN_STATE_RUNNING', updateTimeMs: Date.now() },
+        { id: 'conv-bg-2', projectId: 'p1', title: '后台巡检任务', runState: 'RUN_STATE_RUNNING', updateTimeMs: Date.now() }
+      ]
+    });
+    await new Promise((r) => setImmediate(r));
+    liveProbeFn();
+
+    const body = elementsById.get('ag-project-organizer-body');
+    assert.ok(body, 'ag-project-organizer-body should be mounted');
+    assert.ok(body.innerHTML.includes('2 运行中'), 'Both background-working conversations must remain running');
+    assert.ok(!body.innerHTML.includes('已完成'), 'Must NOT display 已完成 while background tasks are active');
+    assert.equal(sandbox.__ag_po_runtime_state.completed['conv-bg-1'], undefined);
+    assert.equal(sandbox.__ag_po_runtime_state.completed['conv-bg-2'], undefined);
+
+    // 2) Daemon reports RUN_STATE_IDLE while conv-bg-1 has Redux notFullyIdle/backgroundTaskCount=1 + live hasBackgroundWork,
+    //    and conv-bg-2 has native sidebar [data-testid="status-task-running"] icon -> BOTH must remain running!
+    triggerRefresh();
+    sandbox.__ag_on_project_organizer_data(lastReqId, {
+      ok: true,
+      lsAvailable: true,
+      conversations: [
+        { id: 'conv-bg-1', projectId: 'p1', title: '核查发票接口', runState: 'RUN_STATE_IDLE', updateTimeMs: Date.now() },
+        { id: 'conv-bg-2', projectId: 'p1', title: '后台巡检任务', runState: 'RUN_STATE_IDLE', updateTimeMs: Date.now() }
+      ]
+    });
+    await new Promise((r) => setImmediate(r));
+    liveProbeFn();
+    assert.ok(body.innerHTML.includes('2 运行中'), 'Must remain 2 运行中 when daemon reports IDLE during active background tasks');
+    assert.ok(!body.innerHTML.includes('已完成'), 'Must NOT display 已完成 while background tasks are still active');
+
+    // 3) Once background work finishes (notFullyIdle=false, bgTaskCount=0, live idle, native icon gone) -> transitions to 已完成
+    mockReduxState.trajectorySummaries.summaries['conv-bg-1'] = { status: 1, notFullyIdle: false, backgroundTaskCount: 0, hasRunningSubagents: false, annotations: {} };
+    mockReduxState.trajectorySummaries.indexes.active = {};
+    liveStateVal = {
+      hasProvider: true,
+      matched: true,
+      hasTrajectory: true,
+      effRunStatus: 1,
+      stopBtnActive: false,
+      activeBgTaskCount: 0,
+      hasActiveBackgroundTasks: false,
+      hasBackgroundWork: false
+    };
+    nativeBgIcon.attached = false;
+    liveProbeFn();
+
+    assert.ok(body.innerHTML.includes('2 已完成'), 'Should transition cleanly to 2 已完成 once background tasks finish');
+  } finally {
+    for (const fn of sandbox.__ag_cleanup_fns || []) fn();
+  }
+});
