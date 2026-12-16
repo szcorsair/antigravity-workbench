@@ -698,6 +698,7 @@ function mountTelemetryBundle(dom, bootOverrides = {}) {
     }
   };
 
+  const moCallbacks = [];
   const sandbox = {
     __AG_BOOT_PAYLOAD__: bootPayload,
     Date: FakeDate,
@@ -711,7 +712,12 @@ function mountTelemetryBundle(dom, bootOverrides = {}) {
     cancelAnimationFrame: fakeWindow.cancelAnimationFrame,
     ResizeObserver: fakeWindow.ResizeObserver,
     MutationObserver: class {
-      observe() {}
+      constructor(cb) {
+        this._cb = cb;
+      }
+      observe() {
+        moCallbacks.push(this._cb);
+      }
       disconnect() {}
     },
     setTimeout: fakeSetTimeout,
@@ -736,6 +742,10 @@ function mountTelemetryBundle(dom, bootOverrides = {}) {
     advanceTime,
     settingsPatches,
     quotaRefreshCalls,
+    emitMutations: (records) => {
+      for (const cb of moCallbacks) cb(records);
+    },
+    flushRaf,
     triggerResize: () => {
       for (const cb of roCallbacks) cb();
       flushRaf();
@@ -1787,4 +1797,31 @@ test('v2.40.0 split panes mount topbar capsules on top-right pane and bind botto
     'Bottom metrics pill must mount inside the split pane matching route cidRight, not the first DOM pane cidLeft'
   );
   assert.equal(left.box.contains(pill), false);
+});
+
+test('v2.41.1 fg-stage-exit-split-button in titlebar right cluster reserves width and triggers topbar density adaptation', () => {
+  const dom = buildComposerDom({ withTitlebar: true, titlebarWidth: 620 });
+  const env = mountTelemetryBundle(dom);
+  env.win.__ag_render_metrics(makeUnifiedSnapshot(dom.cid));
+
+  const host = env.doc.getElementById('ag-topbar-capsules');
+  assert.ok(host, 'Topbar capsules must mount');
+  assert.equal(host.getAttribute('data-top-density'), 'wide', '620px titlebar without Exit split button starts wide');
+
+  // Dynamically mount v2.41.1 Exit split button (96px) inside rightGroup and notify MutationObserver
+  const exitSplitBtn = new FakeElement('BUTTON', {
+    attrs: { 'data-testid': 'fg-stage-exit-split-button' },
+    width: 96,
+    height: 24
+  });
+  const rightGroup = host.parentElement;
+  rightGroup.appendChild(exitSplitBtn);
+  env.emitMutations([{ type: 'childList', target: rightGroup, addedNodes: [exitSplitBtn], removedNodes: [] }]);
+  env.flushRaf();
+
+  assert.equal(
+    host.getAttribute('data-top-density'),
+    'compact',
+    'Adding 96px fg-stage-exit-split-button must re-measure topbar width and downgrade density from wide to compact'
+  );
 });

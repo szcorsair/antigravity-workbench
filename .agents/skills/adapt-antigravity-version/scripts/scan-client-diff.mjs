@@ -209,9 +209,21 @@ export function extractRendererSignals(assetsMap) {
   const modelIds = new Set();
   const uiStrings = new Set();
   const slashCommands = new Set();
+  let enCatalog = null;
+  let zhCnCatalog = null;
 
   for (const [assetPath, text] of Object.entries(assetsMap)) {
     if (typeof text !== 'string' || !text) continue;
+    if (assetPath === '/i18n/en.json' || assetPath === '/i18n/zh-CN.json') {
+      try {
+        const parsed = JSON.parse(text);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          if (assetPath === '/i18n/en.json') enCatalog = parsed;
+          else zhCnCatalog = parsed;
+        }
+      } catch {}
+      continue;
+    }
     if (assetPath.endsWith('.css')) {
       for (const m of text.matchAll(/(--[a-zA-Z0-9_-]+)\s*:/g)) {
         cssVars.add(m[1]);
@@ -238,12 +250,11 @@ export function extractRendererSignals(assetsMap) {
         testIds.add(m[1]);
       }
       for (const m of text.matchAll(
-        /(?:['"]data-testid['"]|\b(?:dataTestId|testId))\s*:\s*[^,}\n]{1,60}\?\s*([^:\n]{1,60})\s*:\s*([^,}\n]{1,60})/g
+        /(?:['"]data-testid['"]|\b(?:dataTestId|testId))\s*:\s*[^,}\n]{1,60}\?([^,}\n]{1,220})/g
       )) {
-        for (const branch of [m[1], m[2]]) {
-          for (const lit of branch.matchAll(/['"]([a-zA-Z0-9_.:-]{2,80})['"]/g)) {
-            testIds.add(lit[1]);
-          }
+        const expr = '?' + m[1];
+        for (const lit of expr.matchAll(/[?:]\s*['"]([a-zA-Z0-9_.:-]{2,80})['"]/g)) {
+          testIds.add(lit[1]);
         }
       }
       for (const m of text.matchAll(
@@ -255,6 +266,9 @@ export function extractRendererSignals(assetsMap) {
         dataAttrs.add(m[1]);
       }
       for (const m of text.matchAll(/\b(enable[A-Z][A-Za-z0-9]{4,48})\b/g)) {
+        featureFlags.add(m[1]);
+      }
+      for (const m of text.matchAll(/['"](enable-[a-z][a-z0-9-]{2,48})['"]/g)) {
         featureFlags.add(m[1]);
       }
       for (const m of text.matchAll(/['"]((?:gemini|claude|gpt|o[134])-[a-zA-Z0-9._-]{2,48}|MODEL_[A-Z0-9_]{3,64})['"]/g)) {
@@ -274,6 +288,32 @@ export function extractRendererSignals(assetsMap) {
     }
   }
 
+  let i18nCatalog = null;
+  if (enCatalog) {
+    const enKeys = Object.keys(enCatalog);
+    let zhCnTranslatedCount = 0;
+    for (const key of enKeys) {
+      const msg = typeof enCatalog[key]?.message === 'string' ? enCatalog[key].message.trim() : '';
+      if (msg) {
+        if (zhCnCatalog && typeof zhCnCatalog[key]?.message === 'string' && zhCnCatalog[key].message.trim() !== msg) {
+          zhCnTranslatedCount++;
+        }
+        if (
+          msg.length >= 2 &&
+          msg.length <= 120 &&
+          !/\$[A-Z0-9_]+\$|\{[A-Z_]+,\s*plural|[{}\[\]\\]|^[A-Z0-9_]+$|^https?:|^[A-Za-z0-9_-]+\.[a-z]{2,4}$/.test(msg)
+        ) {
+          uiStrings.add(msg);
+        }
+      }
+    }
+    i18nCatalog = {
+      enCount: enKeys.length,
+      zhCnCount: zhCnCatalog ? Object.keys(zhCnCatalog).length : 0,
+      zhCnTranslatedCount
+    };
+  }
+
   return {
     cssVars: sortedUnique(cssVars),
     testIds: sortedUnique(testIds),
@@ -282,7 +322,8 @@ export function extractRendererSignals(assetsMap) {
     featureFlags: sortedUnique(featureFlags),
     modelIds: sortedUnique(modelIds),
     slashCommands: sortedUnique(slashCommands),
-    uiStrings: sortedUnique(uiStrings)
+    uiStrings: sortedUnique(uiStrings),
+    ...(i18nCatalog ? { i18nCatalog } : {})
   };
 }
 
@@ -378,11 +419,62 @@ async function collectLiveRendererAssets(portFile) {
     assetDigests[cleanKey] = { bytes: Buffer.byteLength(text, 'utf8'), sha256: sha256(text).slice(0, 16) };
   }
 
+  for (const localePath of ['/i18n/en.json', '/i18n/zh-CN.json']) {
+    try {
+      const res = await fetch(`${origin}${localePath}`, { signal: AbortSignal.timeout(5000) });
+      if (!res.ok) continue;
+      const text = await res.text();
+      if (!text.trim().startsWith('{')) continue;
+      assetsMap[localePath] = text;
+      assetDigests[localePath] = { bytes: Buffer.byteLength(text, 'utf8'), sha256: sha256(text).slice(0, 16) };
+    } catch {}
+  }
+
+  let liveUiLanguage = null;
+  if (typeof WebSocket === 'function' && page.webSocketDebuggerUrl) {
+    try {
+      liveUiLanguage = await new Promise((resolve) => {
+        const timer = setTimeout(() => {
+          try { ws.close(); } catch {}
+          resolve(null);
+        }, 2500);
+        const ws = new WebSocket(page.webSocketDebuggerUrl);
+        ws.addEventListener('error', () => {
+          clearTimeout(timer);
+          resolve(null);
+        });
+        ws.addEventListener('open', () => {
+          ws.send(
+            JSON.stringify({
+              id: 1,
+              method: 'Runtime.evaluate',
+              params: {
+                expression: `(window.chrome && window.chrome.i18n && window.chrome.i18n.getUILanguage ? window.chrome.i18n.getUILanguage() : document.documentElement.lang) || ''`,
+                returnByValue: true
+              }
+            })
+          );
+        });
+        ws.addEventListener('message', (ev) => {
+          try {
+            const msg = JSON.parse(String(ev.data || ''));
+            if (msg.id === 1) {
+              clearTimeout(timer);
+              try { ws.close(); } catch {}
+              resolve(typeof msg.result?.result?.value === 'string' ? msg.result.result.value : null);
+            }
+          } catch {}
+        });
+      });
+    } catch {}
+  }
+
   const signals = extractRendererSignals(assetsMap);
   return {
     ok: true,
     origin,
     assets: assetDigests,
+    ...(liveUiLanguage ? { liveUiLanguage } : {}),
     signals
   };
 }
@@ -748,9 +840,13 @@ export function formatMarkdownReport(curr, diff, changelog) {
   lines.push(`- 扫描时间: \`${curr.capturedAt}\``);
   lines.push(`- 本机客户端版本: \`${curr.client.version}\` (build \`${curr.client.build}\`)`);
   lines.push(`- Electron \`app.asar\`: ${curr.electron.appFiles.length} 个业务文件, ${curr.electron.ipcChannels.length} 个 IPC 频道, ${Object.keys(curr.electron.preloadNamespaces).length} 个 preload 命名空间`);
+  const i18nCat = curr.renderer?.ok ? curr.renderer.signals?.i18nCatalog : null;
+  const i18nSummary = i18nCat
+    ? `, 官方内置词库 en=${i18nCat.enCount} / zh-CN 已译 ${i18nCat.zhCnTranslatedCount}${curr.renderer.liveUiLanguage ? ` (实机当前 lang=${curr.renderer.liveUiLanguage})` : ''}`
+    : '';
   lines.push(
     curr.renderer.ok
-      ? `- Web 渲染层 (CDP): 已采集 (${Object.keys(curr.renderer.assets).join(', ')}) — ${curr.renderer.signals.testIds.length} testIds, ${curr.renderer.signals.cssVars.length} CSS 变量, ${curr.renderer.signals.featureFlags.length} feature flags`
+      ? `- Web 渲染层 (CDP): 已采集 (${Object.keys(curr.renderer.assets).join(', ')}) — ${curr.renderer.signals.testIds.length} testIds, ${curr.renderer.signals.cssVars.length} CSS 变量, ${curr.renderer.signals.featureFlags.length} feature flags${i18nSummary}`
       : `- Web 渲染层 (CDP): **未采集** (${curr.renderer.reason})`
   );
   lines.push(
@@ -789,6 +885,14 @@ export function formatMarkdownReport(curr, diff, changelog) {
   lines.push('## P1 · 官方新功能重叠雷达（官方优先 -> 评估退场 / 降级 / 融合）');
   if (!diff.hasBaseline) {
     lines.push('> 提示：当前尚无历史基线，以下为当前版本全量命中清单（用于建立基线对照）；下次升级将仅列出增量新增项。');
+  }
+  if (i18nCat && i18nCat.zhCnTranslatedCount > 0) {
+    const langActive = typeof curr.renderer?.liveUiLanguage === 'string' && /^zh\b/i.test(curr.renderer.liveUiLanguage);
+    lines.push(
+      langActive
+        ? `- **官方中文界面状态**：已检测到 \`/i18n/zh-CN.json\`（已译 ${i18nCat.zhCnTranslatedCount}/${i18nCat.enCount} 条），且实机已激活 \`${curr.renderer.liveUiLanguage}\` —— 请立即按“官方优先”原则评估自研汉化退场或降级补缺！`
+        : `- **官方中文界面状态**：已检测到内置 \`/i18n/zh-CN.json\`（已译 ${i18nCat.zhCnTranslatedCount}/${i18nCat.enCount} 条），但实机当前仍为 \`${curr.renderer?.liveUiLanguage || 'en'}\`（灰控关闭中），暂保留自研汉化并持续跟踪放量状态。`
+    );
   }
   if (!diff.featureRadar.length) {
     lines.push('- 本次增量未命中任何与本仓自研模块重叠的新功能信号。');

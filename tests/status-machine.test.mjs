@@ -20,7 +20,7 @@ function loadPureRuntimeHelpers() {
     part30 +
       '\n' +
       part40 +
-      '\nthis.__exports = { cleanModelLabel, normalizeModelMatchKey, isSupersededStepError, selectBestLoadingText, countActiveNonDaemonBackgroundTasks, WAIT_DEFAULTS, fmtWaitDuration, isUserCancelError, escapeStatusHtml, computeStatusSnapshot };',
+      '\nthis.__exports = { cleanModelLabel, getSelectedModelLabel, normalizeModelMatchKey, isSupersededStepError, selectBestLoadingText, countActiveNonDaemonBackgroundTasks, WAIT_DEFAULTS, fmtWaitDuration, isUserCancelError, escapeStatusHtml, computeStatusSnapshot };',
     ctx
   );
   return ctx.__exports;
@@ -28,6 +28,7 @@ function loadPureRuntimeHelpers() {
 
 const {
   cleanModelLabel,
+  getSelectedModelLabel,
   normalizeModelMatchKey,
   isSupersededStepError,
   selectBestLoadingText,
@@ -396,4 +397,50 @@ test('Active non-daemon background tasks and running subagents keep session runn
   });
   assert.equal(daemonOnly.visualState, 'idle');
   assert.equal(daemonOnly.isExecuting, false);
+});
+
+test('v2.41.1 data-model-selected anchor, empty placeholder filtering, and official zh-CN Compacting support', () => {
+  assert.equal(cleanModelLabel('选择模型，当前：Gemini 4 Neon Extra High'), 'Gemini 4 Neon Extra High');
+  assert.equal(cleanModelLabel('No Model Selected'), '');
+  assert.equal(cleanModelLabel('未选择模型'), '');
+  assert.equal(cleanModelLabel('Choose model'), '');
+
+  const fakeScope = (attrs) => ({
+    querySelector: (sel) =>
+      sel === '[data-testid="model-selector-trigger"]'
+        ? {
+            getAttribute: (name) => (Object.prototype.hasOwnProperty.call(attrs, name) ? attrs[name] : null),
+            innerText: attrs.innerText || ''
+          }
+        : null
+  });
+  assert.equal(
+    getSelectedModelLabel(fakeScope({ 'data-model-selected': 'false', 'data-model-label': 'No Model Selected' })),
+    '',
+    'data-model-selected="false" must immediately return empty model label'
+  );
+  assert.equal(
+    getSelectedModelLabel(fakeScope({ 'data-model-selected': 'true', 'data-model-label': 'Gemini 4 Neon Extra High' })),
+    'Gemini 4 Neon Extra High'
+  );
+
+  // Official zh-CN translates Compacting as "正在压缩" (without "上下文")
+  const officialZhCompact = computeStatusSnapshot({
+    now: NOW,
+    st: { pendingKind: 'idle' },
+    live: {
+      matched: true,
+      hasProvider: true,
+      hasTrajectory: true,
+      aspStatus: 2,
+      effRunStatus: 2,
+      loadingText: '正在压缩 · 15s',
+      stopBtnActive: true
+    },
+    waitSec: 15,
+    lastHb: NOW - 1000
+  });
+  assert.equal(officialZhCompact.visualState, 'running');
+  assert.equal(officialZhCompact.effKind, 'compact');
+  assert.equal(officialZhCompact.chipText, '正在压缩...');
 });

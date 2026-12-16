@@ -1682,3 +1682,66 @@ test('v2.40.0 i18n fixes translate compacting timers, approvals, context budget 
   assert.equal(sideTitleWrap.getAttribute('title'), 'Side Question: Background Task Completion Time');
   assert.equal(sideName.getAttribute('aria-label'), 'Edit side question title: Settings');
 });
+
+test('v2.41.1 thinking-collapsible-content & IME preedit guards, dynamic templates, and new UI dictionary entries', () => {
+  const env = createMockEnv();
+
+  const thinkingBody = env.el('div', { id: 'think-body', attrs: { 'data-testid': 'thinking-collapsible-content' } });
+  thinkingBody.appendChild(env.el('p', { id: 'think-p', text: 'Exit split' }));
+  const imePreedit = env.el('div', { id: 'ime-pre', attrs: { 'data-testid': 'live-browser-ime-preedit' }, text: 'Import' });
+  const prepTools = env.el('div', { id: 'prep-tools', attrs: { 'data-testid': 'agent-loading' }, text: 'Preparing tool calls (4)' });
+  const settingsTitle = env.el('div', { id: 'set-title', attrs: { 'data-testid': 'settings-title-bar-text' }, text: 'Settings - Import' });
+  const exitSplitBtn = env.el('button', {
+    id: 'exit-split',
+    attrs: { 'data-testid': 'fg-stage-exit-split-button', title: 'Exit side-by-side mode and restore layout' },
+    text: 'Exit split'
+  });
+  const refreshBtn = env.el('button', {
+    id: 'ref-plan',
+    attrs: { 'data-testid': 'model-selector-header-refresh', 'aria-label': 'Refresh plan and quota' },
+    text: 'Refresh plan and quota'
+  });
+  const uploadLimits = env.el('p', {
+    id: 'up-lim',
+    text: 'Direct upload limits: up to 10 files and 25 MB per message, or 20 files per folder.'
+  });
+  const migrateDesc = env.el('div', { id: 'mig-desc', text: 'Found Cursor, Claude Code on this computer.' });
+  const importedSummary = env.el('div', { id: 'imp-sum', text: 'Imported 5 items into Antigravity.' });
+  const envMenu = env.el('span', { id: 'env-menu', text: 'Plugins environment: Local (Offline)' });
+  const orgBlocked = env.el('span', { id: 'org-blk', text: 'Linear blocked by organization policy' });
+  const modelUntouched = env.el('span', { id: 'mod-en', text: 'Gemini Pro' });
+
+  for (const n of [
+    thinkingBody,
+    imePreedit,
+    prepTools,
+    settingsTitle,
+    exitSplitBtn,
+    refreshBtn,
+    uploadLimits,
+    migrateDesc,
+    importedSummary,
+    envMenu,
+    orgBlocked,
+    modelUntouched
+  ]) {
+    env.body.appendChild(n);
+  }
+
+  env.inject({ version: '1.5.2-v241' });
+
+  assert.equal(thinkingBody.textContent, 'Exit split', 'thinking-collapsible-content must never be translated');
+  assert.equal(imePreedit.textContent, 'Import', 'live-browser-ime-preedit must never be translated');
+  assert.equal(modelUntouched.textContent, 'Gemini Pro', 'Model display names must stay English');
+  assert.equal(prepTools.textContent, '正在准备工具调用 (4)');
+  assert.equal(settingsTitle.textContent, '设置 - 导入');
+  assert.equal(exitSplitBtn.textContent, '退出分屏');
+  assert.equal(exitSplitBtn.getAttribute('title'), '退出并排分屏模式并恢复布局');
+  assert.equal(refreshBtn.textContent, '刷新套餐与配额');
+  assert.equal(refreshBtn.getAttribute('aria-label'), '刷新套餐与配额');
+  assert.equal(uploadLimits.textContent, '直传限制：每条消息最多 10 个文件且不超过 25 MB，或每个文件夹最多 20 个文件。');
+  assert.equal(migrateDesc.textContent, '在此电脑上发现了 Cursor, Claude Code。');
+  assert.equal(importedSummary.textContent, '已将 5 项导入 Antigravity。');
+  assert.equal(envMenu.textContent, '插件环境：本地（离线）');
+  assert.equal(orgBlocked.textContent, 'Linear 已被组织策略拦截');
+});

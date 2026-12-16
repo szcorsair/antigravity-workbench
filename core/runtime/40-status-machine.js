@@ -44,16 +44,17 @@
   }
 
   function _fallbackCleanModelLabel(raw) {
-    return String(raw || '')
+    const s = String(raw || '')
       .trim()
       .replace(/^(?:Select model|Model(?:\s+selector)?)(?:,\s*current)?:\s*/i, '')
-      .replace(/^模型(?:选择器)?(?:[，,]\s*当前)?[：:]\s*/, '')
+      .replace(/^(?:选择模型|模型(?:选择器)?)(?:[，,]\s*当前)?[：:]\s*/, '')
       .replace(/,\s*(?:Model\s+cannot\s+be\s+changed|Cannot\s+be\s+changed|Disabled|Locked)[\s\S]*$/i, '')
       .replace(
         /\s*[（(]\s*(?:Model\s+cannot\s+be\s+changed|Cannot\s+be\s+changed|智能体运行期间无法切换模型|会话中途无法更改)[^）)]*[）)]\s*$/i,
         ''
       )
       .trim();
+    return /^(?:Select model|No Model Selected|Choose model|选择模型|未选择模型)$/i.test(s) ? '' : s;
   }
 
   function _fallbackNormalizeModelKey(label) {
@@ -123,7 +124,7 @@
     const stKind =
       stKindRaw === 'llm' || stKindRaw === 'compact' || stKindRaw === 'tool' ? stKindRaw : 'idle';
     const loadingCompactMatch = Boolean(
-      loadingText && /^(?:compacting|正在压缩上下文)(?:\s*·|\s*$)/i.test(loadingText)
+      loadingText && /^(?:compacting|正在压缩(?:上下文)?)(?:\s*·|\s*$)/i.test(loadingText)
     );
     const liveBusy = Boolean(
       hasProvider

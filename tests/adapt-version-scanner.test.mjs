@@ -219,3 +219,54 @@ test('scanRepoDependencies excludes repo-defined CSS variables like --sidebar-bo
   assert.equal(Object.prototype.hasOwnProperty.call(deps.testIds, 'home-splash-content'), false);
   assert.equal(Object.prototype.hasOwnProperty.call(deps.testIds, 'project-branch-picker'), false);
 });
+
+test('extractRendererSignals handles v2.41.1 nested ternary testIds, kebab feature flags, and /i18n JSON catalogs', () => {
+  const signals = extractRendererSignals({
+    '/main.js': [
+      'const p = { "data-testid": mode === "small" ? "overview-panel-host-overlay" : mode === "large" ? "overview-panel-host-gutter" : "overview-panel-host-sibling" };',
+      'const flag = checkFlag("enable-i18n");'
+    ].join('\n'),
+    '/i18n/en.json': JSON.stringify({
+      '1': { message: 'Refresh plan and quota' },
+      '2': { message: 'Exit split' },
+      '3': { message: 'Found $APPS$ on this computer.' }
+    }),
+    '/i18n/zh-CN.json': JSON.stringify({
+      '1': { message: '刷新套餐与配额' },
+      '2': { message: 'Exit split' },
+      '3': { message: '在此电脑上发现了 $APPS$。' }
+    })
+  });
+
+  assert.ok(signals.testIds.includes('overview-panel-host-overlay'));
+  assert.ok(signals.testIds.includes('overview-panel-host-gutter'));
+  assert.ok(signals.testIds.includes('overview-panel-host-sibling'));
+  assert.equal(signals.testIds.includes('large'), false, 'Comparison literal "large" must not be extracted as testId');
+  assert.ok(signals.featureFlags.includes('enable-i18n'));
+  assert.deepEqual(signals.uiStrings, ['Exit split', 'Refresh plan and quota']);
+  assert.deepEqual(signals.i18nCatalog, { enCount: 3, zhCnCount: 3, zhCnTranslatedCount: 2 });
+
+  const md = formatMarkdownReport(
+    {
+      capturedAt: '2026-12-16T00:00:00.000Z',
+      client: { version: '2.41.1', build: '2.41.1' },
+      electron: { appFiles: [], ipcChannels: [], preloadNamespaces: {}, keybindingAccelerators: [] },
+      renderer: { ok: true, assets: { '/main.js': {}, '/i18n/en.json': {} }, liveUiLanguage: 'en', signals },
+      sqlite: { ok: false, reason: 'skip' }
+    },
+    {
+      hasBaseline: false,
+      fromVersion: null,
+      toVersion: '2.41.1',
+      broken: { testIds: [], cssVars: [], windowApis: [], sqliteTables: [] },
+      featureRadar: [],
+      electronDiff: {},
+      rendererDiff: { comparedWithBaseline: false },
+      sqliteDiff: { comparedWithBaseline: false },
+      uncoveredUiStrings: []
+    },
+    null
+  );
+  assert.ok(md.includes('官方内置词库 en=3 / zh-CN 已译 2 (实机当前 lang=en)'));
+  assert.ok(md.includes('官方中文界面状态'));
+});

@@ -8,7 +8,7 @@
     if (!s) return '';
     s = s
       .replace(/^(?:Select model|Model(?:\s+selector)?)(?:,\s*current)?:\s*/i, '')
-      .replace(/^模型(?:选择器)?(?:[，,]\s*当前)?[：:]\s*/, '')
+      .replace(/^(?:选择模型|模型(?:选择器)?)(?:[，,]\s*当前)?[：:]\s*/, '')
       .trim();
     s = s
       .replace(/\.\s+(?:Applies\s+to|Model\s+cannot|Cannot\s+be|Disabled|Locked)[\s\S]*$/i, '')
@@ -22,7 +22,7 @@
         /(?:cannot|while|running|disabled|locked|unavailable|无法|运行期间)/i.test(m) ? '' : m
       )
       .trim();
-    if (/^(?:Select model|选择模型)$/i.test(s)) return '';
+    if (/^(?:Select model|No Model Selected|Choose model|选择模型|未选择模型)$/i.test(s)) return '';
     return s;
   }
 
@@ -87,6 +87,7 @@
         (scopeEl && scopeEl.querySelector ? scopeEl.querySelector('[data-testid="model-selector-trigger"]') : null) ||
         document.querySelector('[data-testid="model-selector-trigger"]');
       if (!el) return '';
+      if (el.getAttribute && el.getAttribute('data-model-selected') === 'false') return '';
       const directModelLabel = el.getAttribute && el.getAttribute('data-model-label');
       if (directModelLabel) {
         const cleanedDirect = cleanModelLabel(directModelLabel);
@@ -167,7 +168,7 @@
       );
       const stopScope = box || document.getElementById(SELECTORS.inputBoxId);
       const stopBtnSelector =
-        '[data-testid="input-cancel-button"], [data-testid="side-question-tab-stop"], [data-tooltip-id="input-send-button-cancel-tooltip"], [aria-label^="Cancel ("], [aria-label^="取消生成"]';
+        '[data-testid="input-cancel-button"], [data-testid="side-question-tab-stop"], [data-tooltip-id="input-send-button-cancel-tooltip"], [aria-label^="Cancel ("], [aria-label^="取消生成"], [aria-label^="取消 ("]';
       const stopBtnActive = Boolean(
         (stopScope && stopScope.querySelector(stopBtnSelector)) ||
           (queryRoot &&

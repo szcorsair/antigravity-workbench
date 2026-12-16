@@ -53,8 +53,8 @@
       "bytes": 92899
     },
     "i18n.json": {
-      "sha256": "b572a1165ea0e5756c9c7f5b894ab393f909cd9b7c5e33c083a3a0049bb0d3e5",
-      "bytes": 482811
+      "sha256": "30cc5369177e63e204db740db38ff194eafef6a01d8f8f1170bb8a1b8c3d6b22",
+      "bytes": 497821
     },
     "installer/bootstrap-sync.mjs": {
       "sha256": "558220cf56689d66d93724714a52335a9747147658b4e207e75d1ef02eac08a3",
@@ -97,20 +97,20 @@
       "bytes": 4325
     },
     "runtime/30-antigravity-probe.js": {
-      "sha256": "92fe5569e07191e0e8227bd62bc9c5dbc8adca99e73b9594b5b3a59e2178696f",
-      "bytes": 12224
+      "sha256": "2b44a153eff5bbd5836d0d981e85fadfd2e15f76729141749953cc083a5e91a7",
+      "bytes": 12406
     },
     "runtime/40-status-machine.js": {
-      "sha256": "cb2d9268039c6a6498b35f04577f0a2b5f0f8b67e1f5778c3d9452cda7460448",
-      "bytes": 14342
+      "sha256": "8e004a79844939b26fabf9b86b03265a975e450d00980c1d8d1dabf50f7c4f6e",
+      "bytes": 14478
     },
     "runtime/50-telemetry-ui.js": {
-      "sha256": "329a286fd555ae34da53b4bbeb8b1bb66d9ed8a1c38bf2330d43adfc1a56d232",
-      "bytes": 154117
+      "sha256": "fda5630de6f5fb8f8d860b1215518063ced3396cf6c3de7eb15e4ae60909fb46",
+      "bytes": 154405
     },
     "runtime/60-i18n-engine.js": {
-      "sha256": "b5ae1daa095c517b40652ef54f8a2b0df1c8731bd83778ff8811d33170fc2eea",
-      "bytes": 170499
+      "sha256": "a186e6583441471d7369594960fe5aeccbd08f07cc7b82e96fe58e06fac01b4c",
+      "bytes": 174495
     },
     "runtime/68-project-organizer.js": {
       "sha256": "09ff0a4cda61761d82fe7262ffa5520b60a27336ce75a92caa27568c77a7690f",
