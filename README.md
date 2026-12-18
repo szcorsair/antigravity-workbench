@@ -42,7 +42,7 @@ npm run build:app
 
 前置环境：Apple Silicon (M 系列芯片) + macOS 13+，已安装官方 `/Applications/Antigravity.app` 与 Node.js `>=22.13.0`。
 
-1. 从 GitHub Releases 下载 `Antigravity-Workbench-arm64-v1.5.1.dmg` 并双击打开。
+1. 从 GitHub Releases 下载 `Antigravity-Workbench-arm64-v1.5.2.dmg` 并双击打开。
 2. 将 `Antigravity 控制台.app` 拖入右侧 `Applications` 文件夹。
 3. 打开「Antigravity 控制台」，应用会自动从 GitHub 拉取最新核心功能（带 SHA-256 校验）、部署后台自启守护并以 CDP 模式启动 Antigravity；后续通过每 5 分钟自动热更新持续同步，无需再次下载安装包。
 
@@ -58,7 +58,7 @@ npm run pack:mac
 
 前置环境：已安装官方 Antigravity 客户端与 Node.js `>=22.13.0`（无需 Visual Studio / Git）。
 
-1. 从 GitHub Releases 下载单文件 `Antigravity-Workbench-x64-v1.5.1.exe`（零外部 DLL 依赖，纯状态与部署壳层）。
+1. 从 GitHub Releases 下载单文件 `Antigravity-Workbench-x64-v1.5.2.exe`（零外部 DLL 依赖，纯状态与部署壳层）。
 2. 直接双击运行：首次打开会自动从 GitHub 拉取最新核心功能（带 SHA-256 校验）、部署运行目录、修补 Antigravity 快捷方式 CDP 参数、注册无电池限制/无 72 小时超时的后台守护任务并以 CDP 模式启动客户端。
 3. 如希望常驻系统，点击窗口左下角「安装到本机」即可自动归位至 `%LOCALAPPDATA%\Programs\Antigravity 控制台\` 并创建开始菜单与桌面快捷方式，随后可删除下载目录中的安装包；后续由 5 分钟自动热更新保持最新。
 

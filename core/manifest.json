@@ -1,6 +1,6 @@
 {
   "name": "antigravity-workbench-theme",
-  "version": "1.5.1",
+  "version": "1.5.2",
   "minNodeVersion": "22.13.0",
   "fullMetricsNodeVersion": "22.13.0",
   "files": {
@@ -21,7 +21,7 @@
       "bytes": 2123
     },
     "daemon/paths.mjs": {
-      "sha256": "c094c95b82d0dfe83f2c456b2d602099cd72f1e91e59abc5e94faea7c926b599",
+      "sha256": "a6f3bbc1eaa7df31d68a262d02db5a9977a3237dc4fba7cb8040c0918c870f0c",
       "bytes": 26385
     },
     "daemon/prompt-suggest.mjs": {
