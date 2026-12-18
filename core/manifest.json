@@ -53,8 +53,8 @@
       "bytes": 92899
     },
     "i18n.json": {
-      "sha256": "7d63cb1a83c0434f2e85cc0ccf08d0252255440107599cafb97613a57a515474",
-      "bytes": 511653
+      "sha256": "ce0347faaecb02c29d99f9c0a0dacd3c2182fdb2bb0963ff89d62f7a43217c7f",
+      "bytes": 511785
     },
     "installer/bootstrap-sync.mjs": {
       "sha256": "558220cf56689d66d93724714a52335a9747147658b4e207e75d1ef02eac08a3",
@@ -113,8 +113,8 @@
       "bytes": 174495
     },
     "runtime/68-project-organizer.js": {
-      "sha256": "09ff0a4cda61761d82fe7262ffa5520b60a27336ce75a92caa27568c77a7690f",
-      "bytes": 218352
+      "sha256": "5a96f060d1f3e6c3e8f0bea8b48b9761b90cfc38b225a30bc1a1d8d9cccd2af9",
+      "bytes": 239389
     },
     "runtime/69-usage-analytics.js": {
       "sha256": "b7d429e1279810c3101b1401e4dee7d8cddfdefd7894548a5b257c361fd6f495",
@@ -157,8 +157,8 @@
       "bytes": 8248
     },
     "styles/42-project-organizer.css": {
-      "sha256": "4cb2e21251773f8f6542c4cd4745c9587c6cc33a15505cef0d96b51cb2c79574",
-      "bytes": 43794
+      "sha256": "dc964d1219b6b4619142fd72c65ead00eab488ea2d59458f87d470c8a01d8a41",
+      "bytes": 46797
     },
     "styles/43-usage-analytics.css": {
       "sha256": "fbbf5caa78babeb5ca429574cfea66fd4982f3e15b8f3e139c9e80a991d01147",

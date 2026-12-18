@@ -1199,7 +1199,7 @@ test('Project organizer renders mixed running/completed category badge, acknowle
   );
 });
 
-test('Project organizer conversation rows support native right-click menu, vertical kebab menu with submenus, inline rename, archive+undo, and delete confirm', async () => {
+async function createOrganizerMenuFixture(config = {}, storageReady = true) {
   const runtimeDir = path.join(ROOT_DIR, 'core', 'runtime');
   const script = ['00-head.js', '68-project-organizer.js', '90-tail.js']
     .map((f) => fs.readFileSync(path.join(runtimeDir, f), 'utf8'))
@@ -1349,15 +1349,26 @@ test('Project organizer conversation rows support native right-click menu, verti
       return {};
     }
   };
+  const listeners = new Set();
   const mockStorage = {
     get: (k) => (storageMap.has(k) ? storageMap.get(k) : null),
-    store: (k, v) => storageMap.set(k, v)
+    store(k, v) {
+      storageMap.set(k, v);
+      for (const fn of listeners) fn({ [k]: v });
+    },
+    onDidChange(fn) {
+      listeners.add(fn);
+      return { dispose: () => listeners.delete(fn) };
+    }
   };
   const mockPms = {
-    getProjectStateProvider: () => ({
-      getState: () => ({ project: { id: 'p1', name: '核心项目', backendType: 0, isWorkspaceOnly: false } })
+    cloudEnabledProvider: { getState: () => true },
+    getProjectStateProvider: id => ({
+      getState: () => ({ project: { id, name: '核心项目', backendType: id === 'cloud' ? 2 : id === 'enterprise' ? 3 : 0, isWorkspaceOnly: false,
+        environments: { environments: [{ id: 'wt', name: 'feature-a' }, { id: 'sub', name: 'subagent-self-demo' }] } } })
     })
   };
+  const core = { projectManagementService: mockPms, storageService: storageReady ? mockStorage : null };
   const mockAgentService = {
     updateConversationAnnotations(ids, annotations, merge) {
       annotCalls.push({ ids, annotations, merge });
@@ -1379,6 +1390,11 @@ test('Project organizer conversation rows support native right-click menu, verti
   const mockFeatureRegistry = {
     runtimeEnvironment: { platform: 'macos' },
     get(key) {
+      if (key === 'extensibility') return { showUISidecars: { getState: () => true } };
+      if (key === 'customFilters') return [{ id: 'extra', label: '额外', defaultOn: true }];
+      if (key === 'decorators') return [{ id: 'github', order: 1, sidebar: { displayOption: {
+        persistentKey: 'conversationDecorationPullRequests', label: 'Pull Requests', defaultOn: false
+      } } }];
       if (key === 'contextMenuSystem') return { enabled: true, useNativeMenu: true };
       if (key === 'conversationArchiving') return { enabled: true };
       if (key === 'conversationView') return { conversationForkingEnabled: true, conversationForkingNewWorktree: true };
@@ -1397,7 +1413,7 @@ test('Project organizer conversation rows support native right-click menu, verti
       firstContext: {
         memoizedValue: mockRouter,
         next: {
-          memoizedValue: { core: { projectManagementService: mockPms, storageService: mockStorage } },
+          memoizedValue: { core },
           next: {
             memoizedValue: { store: mockStore },
             next: {
@@ -1430,7 +1446,8 @@ test('Project organizer conversation rows support native right-click menu, verti
     getElementsByTagName: (tag) => (tag === 'head' ? [head] : []),
     querySelector: (sel) => (sel === '[data-testid="conversation-list-sidebar"]' ? nativeList : null),
     querySelectorAll: (sel) => (sel === '[data-ag-po-host]' && host.hasAttribute('data-ag-po-host') ? [host] : []),
-    addEventListener() {},
+    addEventListener: docEl.addEventListener,
+    dispatch: docEl.dispatch,
     removeEventListener() {},
     createTreeWalker: () => ({ nextNode: () => false })
   };
@@ -1487,7 +1504,8 @@ test('Project organizer conversation rows support native right-click menu, verti
       hibernatedProjectIds: [],
       expandedProjectIds: ['p1'],
       uncategorizedCollapsed: false,
-      projectNames: { p1: '核心项目' }
+      projectNames: { p1: '核心项目' },
+      ...config
     }
   };
 
@@ -1506,6 +1524,282 @@ test('Project organizer conversation rows support native right-click menu, verti
   await flushMicrotasks();
 
   const organizerBody = elementsById.get('ag-project-organizer-body');
+  const bar = elementsById.get('ag-project-organizer-bar');
+  const click = (el, attr, value) => {
+    const btn = makeEl('button');
+    const selector = attr.startsWith('#') ? attr : '[' + attr + ']';
+    if (value) {
+      assert.ok(el.innerHTML.includes(attr + '="' + value + '"'), 'Missing ' + value);
+      btn.setAttribute(attr, value);
+    }
+    btn.closest = sel => sel === selector ? btn : null;
+    el.dispatch('click', { target: btn, preventDefault() {}, stopPropagation() {} });
+  };
+  const choose = (group, item) => {
+    if (!elementsById.has('ag-po-menu')) click(bar, '#ag-po-view-options-btn');
+    click(elementsById.get('ag-po-menu'), 'data-view-action', group);
+    if (item) click(elementsById.get('ag-po-submenu'), 'data-view-action', item);
+  };
+  return {
+    mockFeatureRegistry, headers: nativeList.__reactFiber$test.memoizedProps.items,
+    core, organizerBody, bar, click, choose, elementsById, makeEl, sandbox, flushMicrotasks, mockState, mockStorage,
+    storageMap, listeners, annotCalls, dispatchedActions, navCalls, forkCalls, stopCalls, deleteCalls, copiedTexts,
+    get menu() { return lastNativeMenuPayload; },
+    set result(id) { nextNativeMenuResult = id; }
+  };
+}
+
+test('存储通知忽略布局变更，兼容多键对象、字符串、key 和无键事件', async () => {
+  const { listeners, mockStorage, storageMap, organizerBody } = await createOrganizerMenuFixture();
+  const [notify] = listeners;
+  storageMap.set('projectsArchivedOnlyView', 'true');
+  mockStorage.store('sidebarWidth', 300);
+  notify('layout');
+  notify({ key: 'layout' });
+  assert.doesNotMatch(organizerBody.innerHTML, /当前仅看已归档/);
+  for (const event of [{ layout: 1, projectsArchivedOnlyView: 'true' }, 'projectsArchivedOnlyView',
+    { key: 'projectsArchivedOnlyView' }, {}]) {
+    const archived = storageMap.get('projectsArchivedOnlyView') === 'true';
+    notify(event);
+    assert.equal(organizerBody.innerHTML.includes('当前仅看已归档'), archived);
+    storageMap.set('projectsArchivedOnlyView', String(!archived));
+  }
+});
+
+test('来源开关保留空分类和项目，环境按项目过滤，时间筛选隐藏空项目', async () => {
+  const { headers, organizerBody: body, mockStorage } = await createOrganizerMenuFixture({ projectCategory: {} });
+  for (const id of ['local', 'cloud', 'enterprise']) headers.push({ type: 'header', id: 'header-' + id, label: id, count: 0 });
+  const visible = id => body.innerHTML.includes('data-project-id="' + id + '"');
+  mockStorage.store('projectsFilterBy', '["extra"]');
+  assert.match(body.innerHTML, /data-cat-id="cat_dev"/);
+  assert.ok(visible('local') && visible('cloud') && visible('enterprise'));
+  mockStorage.store('projectsFilterBy', '["scheduled","plugins","extra","env:local"]');
+  assert.ok(visible('local') && !visible('cloud') && !visible('enterprise'));
+  assert.doesNotMatch(body.innerHTML, /data-cat-id="cat_dev"/);
+  mockStorage.store('projectsFilterBy', '["env:cloud"]');
+  assert.ok(!visible('local') && visible('cloud') && visible('enterprise'));
+  mockStorage.store('sidebar_last_activity_days', '7');
+  assert.ok(!visible('cloud') && !visible('enterprise'));
+});
+
+test('自定义筛选传入工作区和活动时间，兼容 predicate', async () => {
+  const { mockFeatureRegistry, mockState, mockStorage, organizerBody: body } = await createOrganizerMenuFixture();
+  const sum = mockState.trajectorySummaries.summaries['c-run'];
+  sum.workspaces = [null, {}, { workspaceFolderAbsoluteUri: 'file:///one' }];
+  const get = mockFeatureRegistry.get;
+  let input;
+  const filter = { id: 'extra', defaultOn: true, filterConversation(data) { input = data; return false; } };
+  mockFeatureRegistry.get = key => key === 'currentWorkspace' ? { workspaceUri: 'file:///active' } :
+    key === 'customFilters' ? [filter] : get(key);
+  mockStorage.store('projectsFilterBy', '["extra"]');
+  assert.deepEqual([...input.workspaceUris], ['file:///one']);
+  assert.equal(input.activeWorkspaceUri, 'file:///active');
+  assert.ok(input.lastModifiedTimeMs > 0);
+  assert.doesNotMatch(body.innerHTML, /data-conv-id="c-run"/);
+  delete filter.filterConversation;
+  filter.predicate = value => value === sum;
+  mockStorage.store('projectsFilterBy', '["extra","plugins"]');
+  assert.match(body.innerHTML, /data-conv-id="c-run"/);
+  filter.predicate = () => false;
+  mockStorage.store('projectsFilterBy', '["extra"]');
+  assert.doesNotMatch(body.innerHTML, /data-conv-id="c-run"/);
+});
+
+test('视图开关连续点击保持展开，归档收起并禁用筛选，单选后关闭', async () => {
+  const { choose, click, elementsById, sandbox } = await createOrganizerMenuFixture();
+  choose('filters', 'filter:scheduled');
+  const menu = elementsById.get('ag-po-menu');
+  const sub = elementsById.get('ag-po-submenu');
+  assert.match(sub.innerHTML, /filter:scheduled"[^>]*aria-checked="false"/);
+  click(sub, 'data-view-action', 'filter:plugins');
+  assert.equal(elementsById.get('ag-po-submenu'), sub);
+  assert.match(sub.innerHTML, /filter:plugins"[^>]*aria-checked="false"/);
+  click(menu, 'data-view-action', 'projectsArchivedOnlyView');
+  assert.equal(elementsById.get('ag-po-menu'), menu);
+  assert.ok(!elementsById.has('ag-po-submenu'));
+  assert.match(menu.innerHTML, /projectsArchivedOnlyView"[^>]*aria-checked="true".*data-view-action="filters" disabled/);
+  click(menu, 'data-view-action', 'projectsArchivedOnlyView');
+  assert.doesNotMatch(menu.innerHTML, /data-view-action="filters" disabled/);
+  for (const [group, key] of [['subtitles', 'projectsSubtitleOptionV3'], ['decorators', 'conversationDecorationPullRequests']]) {
+    choose(group, key);
+    assert.match(elementsById.get('ag-po-submenu').innerHTML, new RegExp(key + '"[^>]*aria-checked="true"'));
+  }
+  for (const [type, event] of [['keydown', { key: 'Escape' }], ['click', { target: sandbox.document.body }]]) {
+    choose('filters', 'filter:scheduled');
+    sandbox.document.dispatch(type, event);
+    assert.ok(!elementsById.has('ag-po-menu') && !elementsById.has('ag-po-submenu'));
+  }
+  for (const id of ['days:7', 'env:local']) {
+    choose('filters', id);
+    assert.ok(!elementsById.has('ag-po-menu') && !elementsById.has('ag-po-submenu'));
+  }
+});
+
+test('官方存储延迟挂载时临时保留筛选，恢复后接管同步', async () => {
+  const { core, organizerBody, choose, mockStorage, storageMap, listeners } = await createOrganizerMenuFixture({}, false);
+  choose('filters', 'filter:scheduled');
+  assert.match(organizerBody.innerHTML, /隐藏自动化任务/);
+  assert.equal(storageMap.size, 0);
+  core.storageService = mockStorage;
+  choose('filters', 'days:14');
+  assert.equal(listeners.size, 1);
+  assert.equal(storageMap.get('projectsFilterBy'), '["plugins","extra"]');
+  mockStorage.store('projectsFilterBy', '["scheduled","plugins","extra"]');
+  assert.doesNotMatch(organizerBody.innerHTML, /隐藏自动化任务/);
+  assert.match(organizerBody.innerHTML, /最近 14 天/);
+});
+
+test('分类卡普通与归档视图只展示侧栏顶层对话，子轨迹不计入运行中', async () => {
+  const { organizerBody: body, mockState, mockStorage } = await createOrganizerMenuFixture();
+  const ts = mockState.trajectorySummaries;
+  const sums = ts.summaries;
+  const child = { projectId: 'p1', parentConversationId: 'main', nestingDepth: 1, environmentId: 'sub' };
+  // c-run 已由后台返回，其余轨迹只存在于 Redux。
+  sums['c-run'].trajectoryMetadata = child;
+  sums.agent = { status: 2, trajectoryMetadata: child };
+  sums.oldAgent = { ...sums.agent, annotations: { archived: true } };
+  sums.main = { summary: '侧栏主对话', trajectoryMetadata: { projectId: 'p1' } };
+  sums.old = { ...sums.main, summary: '归档主对话', annotations: { archived: true } };
+  sums.hidden = { ...sums.main, summary: '未索引对话', status: 2 };
+  sums.btw = { status: 2, trajectoryMetadata: { projectId: 'p1', parentConversationId: 'main' } };
+  sums.deep = { status: 2, trajectoryMetadata: { projectId: 'p1', nestingDepth: 1 } };
+  sums.fork = { status: 2, trajectoryMetadata: { projectId: 'p1', isBattleModeFork: true } };
+  mockStorage.store('projectsSubtitleOptionV3', 'on');
+  assert.match(body.innerHTML, /未索引对话/);
+  assert.doesNotMatch(body.innerHTML, /data-conv-id="(?:c-run|agent|btw|deep|fork)"|subagent-self-demo/);
+
+  ts.indexes = { sidebar: { main: true, btw: true, deep: true, fork: true }, archived: { old: true } };
+  for (const archived of [false, true]) {
+    mockStorage.store('projectsArchivedOnlyView', String(archived));
+    assert.match(body.innerHTML, archived ? /归档主对话/ : /侧栏主对话/);
+    assert.doesNotMatch(body.innerHTML, archived ? /侧栏主对话/ : /归档主对话/);
+    assert.doesNotMatch(body.innerHTML, /未命名对话|subagent-self-demo|未索引对话|运行中|data-conv-id="c-run"/);
+  }
+});
+
+test('分类卡双向同步归档开关，补齐 Redux 归档项目并能取消归档、退出及释放订阅', async () => {
+  const { organizerBody: body, bar, click, choose, mockState, mockStorage, storageMap, elementsById, listeners,
+    annotCalls, sandbox } = await createOrganizerMenuFixture({ expandedProjectIds: ['p1', 'p2'] });
+  assert.equal(listeners.size, 1);
+  assert.match(bar.innerHTML, /ag-po-view-options-btn.*ag-po-add-cat-btn/);
+  mockState.trajectorySummaries.summaries.old = {
+    summary: '旧归档', annotations: { archived: true }, trajectoryMetadata: { projectId: 'p2' }
+  };
+  mockStorage.store('sidebar_last_activity_days', '7');
+  mockStorage.store('projectsArchivedOnlyView', 'true');
+  assert.match(body.innerHTML, /当前仅看已归档对话.*退出.*旧归档/);
+  assert.doesNotMatch(body.innerHTML, /data-cat-id="cat_dev"|data-conv-id="c-run"/);
+  assert.match(bar.innerHTML, /ag-po-view-options-btn[^>]*data-active="1"/);
+  click(bar, '#ag-po-view-options-btn');
+  assert.match(elementsById.get('ag-po-menu').innerHTML, /data-view-action="filters" disabled/);
+  click(body, 'data-conv-menu', 'old');
+  const menu = elementsById.get('ag-po-menu');
+  assert.match(menu.innerHTML, /取消归档/);
+  click(menu, 'data-conv-act', 'archive');
+  assert.equal(annotCalls.at(-1).annotations.archived, false);
+  assert.match(body.innerHTML, /暂无已归档对话/);
+  click(body, 'data-view-reset', '1');
+  assert.equal(storageMap.get('projectsArchivedOnlyView'), 'false');
+  assert.match(body.innerHTML, /已筛选/);
+  choose('projectsArchivedOnlyView');
+  assert.equal(storageMap.get('projectsArchivedOnlyView'), 'true');
+  for (const cleanup of sandbox.__ag_cleanup_fns) cleanup();
+  assert.equal(listeners.size, 0);
+});
+
+test('分类卡迁移七天选项，按活动时间、运行环境和 sidecar 来源筛选，重置后保留休眠项目', async () => {
+  const { organizerBody: body, bar, click, choose, mockState, mockStorage, storageMap } =
+    await createOrganizerMenuFixture({ hibernatedProjectIds: ['sleep'], expandedProjectIds: ['p1', 'sleep', 'cloud', 'enterprise'] });
+  const sums = mockState.trajectorySummaries.summaries;
+  const add = (id, days, meta = {}) => {
+    sums[id] = { summary: id, lastModifiedTime: Date.now() - days * 86400000, trajectoryMetadata: { projectId: 'p1', ...meta } };
+  };
+  for (const age of [5, 10, 18, 22]) add('age' + age, age);
+  add('remote', 1, { projectId: 'cloud' });
+  add('business', 1, { projectId: 'enterprise' });
+  add('mixed', 1);
+  sums.mixed.cloud = true;
+  add('sleeping', 30, { projectId: 'sleep' });
+  for (const [id, value] of [['auto', { sidecarId: 'daily' }], ['plug', { sidecarId: 'x/y' }], ['web', { config: { hasWebUi: true } }]]) {
+    add(id, 1, { sourceMetadata: { payload: { case: 'sidecar', value } } });
+  }
+  const visible = id => body.innerHTML.includes('data-conv-id="' + id + '"');
+  mockStorage.store('projectsFilterBy', '["last_7_days","scheduled","plugins","extra"]');
+  assert.ok(visible('age5') && !visible('age10') && visible('auto') && visible('plug'));
+  for (const days of [14, 21, 7]) {
+    choose('filters', 'days:' + days);
+    assert.equal(storageMap.get('sidebar_last_activity_days'), String(days));
+    assert.equal(storageMap.get('projectsFilterBy'), '["scheduled","plugins","extra"]');
+    if (days === 14) click(body, 'data-proj-more', 'p1');
+    for (const age of [5, 10, 18, 22]) assert.equal(visible('age' + age), age < days);
+  }
+  choose('filters', 'env:cloud');
+  assert.ok(visible('remote') && visible('business') && !visible('mixed') && !visible('age5'));
+  choose('filters', 'env:local');
+  assert.ok(!visible('remote') && !visible('business') && !visible('mixed') && visible('age5'));
+  choose('filters', 'filter:scheduled');
+  assert.ok(!visible('auto') && visible('plug'));
+  choose('filters', 'filter:plugins');
+  assert.ok(!visible('web') && !visible('plug') && visible('age5'));
+  choose('filters', 'filter:extra');
+  assert.deepEqual(JSON.parse(storageMap.get('projectsFilterBy')), ['env:local']);
+  click(bar, 'data-po-tab', 'hibernated');
+  assert.match(body.innerHTML, /data-project-id="sleep"/);
+  assert.ok(!visible('sleeping'));
+  click(body, 'data-view-reset', '1');
+  assert.equal(storageMap.get('sidebar_last_activity_days'), 'any');
+  assert.equal(storageMap.get('projectsFilterBy'), '["scheduled","plugins","extra"]');
+  assert.ok(visible('sleeping'));
+  assert.doesNotMatch(body.innerHTML, /ag-po-filter-banner/);
+  choose('projectsArchivedOnlyView');
+  assert.match(body.innerHTML, /data-project-id="sleep"/);
+  assert.ok(!visible('sleeping'));
+});
+
+test('分类卡兼容旧副标题，按注册项展示工作树和子会话 PR，点击徽标只打开 PR', async () => {
+  const { organizerBody: body, click, choose, mockState, mockStorage, storageMap, sandbox, navCalls } = await createOrganizerMenuFixture();
+  const ts = mockState.trajectorySummaries;
+  ts.summaries['c-run'].trajectoryMetadata.environmentId = 'wt';
+  ts.summaries.other = { summary: '普通对话', trajectoryMetadata: { projectId: 'p1' } };
+  ts.indexes = { byParent: { 'c-run': ['child'] } };
+  ts.summaries.child = { codeReviewIds: ['demo/repo#123'] };
+  const url = 'https://github.com/demo/repo/pull/123';
+  mockState.githubApi = { queries: {
+    'getGitHubPrStatuses({})': { data: { statuses: [
+      { hostname: 'github.com', owner: 'demo', repo: 'repo', prNumber: 123, reviewState: 'approved' },
+      { hostname: 'github.example.org', owner: 'demo', repo: 'repo', number: 123, reviewState: 'pending' }
+    ] } },
+    'getGitHubPullRequest({})': { data: { url, title: 'Fix <UI>' } }
+  } };
+  mockStorage.store('projectsSubtitleOptionV2', 'on');
+  assert.match(body.innerHTML, /ag-po-conv-sub">feature-a/);
+  assert.equal(body.innerHTML.match(/ag-po-conv-sub/g).length, 1);
+  choose('subtitles', 'projectsSubtitleOptionV3');
+  assert.equal(storageMap.get('projectsSubtitleOptionV3'), 'off');
+  assert.doesNotMatch(body.innerHTML, /ag-po-conv-sub|ag-po-pr-badge/);
+  mockStorage.store('projectsSubtitleOptionV3', 'on');
+  assert.match(body.innerHTML, /feature-a/);
+  mockState.newConvoWorkspace = { convosWithPendingCreationEnvs: { other: 'worktree' } };
+  choose('decorators', 'conversationDecorationPullRequests');
+  assert.equal(storageMap.get('conversationDecorationPullRequests'), 'true');
+  assert.match(body.innerHTML, /正在创建工作树…/);
+  assert.match(body.innerHTML, /ag-po-pr-badge.*data-state="approved".*Fix &lt;UI&gt;.*#123/);
+  let opened;
+  sandbox.open = href => { opened = href; };
+  click(body, 'data-pr-url', url);
+  assert.equal(opened, url);
+  assert.equal(navCalls.length, 0);
+  ts.summaries.child.codeReviewIds = ['https://github.example.org/demo/repo/pull/123'];
+  mockStorage.store('projectsSubtitleOptionV3', 'off');
+  assert.match(body.innerHTML, /data-pr-url="https:\/\/github.example.org\/demo\/repo\/pull\/123" data-state="pending"/);
+  mockStorage.store('conversationDecorationPullRequests', 'false');
+  assert.doesNotMatch(body.innerHTML, /ag-po-pr-badge/);
+});
+
+test('Project organizer conversation rows support native right-click menu, vertical kebab menu with submenus, inline rename, archive+undo, and delete confirm', async () => {
+  const fixture = await createOrganizerMenuFixture();
+  const { organizerBody, elementsById, makeEl, flushMicrotasks, storageMap, annotCalls, dispatchedActions,
+    navCalls, forkCalls, stopCalls, deleteCalls, copiedTexts } = fixture;
   assert.ok(!organizerBody.innerHTML.includes('data-conv-archive='), 'Conversation row should not render hover archive button');
   assert.ok(organizerBody.innerHTML.includes('data-conv-menu="c-run"'), 'Conversation row should render vertical kebab menu button');
 
@@ -1514,7 +1808,7 @@ test('Project organizer conversation rows support native right-click menu, verti
   fakeRow.setAttribute('data-conv-id', 'c-run');
   fakeRow.closest = (sel) => (sel === '.ag-po-conv[data-conv-id]' ? fakeRow : null);
 
-  nextNativeMenuResult = 'fork-1';
+  fixture.result = 'fork-1';
   organizerBody.dispatch('contextmenu', {
     target: fakeRow,
     clientX: 120,
@@ -1524,8 +1818,8 @@ test('Project organizer conversation rows support native right-click menu, verti
   });
   await flushMicrotasks();
 
-  assert.ok(Array.isArray(lastNativeMenuPayload), 'Right-click should serialize items to native showContextMenu');
-  const ids = lastNativeMenuPayload.map((it) => it.id);
+  assert.ok(Array.isArray(fixture.menu), 'Right-click should serialize items to native showContextMenu');
+  const ids = fixture.menu.map((it) => it.id);
   assert.ok(ids.includes('rename'));
   assert.ok(ids.includes('pin'));
   assert.ok(ids.includes('pin-workspace'));
@@ -1536,7 +1830,7 @@ test('Project organizer conversation rows support native right-click menu, verti
   assert.ok(ids.includes('stop'), 'Running conversation should include Stop action');
   assert.ok(ids.includes('archive'));
   assert.ok(ids.includes('delete'));
-  const forkItem = lastNativeMenuPayload.find((it) => it.id === 'fork');
+  const forkItem = fixture.menu.find((it) => it.id === 'fork');
   assert.equal(forkItem.submenu.length, 2, 'Git repo conversation should offer both Current Folder and New Git Worktree fork options');
   assert.deepEqual(
     { ...forkCalls[0] },
@@ -1545,7 +1839,7 @@ test('Project organizer conversation rows support native right-click menu, verti
   assert.equal(navCalls[navCalls.length - 1].to, '/c/c-forked-1');
 
   // 2) Right-click selecting pin-workspace updates storageService pinnedProjectIds
-  nextNativeMenuResult = 'pin-workspace';
+  fixture.result = 'pin-workspace';
   organizerBody.dispatch('contextmenu', {
     target: fakeRow,
     clientX: 120,

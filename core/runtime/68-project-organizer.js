@@ -851,23 +851,7 @@
         if (!convId || isConversationReadOnly(convId)) return false;
         setLocalConvOverride(convId, { archived: false });
         const prevConv = conversations.find((c) => c && c.id === convId);
-        if (prevConv) {
-          prevConv.archived = false;
-        } else {
-          const sum = getReduxSummary(convId);
-          if (sum) {
-            conversations.push({
-              id: convId,
-              projectId: (sum.trajectoryMetadata && sum.trajectoryMetadata.projectId) || '',
-              title: (sum.annotations && sum.annotations.title) || sum.summary || '未命名对话',
-              archived: false,
-              pinned: Boolean(sum.annotations && sum.annotations.pinned),
-              starred: false,
-              runState: isReduxSummaryActive(sum, convId) ? 'RUN_STATE_RUNNING' : 'RUN_STATE_IDLE',
-              updateTimeMs: Number((sum.lastModifiedTime && sum.lastModifiedTime.seconds) || 0) * 1000
-            });
-          }
-        }
+        if (prevConv) prevConv.archived = false;
         dispatchOptimisticAnnotation(convId, { archived: false });
         renderOrganizer();
         const agent = findAgentService();
@@ -875,6 +859,10 @@
           try {
             await agent.updateConversationAnnotations([convId], { archived: false }, true);
           } catch {
+            setLocalConvOverride(convId, { archived: true });
+            if (prevConv) prevConv.archived = true;
+            dispatchOptimisticAnnotation(convId, { archived: true });
+            renderOrganizer();
             dispatchNativeNotification({
               tag: 'restore-conversation-error',
               title: '恢复会话失败'
@@ -1605,25 +1593,357 @@
         return map;
       }
 
+      // 官方侧栏偏好只写入原生存储。服务尚未挂载时，临时保留本次操作。
+      const pendingViewValues = new Map();
+      let viewSubscription;
+      let view;
+      const activityOptions = new Map([['any', '不限时间'], ['7', '最近 7 天'], ['14', '最近 14 天'], ['21', '最近 21 天']]);
+
+      function syncViewStorage(storage) {
+        if (!storage) return;
+        if (storage.store) {
+          for (const [key, value] of pendingViewValues) {
+            storage.store(key, value);
+            pendingViewValues.delete(key);
+          }
+        }
+        if (!viewSubscription && storage.onDidChange) {
+          viewSubscription = storage.onDidChange((event) => {
+            const keys = typeof event === 'string' ? [event] :
+              typeof event?.key === 'string' ? [event.key] :
+              event && typeof event === 'object' ? Object.keys(event) : [];
+            if (pendingViewValues.size || (keys.length && !keys.some(key => view?.keys.has(key)))) return;
+            renderOrganizer({ fromSilentRefresh: true });
+            openMenu?.refreshView?.();
+          });
+        }
+      }
+
+      function writeView(values, keepOpen = false) {
+        if (!keepOpen) closeMenu();
+        for (const [key, value] of Object.entries(values)) pendingViewValues.set(key, value);
+        syncViewStorage(findStorageService());
+        renderOrganizer();
+        openMenu?.refreshView?.();
+      }
+
+      function readView() {
+        const storage = findStorageService();
+        syncViewStorage(storage);
+        const keys = new Set();
+        const read = (key) => {
+          keys.add(key);
+          return pendingViewValues.get(key) ?? storage?.get(key);
+        };
+        const registry = findFeatureRegistry();
+        const pms = findProjectManagementService();
+        const registrations = key => {
+          const items = registry?.get(key);
+          return items instanceof Map ? [...items.values()] : Object.values(items ?? {});
+        };
+        const custom = registrations('customFilters').filter(f => f.id && f.id !== 'last_7_days');
+        const defaults = ['scheduled', 'plugins', ...custom.filter(f => f.defaultOn).map(f => f.id)];
+        const raw = read('projectsFilterBy');
+        let filters = defaults;
+        if (raw != null) {
+          try {
+            const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+            if (!Array.isArray(parsed) || !parsed.every(id => typeof id === 'string')) throw new TypeError('预期为字符串数组');
+            filters = parsed;
+          } catch (error) {
+            console.warn('[分类卡] projectsFilterBy 格式异常，使用默认筛选', error.message);
+          }
+        }
+        const storedDays = read('sidebar_last_activity_days') ?? (filters.includes('last_7_days') ? '7' : 'any');
+        const days = activityOptions.has(storedDays) ? storedDays : 'any';
+        const env = filters.find(id => id.startsWith('env:'));
+        const locations = registry?.get('conversationLocations');
+        const list = locations?.locationsProvider?.getState?.();
+        const environments = new Map();
+        if (list?.length > 1 || pms?.cloudEnabledProvider?.getState?.()) {
+          environments.set('', '全部');
+          for (const loc of list?.length > 1 ? list : [{ id: 'local' }, { id: 'cloud' }]) {
+            environments.set('env:' + loc.id, ({ local: '本地', cloud: '云端' })[loc.id] || loc.label || loc.name || loc.id);
+          }
+        }
+        const showPlugins = Boolean(registry?.get('extensibility')?.showUISidecars?.getState?.());
+        const labels = [];
+        if (days !== 'any') labels.push(activityOptions.get(days));
+        if (env) labels.push(environments.get(env) || env.slice(4));
+        if (!filters.includes('scheduled')) labels.push('隐藏自动化任务');
+        if (showPlugins && !filters.includes('plugins')) labels.push('隐藏插件会话');
+        for (const f of custom) {
+          if (filters.includes(f.id) !== Boolean(f.defaultOn)) labels.push((filters.includes(f.id) ? '' : '隐藏') + f.label);
+        }
+        const subtitles = read('projectsSubtitleOptionV3') ?? read('projectsSubtitleOptionV2') ?? read('projectsSubtitleOption');
+        const decorators = registrations('decorators')
+          .filter(d => d.sidebar?.displayOption?.persistentKey)
+          .sort((a, b) => (a.order ?? a.sidebar.order) - (b.order ?? b.sidebar.order))
+          .map(({ sidebar: { displayOption: option } }) => ({
+            key: option.persistentKey,
+            label: option.label === 'Pull Requests' ? '拉取请求' : option.label,
+            enabled: (read(option.persistentKey) ?? String(Boolean(option.defaultOn))) === 'true'
+          }));
+        return {
+          storage, keys, filters, defaults, days, env, environments, locations, pms, registry, showPlugins, custom, labels, decorators,
+          archived: read('projectsArchivedOnlyView') === 'true',
+          worktrees: registry?.get('vcsWorkspaceCreation')?.worktrees !== false,
+          subtitles: subtitles === 'on',
+          state: findReduxStore()?.getState()
+        };
+      }
+
+      function matchesProjectEnv(pid, conversationCloud = false) {
+        const { env, locations, pms } = view;
+        if (!env || view.archived) return true;
+        const location = locations?.locationIdForProject?.(pid);
+        if (env !== 'env:local' && env !== 'env:cloud') return env === 'env:' + location;
+        const backendType = getNativeProjectState(pid)?.project?.backendType;
+        const inGroup = group => group?.has?.(pid) || group?.includes?.(pid);
+        const cloud = conversationCloud || backendType === 2 || backendType === 3 || location === 'cloud' ||
+          inGroup(pms?.cloudProjectIds) || inGroup(pms?.enterpriseProjectIds);
+        return (env === 'env:cloud') === Boolean(cloud);
+      }
+
+      function matchesView(c) {
+        if (view.archived) return c.archived === true;
+        if (c.archived) return false;
+        const { days, registry, filters, showPlugins, custom } = view;
+        const sum = view.state?.trajectorySummaries?.summaries?.[c.id];
+        if (days !== 'any' && (!c.updateTimeMs || Date.now() - c.updateTimeMs > Number(days) * 86400000)) return false;
+        if (!matchesProjectEnv(c.projectId, sum?.cloud)) return false;
+        const payload = sum?.trajectoryMetadata?.sourceMetadata?.payload;
+        if (payload?.case === 'sidecar') {
+          const value = payload.value;
+          const plugin = value?.config?.hasWebUi || (value?.sidecarId && String(value.sidecarId).includes('/'));
+          if (plugin ? showPlugins && !filters.includes('plugins') : !filters.includes('scheduled')) return false;
+        }
+        if (!sum) return true;
+        for (const f of custom) {
+          if (!filters.includes(f.id)) continue;
+          if (typeof f.filterConversation === 'function') {
+            if (!f.filterConversation({
+              workspaceUris: (sum.workspaces || []).map(w => w && w.workspaceFolderAbsoluteUri).filter(Boolean),
+              activeWorkspaceUri: registry?.get('currentWorkspace')?.workspaceUri,
+              lastModifiedTimeMs: c.updateTimeMs
+            })) return false;
+          } else if (typeof f.predicate === 'function' && !f.predicate(sum)) return false;
+        }
+        return true;
+      }
+
+      function worktreeSubtitle(c) {
+        if (!view.worktrees || !view.subtitles) return;
+        const sum = view.state?.trajectorySummaries?.summaries?.[c.id];
+        const id = sum?.trajectoryMetadata?.environmentId;
+        const envs = id && getNativeProjectState(c.projectId)?.project?.environments?.environments;
+        const name = envs && (Array.isArray(envs) ? envs.find(env => env.id === id) : envs[id])?.name;
+        if (name && name !== 'standalone' && id !== 'standalone') return name;
+        const pending = view.state?.newConvoWorkspace?.convosWithPendingCreationEnvs?.[c.id];
+        if (pending === 'worktree' || pending?.type === 'worktree') return '正在创建工作树…';
+        const ws = sum?.workspaces?.[0];
+        if (!ws?.branchName || name === 'standalone' || id === 'standalone') return;
+        const folder = normalizeLocalFileUri(ws.workspaceFolderAbsoluteUri).replace(/\/+$/, '');
+        const roots = getProjectRevealUris(c.projectId);
+        if (!folder || !roots.length || roots.some(root => root.replace(/\/+$/, '') === folder)) return;
+        const leaf = getConversationWorkspaceName(c.id, sum);
+        if (leaf !== 'standalone') return leaf;
+      }
+
+      function parsePr(value) {
+        const match = /^(?:https:\/\/([\w.-]+)\/)?([\w.-]+\/[\w.-]+)(?:\/pull\/|#)(\d+)(?:[/?#].*)?$/i.exec(value);
+        if (!match) return;
+        const [, hostname = 'github.com', repo, number] = match;
+        const path = hostname + '/' + repo;
+        return { key: path.toLowerCase() + '#' + number, number, url: 'https://' + path + '/pull/' + number };
+      }
+
+      function indexPullRequests(queries) {
+        const results = new Map();
+        for (const [key, query] of Object.entries(queries ?? {})) {
+          if (!/^(getGitHubPrStatuses|getGitHubPullRequest)\b/.test(query?.endpointName || key) || !query.data) continue;
+          const args = query.originalArgs;
+          const data = query.data;
+          const rows = query.endpointName === 'getGitHubPullRequest' || key.startsWith('getGitHubPullRequest')
+            ? [data.pullRequest ?? data]
+            : data.statuses ?? data.pullRequests ?? data;
+          for (const [ref, row] of Object.entries(rows)) {
+            if (!row) continue;
+            const hostname = row.hostname ?? args?.hostname ?? 'github.com';
+            const owner = row.owner ?? args?.owner;
+            const repo = row.repo ?? args?.repo;
+            const number = row.prNumber ?? row.number ?? args?.prNumber ?? args?.pullNumber ?? args?.number;
+            const pr = parsePr(row.url) || parsePr(row.htmlUrl) || parsePr(row.codeReviewId) || parsePr(ref) ||
+              parsePr(args?.url ?? args) || (owner && repo && parsePr('https://' + hostname + '/' + owner + '/' + repo + '/pull/' + number));
+            if (pr) results.set(pr.key, { ...results.get(pr.key), ...row });
+          }
+        }
+        return results;
+      }
+
+      function prBadge(cid) {
+        if (!view.prs) return '';
+        const trajectories = view.state?.trajectorySummaries;
+        const children = trajectories?.indexes?.byParent?.[cid];
+        const childIds = Array.isArray(children) ? children : Object.keys(children ?? {});
+        for (const id of [cid, ...childIds]) {
+          for (const ref of trajectories?.summaries?.[id]?.codeReviewIds ?? []) {
+            const pr = parsePr(ref);
+            if (!pr) continue;
+            const info = view.prs.get(pr.key);
+            const status = String(info?.reviewState || info?.state || '').toLowerCase();
+            const tooltip = [info?.title || pr.key, status].filter(Boolean).join(' · ');
+            return '<button type="button" class="ag-po-pr-badge" data-pr-url="' + escHtml(pr.url) +
+              '" data-state="' + escHtml(status) + '" title="' + escHtml(tooltip) + '">#' + pr.number + '</button>';
+          }
+        }
+        return '';
+      }
+
+      function openViewMenu(anchorEl) {
+        const toggleOff = openMenu?.type === 'view';
+        closeMenu();
+        if (toggleOff || poConfig.viewMode === 'native') return;
+        const actions = new Map();
+        const makeMenu = (id, html) => {
+          const el = document.createElement('div');
+          el.id = id;
+          el.setAttribute('role', 'menu');
+          el.setAttribute('data-ag-i18n-ignore', '1');
+          el.setAttribute('data-view-menu', '1');
+          el.innerHTML = html;
+          el.addEventListener('click', ev => {
+            const btn = ev.target.closest('[data-view-action]');
+            if (!btn || btn.disabled) return;
+            ev.stopPropagation();
+            actions.get(btn.getAttribute('data-view-action'))(btn);
+          });
+          document.body.appendChild(el);
+          return el;
+        };
+        const menu = makeMenu('ag-po-menu', '');
+        menu.addEventListener('mouseover', ev => {
+          const btn = ev.target.closest('[data-view-action]');
+          if (!btn || btn.hasAttribute('data-sub-open')) return;
+          if (!btn.disabled && btn.hasAttribute('data-has-sub')) actions.get(btn.getAttribute('data-view-action'))(btn);
+          else closeSubmenu();
+        });
+        const refreshView = (options = view) => {
+          actions.clear();
+          menu.innerHTML = viewMenuHtml(options, actions, makeMenu);
+          openMenu.anchorEl = document.getElementById('ag-po-view-options-btn') || anchorEl;
+        };
+        openMenu = { type: 'view', anchorEl, refreshView };
+        refreshView(readView());
+        positionMenu(menu, anchorEl);
+      }
+
+      function viewMenuHtml(options, actions, makeMenu) {
+        const { archived, days, filters, env, environments, custom, showPlugins, decorators } = options;
+        const sub = document.getElementById('ag-po-submenu');
+        const activeGroup = sub?.getAttribute('data-view-group');
+        const row = (id, label, checked, action, disabled = false) => {
+          actions.set(id, action);
+          const group = checked == null;
+          return '<button type="button" class="ag-po-menu-item" data-view-action="' + escHtml(id) + '"' +
+            (disabled ? ' disabled' : '') +
+            (group && !disabled && activeGroup === id ? ' data-sub-open="1"' : '') +
+            (group ? ' data-has-sub="1"' :
+              ' role="' + (id.startsWith('days:') || id.startsWith('env:') ? 'menuitemradio' : 'menuitemcheckbox') +
+              '" aria-checked="' + checked + '"') + '><span class="ag-po-menu-label">' + escHtml(label) + '</span>' +
+            (group ? '<span class="ag-po-menu-sub-arrow">' + CONV_MENU_ICONS.chev + '</span>' :
+              '<span class="ag-po-switch"></span>') + '</button>';
+        };
+        const group = (id, label, html, disabled) => {
+          if (activeGroup === id) {
+            if (disabled) closeSubmenu();
+            else sub.innerHTML = html;
+          }
+          return row(id, label, null, btn => {
+            if (disabled) return;
+            closeSubmenu();
+            btn.setAttribute('data-sub-open', '1');
+            const submenu = makeMenu('ag-po-submenu', html);
+            submenu.setAttribute('data-view-group', id);
+            positionSubmenu(submenu, btn);
+          }, disabled);
+        };
+        const toggle = (id, label) => row('filter:' + id, label, filters.includes(id), () => {
+          const next = filters.includes(id) ? filters.filter(f => f !== id) : [...filters, id];
+          writeView({ projectsFilterBy: JSON.stringify(next) }, true);
+        });
+        const divider = '<div class="ag-po-menu-div"></div>';
+        let filterHtml = '<div class="ag-po-menu-sec">最近活跃时间</div>';
+        for (const [d, label] of activityOptions) {
+          filterHtml += row('days:' + d, label, days === d, () => writeView({
+            sidebar_last_activity_days: d,
+            projectsFilterBy: JSON.stringify(filters.filter(f => f !== 'last_7_days'))
+          }));
+        }
+        if (environments.size) {
+          filterHtml += divider + '<div class="ag-po-menu-sec">运行环境</div>';
+          for (const [id, label] of environments) {
+            filterHtml += row(id || 'env:', label, (env ?? '') === id, () => {
+              const next = filters.filter(f => !f.startsWith('env:'));
+              if (id) next.push(id);
+              writeView({ projectsFilterBy: JSON.stringify(next) });
+            });
+          }
+        }
+        filterHtml += divider + custom.map(f => toggle(f.id, f.label)).join('') + toggle('scheduled', '显示自动化任务');
+        if (showPlugins) filterHtml += toggle('plugins', '显示插件会话');
+        let html = row('projectsArchivedOnlyView', '仅看已归档', archived, () =>
+          writeView({ projectsArchivedOnlyView: String(!archived) }, true)) + divider + group('filters', '筛选', filterHtml, archived);
+        if (options.worktrees) {
+          html += group('subtitles', '副标题', row('projectsSubtitleOptionV3', '工作树', options.subtitles, () =>
+            writeView({ projectsSubtitleOptionV3: options.subtitles ? 'off' : 'on' }, true)));
+        }
+        if (decorators.length) {
+          html += group('decorators', '状态装饰', decorators.map(d =>
+            row(d.key, d.label, d.enabled, () => writeView({ [d.key]: String(!d.enabled) }, true))).join(''));
+        }
+        return html;
+      }
+
+      function isTopLevelSidebarSummary(id, sum, indexes) {
+        const meta = sum?.trajectoryMetadata;
+        if (meta?.parentConversationId || (meta?.nestingDepth || 0) > 0 || meta?.isBattleModeFork) return false;
+        if (!indexes?.sidebar && !indexes?.archived) return true;
+        return Boolean(indexes.sidebar?.[id] || indexes.archived?.[id]);
+      }
+
       function buildEffectiveConversations() {
-        const baseList = conversations.length > 0 ? conversations : scrapeVisibleNativeConversations();
+        const baseList = conversations.length > 0 ? conversations.slice() : scrapeVisibleNativeConversations();
         const activeConvId = getActiveConversationId();
         const liveActiveState = probeCurrentConversationLiveState(activeConvId);
         const nativeMap = readNativeSidebarLiveMap();
         let reduxState = null;
-        let summariesMap = null;
         try {
           const store = findReduxStore();
           reduxState = store && typeof store.getState === 'function' ? store.getState() : null;
-          summariesMap = (reduxState && reduxState.trajectorySummaries && reduxState.trajectorySummaries.summaries) || null;
         } catch {}
+        const summariesMap = reduxState?.trajectorySummaries?.summaries;
+        const indexes = reduxState?.trajectorySummaries?.indexes;
+        if (summariesMap) {
+          const known = new Set(baseList.map(c => c?.id));
+          for (const [id, sum] of Object.entries(summariesMap)) {
+            const projectId = sum?.trajectoryMetadata?.projectId;
+            if (!projectId || known.has(id) || !isTopLevelSidebarSummary(id, sum, indexes)) continue;
+            baseList.push({ id, projectId, title: sum.summary || '未命名对话', runState: 'RUN_STATE_IDLE' });
+          }
+        }
         const out = [];
         for (let i = 0; i < baseList.length; i++) {
-          const c = baseList[i];
+          let c = baseList[i];
           if (!c) continue;
           const ov = getLocalConvOverride(c.id);
           if (ov && ov.deleted) continue;
           const sum = summariesMap ? summariesMap[c.id] : null;
+          if (sum && !isTopLevelSidebarSummary(c.id, sum, indexes)) continue;
+          if (sum && (!c.updateTimeMs || !c.projectId)) {
+            c = { ...c, projectId: c.projectId || sum.trajectoryMetadata?.projectId,
+              updateTimeMs: c.updateTimeMs || parseProtoTimestampMs(sum.lastModifiedTime) };
+          }
           const summaryActive = isReduxSummaryActive(sum, c.id, reduxState);
           let runState = c.runState;
           if (summaryActive) {
@@ -2519,7 +2839,7 @@
         const convsByProject = new Map();
         for (let i = 0; i < convList.length; i++) {
           const c = convList[i];
-          if (!c || !c.projectId || c.archived) continue;
+          if (!c || !c.projectId || !matchesView(c)) continue;
           const isCompleted = Boolean(!isRunningState(c.runState) && runtimeState.completed[c.id]);
           const sideSum = getOwnerSideQuestionSummary(c.id);
           const item =
@@ -2576,7 +2896,7 @@
             id,
             name,
             convs: pConvs,
-            totalCount,
+            totalCount: view.archived || view.labels.length ? pConvs.length : totalCount,
             lastUpdateMs,
             runningCount,
             completedCount,
@@ -2600,21 +2920,22 @@
               summarizeProject(np.id, np.name, pConvs, Math.max(pConvs.length, np.nativeCount || 0), np.nativeOrder)
             );
           }
-        } else {
-          // Fallback when native sidebar is grouped by Status or None
-          const allPids = new Set([
+        }
+        // 原生虚拟列表也受筛选影响，补齐未显示的会话所属项目和休眠项目。
+        {
+          const allPids = new Set(nativeProjects.length ? [...poConfig.hibernatedProjectIds, ...convsByProject.keys()] : [
             ...poConfig.projectOrder,
             ...Object.keys(poConfig.projectNames),
             ...Object.keys(poConfig.projectCategory),
             ...poConfig.hibernatedProjectIds,
             ...convsByProject.keys()
           ]);
-          let idx = 0;
+          let idx = projects.length;
           for (const pid of allPids) {
             if (!pid || !VALID_ID_RE.test(pid) || seen.has(pid)) continue;
             const pConvs = convsByProject.get(pid) || [];
-            const name = poConfig.projectNames[pid];
-            if (!name && pConvs.length === 0) continue;
+            const name = poConfig.projectNames[pid] || getNativeProjectState(pid)?.project?.name;
+            if (!name && !pConvs.length && !poConfig.hibernatedProjectIds.includes(pid)) continue;
             seen.add(pid);
             projects.push(summarizeProject(pid, name || '项目 ' + pid.slice(0, 6), pConvs, pConvs.length, idx++));
           }
@@ -2645,7 +2966,10 @@
         }
 
         if (namesDirty || orderDirty) scheduleProjectNamesSave();
-        return projects;
+        const requireConvs = view.archived || view.days !== 'any';
+        if (!requireConvs && !view.env) return projects;
+        return projects.filter(p => poConfig.hibernatedProjectIds.includes(p.id) ||
+          ((!requireConvs || p.convs.length) && matchesProjectEnv(p.id)));
       }
 
       function sortProjects(list) {
@@ -2885,7 +3209,11 @@
         const rec = reconcileRunStates(reconcileList, reduxState);
         syncMainHeaderStatusIndicators(activeConvId, headerTargets);
         const sig = buildLiveSignature(effective, activeConvId);
-        if (sig !== lastLiveSig || rec.changed || activeChanged || sideChanged) {
+        const viewChanged = view && (view.state?.trajectorySummaries?.summaries !== reduxState?.trajectorySummaries?.summaries ||
+          (view.prs && view.state?.githubApi?.queries !== reduxState?.githubApi?.queries) ||
+          (view.subtitles && view.state?.newConvoWorkspace !== reduxState?.newConvoWorkspace) ||
+          (!view.storage && findStorageService()));
+        if (viewChanged || sig !== lastLiveSig || rec.changed || activeChanged || sideChanged) {
           lastLiveSig = sig;
           renderOrganizer({ fromSilentRefresh: true, precomputedConvs: effective });
           if (rec.transitioned || fromNativeMutation) {
@@ -3166,7 +3494,7 @@
         }
         if (!rect) rect = { left: 8, right: 200, top: 8, bottom: 32 };
         let left = Math.min(rect.right - mw, vw - mw - 8);
-        if (left < 8) left = Math.max(8, rect.left);
+        if (left < 8) left = Math.max(8, Math.min(rect.left, vw - mw - 8));
         let top = rect.bottom + 4;
         if (top + mh > vh - 8) {
           top = Math.max(8, rect.top - mh - 4);
@@ -3620,11 +3948,12 @@
         if (isConversationArchivingSupported()) {
           items.push({
             id: 'archive',
-            label: '归档',
+            label: conv.archived ? '取消归档' : '归档',
             icon: CONV_MENU_ICONS.archive,
             disabled: readOnly,
             onClick: () => {
-              void archiveConversation(cid, pid);
+              if (conv.archived) void restoreConversation(cid);
+              else void archiveConversation(cid, pid);
             }
           });
         }
@@ -3978,6 +4307,7 @@
                   '</form>';
                 continue;
               }
+              const subtitle = worktreeSubtitle(c);
               const isAct = activeConvId && c.id === activeConvId;
               const convRunState = isRunningState(c.runState) ? 'running' : c.isCompleted ? 'completed' : '';
               const sideState = c.sideRunState || '';
@@ -4009,6 +4339,7 @@
                 '"' +
                 (convRunState ? ' data-run-state="' + convRunState + '"' : '') +
                 (sideState ? ' data-side-state="' + sideState + '"' : '') +
+                (c.archived ? ' data-archived="1"' : '') +
                 (c.pinned ? ' data-pinned="1"' : '') +
                 (c.isUnread && !convRunState && !sideState ? ' data-unread="1"' : '') +
                 ' data-conv-project="' +
@@ -4021,7 +4352,9 @@
                 '"></span>' +
                 '<span class="ag-po-conv-title">' +
                 escHtml(c.title) +
+                (subtitle ? '<span class="ag-po-conv-sub">' + escHtml(subtitle) + '</span>' : '') +
                 '</span>' +
+                prBadge(c.id) +
                 sideChipHtml +
                 (cTime && !sideChipHtml ? '<span class="ag-po-conv-time">' + escHtml(cTime) + '</span>' : '') +
                 '<span class="ag-po-conv-actions">' +
@@ -4114,6 +4447,11 @@
           '">原生</button>' +
           '</div>' +
           '<div class="ag-po-bar-actions">' +
+          (mode === 'native' ? '' :
+            '<button type="button" id="ag-po-view-options-btn" class="ag-po-icon-btn" title="视图筛选" aria-label="视图筛选" aria-haspopup="menu"' +
+            (view.archived || view.labels.length ? ' data-active="1"' : '') +
+            '><svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.4">' +
+            '<path d="M1 3h3m2 0h7M1 7h7m2 0h3M1 11h4m2 0h6M5 1.5v3M9 5.5v3M6 9.5v3"/></svg></button>') +
           '<button type="button" id="ag-po-add-cat-btn" class="ag-po-icon-btn" title="新建项目分类">' +
           SVG_PLUS +
           '</button>' +
@@ -4139,6 +4477,11 @@
         const effectiveConvs = Array.isArray(opts && opts.precomputedConvs)
           ? opts.precomputedConvs
           : buildEffectiveConversations();
+        view = readView();
+        if (view.decorators.some(d => d.key === 'conversationDecorationPullRequests' && d.enabled)) {
+          view.prs = indexPullRequests(view.state?.githubApi?.queries);
+        }
+        const filtered = view.archived || view.days !== 'any' || Boolean(view.env);
         const catalog = buildProjectCatalog(effectiveConvs);
         const hibSet = new Set(poConfig.hibernatedProjectIds);
         const activeProjects = [];
@@ -4163,6 +4506,11 @@
 
         let html = '';
 
+        if (view.archived || view.labels.length) {
+          html += '<div class="ag-po-filter-banner"><span>' +
+            (view.archived ? '当前仅看已归档对话' : '已筛选：' + escHtml(view.labels.join(' · '))) +
+            '</span><button type="button" data-view-reset="1">' + (view.archived ? '退出' : '重置') + '</button></div>';
+        }
         if (creatingCategory) {
           const assignName =
             createAssignProjectId && poConfig.projectNames[createAssignProjectId]
@@ -4179,7 +4527,10 @@
         }
 
         if (poConfig.viewMode === 'categories') {
-          if (poConfig.categories.length === 0 && hibernatedProjects.length === 0 && !creatingCategory) {
+          if (filtered && !activeProjects.length) {
+            html += '<div class="ag-po-empty">' + (view.archived ? '暂无已归档对话' : '暂无符合条件的对话') + '</div>';
+          }
+          if (!filtered && poConfig.categories.length === 0 && hibernatedProjects.length === 0 && !creatingCategory) {
             html +=
               '<div class="ag-po-tip">点击右上角 <strong>+</strong> 新建分类，悬停项目点 <strong>···</strong> 可归类或休眠（保留全部历史对话）。</div>';
           }
@@ -4203,6 +4554,7 @@
           for (let i = 0; i < poConfig.categories.length; i++) {
             const cat = poConfig.categories[i];
             const items = sortProjects(byCat.get(cat.id) || []);
+            if (filtered && !items.length) continue;
             const isOpen = !cat.collapsed;
             const chevHtml = SVG_CHEV.replace('class="ag-po-chev"', 'class="ag-po-chev" data-open="' + (isOpen ? '1' : '0') + '"');
             const { catRunState, statusHtml } = renderCategoryStatusHtml(items, true);
@@ -4264,7 +4616,7 @@
           }
 
           // Render Uncategorized section
-          if (uncat.length > 0 || poConfig.categories.length === 0) {
+          if (uncat.length > 0 || (!filtered && poConfig.categories.length === 0)) {
             const sortedUncat = sortProjects(uncat);
             const isOpen = !poConfig.uncategorizedCollapsed;
             const chevHtml = SVG_CHEV.replace('class="ag-po-chev"', 'class="ag-po-chev" data-open="' + (isOpen ? '1' : '0') + '"');
@@ -4335,6 +4687,13 @@
             ev.preventDefault();
             ev.stopPropagation();
             setViewMode(tabBtn.getAttribute('data-po-tab'));
+            return;
+          }
+          const viewBtn = ev.target?.closest?.('#ag-po-view-options-btn');
+          if (viewBtn) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            openViewMenu(viewBtn);
             return;
           }
           const addBtn = ev.target && ev.target.closest ? ev.target.closest('#ag-po-add-cat-btn') : null;
@@ -4931,7 +5290,7 @@
         body.addEventListener('dblclick', (ev) => {
           const target = ev.target;
           if (!target || !target.closest) return;
-          if (target.closest('.ag-po-conv-actions') || target.closest('.ag-po-inline-form')) return;
+          if (target.closest('[data-pr-url]') || target.closest('.ag-po-conv-actions') || target.closest('.ag-po-inline-form')) return;
           const convRow = target.closest('.ag-po-conv[data-conv-id]');
           if (!convRow) return;
           ev.preventDefault();
@@ -4950,6 +5309,19 @@
           const target = ev.target;
           if (!target || !target.closest) return;
 
+          const badge = target.closest('[data-pr-url]');
+          if (badge) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            window.open(badge.getAttribute('data-pr-url'), '_blank', 'noopener,noreferrer');
+            return;
+          }
+          if (target.closest('[data-view-reset]')) {
+            ev.stopPropagation();
+            writeView(view.archived ? { projectsArchivedOnlyView: 'false' } :
+              { sidebar_last_activity_days: 'any', projectsFilterBy: JSON.stringify(view.defaults) });
+            return;
+          }
           if (target.closest('[data-po-cancel-create]')) {
             ev.preventDefault();
             ev.stopPropagation();
@@ -5253,6 +5625,8 @@
       if (Array.isArray(window.__ag_cleanup_fns)) {
         window.__ag_cleanup_fns.push(() => {
           disposed = true;
+          if (typeof viewSubscription === 'function') viewSubscription();
+          else viewSubscription?.dispose();
           cleanupDragUi();
           pendingSyncConfig = null;
           disposeAllSideQuestionSubs();
