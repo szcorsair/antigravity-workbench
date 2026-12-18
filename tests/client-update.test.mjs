@@ -32,6 +32,7 @@ test('only exact HTTPS Hub installer paths are trusted', () => {
   for (const url of Object.values(downloads)) assert.equal(isTrustedOfficialInstallerUrl(url), true);
   const good = downloads['win32-x64'];
   for (const url of [null, good.replace('https:', 'http:'), good.replace('.com/', '.com.evil/'),
+    good.replace('2.42.0', '2.42.0.0'), good.replace('2.42.0', 'v2.42.0'),
     good.replace('.com/', '.com@evil/'), good + '?x', good + '.zip', good.replace(base, base + '../'),
     good.replace(base, base + '%2e%2E/'), good.replace(base, base + '..%2F'), good.replace('windows-x64', 'linux-x64')]) {
     assert.equal(isTrustedOfficialInstallerUrl(url), false, url);
@@ -45,8 +46,22 @@ test('semver uses numeric ordering without precision loss and rejects malformed 
     assert.equal(compareSemver(b, a), -1);
   }
   assert.equal(compareSemver('1.0.0+abc', '1.0.0'), 0);
-  for (const bad of [null, 123, '', '2.3', '2.04.0', '2.0.0-01', '1.2.3x', '2.3.4.5']) {
+  for (const bad of [null, 123, '', '2.3', '2.04.0', '2.0.0-01', '1.2.3x', '01.2.3',
+    '1.2.3.04', '1.2.3.x', '1.2.3.4.5', '1.2.3.4-01', 'v 1.2.3', 'vv1.2.3']) {
     assert.equal(compareSemver(bad, '1.2.3'), null);
+  }
+});
+
+test('Windows revision defaults to zero and compares numerically before prerelease', () => {
+  assert.equal(compareSemver('2.42.0', '2.42.0.0'), 0);
+  assert.equal(compareSemver(' v2.41.3 ', ' V2.41.3.0+build '), 0);
+  for (const [a, b] of [
+    ['2.42.0', '2.41.3.0'], ['2.42.0.1', '2.42.0'], ['2.42.0.10', '2.42.0.9'],
+    ['2.42.0.1-rc.1', '2.42.0'], ['2.42.0', '2.42.0.0-rc.1'],
+    ['2.42.0.1-rc.10', '2.42.0.1-rc.2']
+  ]) {
+    assert.equal(compareSemver(a, b), 1);
+    assert.equal(compareSemver(b, a), -1);
   }
 });
 
@@ -78,6 +93,8 @@ test('Mac prefers running trusted stable, then installed system, user and system
 test('check returns stable metadata, same/newer local version and missing installation', async () => {
   for (const [currentVersion, status, available, same] of [
     ['2.41.10', 'update_available', true, false], ['2.42.0', 'up_to_date', false, true],
+    ['2.41.3.0', 'update_available', true, false], ['2.42.0.0', 'up_to_date', false, true],
+    ['2.42.0.1', 'up_to_date', false, false],
     ['2.43.0', 'up_to_date', false, false], [null, 'not_installed', true, false]
   ]) {
     const result = await checkOfficialClientUpdate({ currentVersion, platformKey: 'win32-arm64', fetchImpl: async (url, opts) => {

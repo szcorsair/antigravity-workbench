@@ -23,11 +23,12 @@ const installers = {
 
 function semver(value) {
   if (typeof value !== 'string') return null;
-  const m = value.match(/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*))?(?:\+[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*)?$/);
+  const m = value.trim().match(/^[vV]?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:\.(0|[1-9]\d*))?(?:-([a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*))?(?:\+[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*)?$/);
   if (!m) return null;
-  const pre = m[4]?.split('.');
+  const [, major, minor, patch, revision = '0', prerelease] = m;
+  const pre = prerelease?.split('.');
   if (pre?.some(id => /^0\d+$/.test(id))) return null;
-  return { core: m.slice(1, 4), pre };
+  return { core: [major, minor, patch, revision], pre };
 }
 
 function compareIdentifier(a, b) {
@@ -41,7 +42,7 @@ function compareIdentifier(a, b) {
 export function compareSemver(a, b) {
   const x = semver(a), y = semver(b);
   if (!x || !y) return null;
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < x.core.length; i++) {
     const diff = compareIdentifier(x.core[i], y.core[i]);
     if (diff) return diff;
   }

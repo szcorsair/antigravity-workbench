@@ -65,8 +65,8 @@
       "bytes": 32330
     },
     "installer/client-update.mjs": {
-      "sha256": "9f47795fa1ddb14d7322667590a458390516cdb7e7422d47819403b9cecc90bd",
-      "bytes": 14300
+      "sha256": "e1a81feddbb0613475d3e832662407d5eead5d04a1b0810783021d76c7205385",
+      "bytes": 14432
     },
     "installer/env.mjs": {
       "sha256": "55fdb936d496f460acb58b278c4524f3b5203049ee480ab47f0c55d80ad77076",
