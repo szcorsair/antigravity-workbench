@@ -2031,9 +2031,12 @@
     function sync() {
       if (disposed) return;
       const next = document.querySelector('[data-testid="settings-sidebar"]');
-      if (next && next === sidebar && root?.isConnected && nav?.isConnected) {
-        const wrap = document.getElementById('ag-settings-nav-wrap');
-        if (wrap && wrap.parentElement === nav.parentElement && wrap.nextElementSibling !== nav) {
+      const group = Array.from(next?.firstElementChild?.children || []).find(el =>
+        el.querySelector('[data-testid^="settings-nav-item-"]:not(#ag-settings-nav-btn):not(#ag-analytics-nav-btn)')
+      );
+      const wrap = group?.querySelector('#ag-settings-nav-wrap');
+      if (group && next === sidebar && root?.isConnected && nav?.parentElement === group) {
+        if (wrap && wrap.nextElementSibling !== nav) {
           wrap.parentElement.insertBefore(nav, wrap.nextElementSibling || null);
         }
         return;
@@ -2043,6 +2046,7 @@
         window.__ag_analytics_tab_open = false;
         return;
       }
+      if (!group) return;
       const dialog = next.closest('.settings-modal-container') || next.closest('[role="dialog"]');
       const split =
         next.closest('[data-split-root="true"]') ||
@@ -2063,9 +2067,7 @@
         const lastChild = split.children[split.children.length - 1];
         right = lastChild && !containsSidebar(lastChild) ? lastChild : split.children[1];
       }
-      const wrap = document.getElementById('ag-settings-nav-wrap');
-      const group = wrap?.parentElement || Array.from(next.firstElementChild?.children || []).find(el => el.querySelector('[data-testid^="settings-nav-item-"]'));
-      if (!dialog || !group || !right) return;
+      if (!dialog || !right) return;
       sidebar = next;
       modal = dialog;
       nav = document.createElement('button');
@@ -2124,6 +2126,10 @@
     }
     function onMutation(records) {
       if (disposed) return;
+      if (records.some(r => r.target.closest?.('[data-testid="settings-sidebar"]'))) {
+        sync();
+        return;
+      }
       if (sidebar) {
         if (!sidebar.isConnected || !root?.isConnected || !nav?.isConnected) sync();
         return;

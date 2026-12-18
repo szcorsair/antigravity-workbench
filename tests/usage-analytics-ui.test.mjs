@@ -140,7 +140,9 @@ class FakeEl {
     this.dispatchEvent({ type: 'click' });
   }
   matches(sel) {
-    for (const part of String(sel || '').split(',').map((s) => s.trim())) {
+    for (let part of String(sel || '').split(',').map((s) => s.trim())) {
+      if (this.id && part.includes(':not(#' + this.id + ')')) continue;
+      part = part.replace(/:not\(#[\w-]+\)/g, '');
       if (!part) continue;
       if (part.startsWith('#') && this.id === part.slice(1)) return true;
       if (/^[a-z]+$/i.test(part) && this.tagName === part.toUpperCase()) return true;

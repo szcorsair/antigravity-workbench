@@ -123,6 +123,7 @@ test('sanitizeConfigPatch validates whitelisted fields and preserves untouched c
       topbarCapsules: true,
       bottomStatusBar: true,
       turnMetrics: true,
+      usageAnalytics: true,
       promptSuggestions: false,
       sshRemote: false
     }
@@ -245,6 +246,16 @@ test('75-settings-ui renders split telemetry switches & preferences, dispatches 
         this.appendChild(ch);
       }
     }
+    get nextElementSibling() {
+      const siblings = this.parentElement.children;
+      return siblings[siblings.indexOf(this) + 1] || null;
+    }
+    insertBefore(c, ref) {
+      if (!ref) return this.appendChild(c);
+      c.remove();
+      this.children.splice(this.children.indexOf(ref), 0, c);
+      c.parentNode = c.parentElement = this;
+    }
     appendChild(c) {
       if (c.parentElement) c.parentElement.removeChild(c);
       c.parentElement = this;
@@ -296,7 +307,9 @@ test('75-settings-ui renders split telemetry switches & preferences, dispatches 
       }
     }
     matches(sel) {
-      for (const part of String(sel || '').split(',').map((s) => s.trim())) {
+      for (let part of String(sel || '').split(',').map((s) => s.trim())) {
+        if (this.id && part.includes(':not(#' + this.id + ')')) continue;
+        part = part.replace(/:not\(#[\w-]+\)/g, '');
         if (!part) continue;
         let rest = part;
         let ok = true;
@@ -368,9 +381,18 @@ test('75-settings-ui renders split telemetry switches & preferences, dispatches 
   const splitRow = new MiniEl('DIV', { className: 'relative flex w-full h-full' });
   const sidebar = new MiniEl('DIV', { attrs: { 'data-testid': 'settings-sidebar' } });
   const listRoot = new MiniEl('DIV');
-  const firstNavGroup = new MiniEl('DIV');
-  firstNavGroup.appendChild(new MiniEl('BUTTON', { attrs: { 'data-testid': 'settings-nav-item-General' } }));
-  listRoot.appendChild(firstNavGroup);
+  const mountGroups = () => ['Preferences', 'Agent', 'System'].map(name => {
+    const group = new MiniEl('DIV');
+    group.appendChild(new MiniEl('BUTTON', { attrs: { 'data-testid': 'settings-nav-item-' + name } }));
+    return listRoot.appendChild(group);
+  });
+  let groups = mountGroups();
+  const observers = [];
+  const timers = [];
+  function flushSidebarChanges() {
+    for (const notify of observers) notify([{ target: listRoot, type: 'childList' }]);
+    for (const run of timers.splice(0)) run();
+  }
   sidebar.appendChild(listRoot);
   const rightPane = new MiniEl('DIV');
   splitRow.appendChild(sidebar);
@@ -437,11 +459,11 @@ test('75-settings-ui renders split telemetry switches & preferences, dispatches 
     removeEventListener() {},
     setInterval: () => 1,
     clearInterval() {},
-    setTimeout: () => 1,
+    setTimeout: fn => timers.push(fn),
     clearTimeout() {},
     requestAnimationFrame: () => 1,
     document: fakeDoc,
-    MutationObserver: class { observe() {} disconnect() {} },
+    MutationObserver: class { constructor(fn) { observers.push(fn); } observe() {} disconnect() {} },
     __agUpdateSettings: (raw) => sentPatches.push(JSON.parse(raw).patch),
     __agGetSettingsState: () => {},
     console
@@ -449,13 +471,35 @@ test('75-settings-ui renders split telemetry switches & preferences, dispatches 
   sandbox.window = sandbox;
   sandbox.top = sandbox;
 
-  const code = ['00-head.js', '75-settings-ui.js', '90-tail.js']
+  const code = ['00-head.js', '69-usage-analytics.js', '75-settings-ui.js', '90-tail.js']
     .map((f) => fs.readFileSync(path.join(ROOT_DIR, 'core', 'runtime', f), 'utf8'))
     .join('\n');
   vm.runInNewContext(code, sandbox);
 
   const pane = fakeDoc.getElementById('ag-settings-pane');
   assert.ok(pane, 'Codex settings pane must mount in settings dialog');
+
+  // v2.42.0 搜索卸载所有分组，恢复后等待两个观察器完成排序。
+  const order = ['ag-settings-nav-divider', 'ag-settings-nav-wrap', 'ag-analytics-nav-btn'];
+  const navIds = group => group.children.slice(1).map(el => el.id);
+  flushSidebarChanges();
+  assert.deepEqual(navIds(groups[0]), order);
+  for (const group of groups) group.remove();
+  const results = listRoot.appendChild(new MiniEl('DIV'));
+  const spacer = listRoot.appendChild(new MiniEl('DIV', { className: 'flex-1' }));
+  flushSidebarChanges();
+  assert.equal(results.children.length + spacer.children.length, 0);
+  results.remove();
+  spacer.remove();
+  groups = mountGroups();
+  flushSidebarChanges();
+  flushSidebarChanges();
+  assert.deepEqual(navIds(groups[0]), order);
+  assert.equal(groups[0].querySelector('#ag-settings-nav-btn').parentElement.id, 'ag-settings-nav-wrap');
+  groups[0].children[0].remove();
+  flushSidebarChanges();
+  flushSidebarChanges();
+  assert.deepEqual(navIds(groups[1]), order);
 
   // Verify independent switches exist
   const swTopbar = pane.querySelector('input[data-bind-mod="topbarCapsules"]');

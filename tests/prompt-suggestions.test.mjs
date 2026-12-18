@@ -1229,6 +1229,43 @@ function createPromptSuggestionsHarness({ modules = {}, historyObj = null } = {}
   };
 }
 
+test('v2.42.0 native suggestion suppresses requests and owns Tab and ArrowRight', () => {
+  const h = createPromptSuggestionsHarness();
+  const pane = h.makePane({ cascadeId: 'conv-alpha', userText: '检查', assistantText: '已完成' });
+  h.body.appendChild(pane.view);
+  pane.composer.classList.add('surface-composer');
+  const badge = h.document.createElement('span');
+  badge.setAttribute('data-testid', 'suggested-input-tab-badge');
+  pane.composer.appendChild(badge);
+  h.flushTimers();
+  assert.equal(h.requests.length, 0);
+  const notify = () => h.observers[0].trigger([{ type: 'attributes', attributeName: 'hidden', target: badge }]);
+  badge.setAttribute('hidden', '');
+  notify();
+  h.flushTimers();
+  assert.equal(h.requests.length, 1);
+  h.window.__ag_on_prompt_suggestion(h.requests[0].reqId, { ok: true, suggestion: '运行测试' });
+  assert.equal(h.getVisibleOverlayText(pane.host), '运行测试');
+  pane.editor.focus();
+  badge.removeAttribute('hidden');
+  for (const key of ['Tab', 'ArrowRight']) {
+    const ev = h.document.dispatchEvent('keydown', { key });
+    assert.equal(ev.defaultPrevented, false);
+    assert.equal(ev.propagationStopped, false);
+  }
+  notify();
+  h.flushRafs();
+  assert.equal(h.getVisibleOverlayText(pane.host), '');
+  assert.equal(pane.host.getAttribute('data-ag-has-suggestion'), null);
+
+  // A collapsed badge in a document with layout must not suppress the fallback.
+  h.document.documentElement = { getClientRects: () => [{}] };
+  badge._rect.height = 0;
+  notify();
+  h.flushTimers();
+  assert.equal(h.getVisibleOverlayText(pane.host), '运行测试');
+});
+
 test('frontend switching from Session A to already-ended Session B immediately hides A overlay and ignores late A callback (Issue #16)', () => {
   const h = createPromptSuggestionsHarness();
   const pane = h.makePane({

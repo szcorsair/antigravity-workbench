@@ -1599,6 +1599,12 @@ test('Telemetry & settings CSS support Codex light/dark palettes and contain zer
 
   const baseCss = fs.readFileSync(path.join(ROOT_DIR, 'core', 'styles', '00-base.css'), 'utf8');
   const darkCss = fs.readFileSync(path.join(ROOT_DIR, 'core', 'styles', '20-dark-codex.css'), 'utf8');
+  const native = ':where([data-testid="chat-composer-stop-and-send"], .agy-stop-and-send-button, [data-testid="suggested-input-tab-badge"])';
+  for (const css of [baseCss, darkCss]) {
+    const rules = css.split('\n').filter(line => line.includes('agentSidePanelInputBox') && line.includes('voice-start-button'));
+    assert.equal(rules.length, 2);
+    for (const rule of rules) assert.ok(rule.includes(':not(' + native + ', ' + native + ' *)'));
+  }
   assert.match(baseCss, /data-has-drawer-browser-hole="true"/);
   assert.match(baseCss, /var\(--body-background,\s*var\(--background\)\)/);
   assert.match(baseCss, /\.bg-sidebar:not\(\[data-has-browser-hole="true"\]\):not\(\.agy-titlebar\)/);
@@ -1799,29 +1805,30 @@ test('v2.40.0 split panes mount topbar capsules on top-right pane and bind botto
   assert.equal(left.box.contains(pill), false);
 });
 
-test('v2.41.1 fg-stage-exit-split-button in titlebar right cluster reserves width and triggers topbar density adaptation', () => {
-  const dom = buildComposerDom({ withTitlebar: true, titlebarWidth: 620 });
-  const env = mountTelemetryBundle(dom);
-  env.win.__ag_render_metrics(makeUnifiedSnapshot(dom.cid));
+for (const control of ['fg-stage-exit-split-button', 'rc-status-pill']) {
+  test(control + ' in titlebar right cluster triggers density adaptation', () => {
+    const dom = buildComposerDom({ withTitlebar: true, titlebarWidth: 620 });
+    const env = mountTelemetryBundle(dom);
+    env.win.__ag_render_metrics(makeUnifiedSnapshot(dom.cid));
 
-  const host = env.doc.getElementById('ag-topbar-capsules');
-  assert.ok(host, 'Topbar capsules must mount');
-  assert.equal(host.getAttribute('data-top-density'), 'wide', '620px titlebar without Exit split button starts wide');
+    const host = env.doc.getElementById('ag-topbar-capsules');
+    assert.ok(host, 'Topbar capsules must mount');
+    assert.equal(host.getAttribute('data-top-density'), 'wide', '620px titlebar without extra controls starts wide');
 
-  // Dynamically mount v2.41.1 Exit split button (96px) inside rightGroup and notify MutationObserver
-  const exitSplitBtn = new FakeElement('BUTTON', {
-    attrs: { 'data-testid': 'fg-stage-exit-split-button' },
-    width: 96,
-    height: 24
+    const button = new FakeElement('BUTTON', {
+      attrs: { 'data-testid': control },
+      width: 96,
+      height: 24
+    });
+    const rightGroup = host.parentElement;
+    rightGroup.appendChild(button);
+    env.emitMutations([{ type: 'childList', target: rightGroup, addedNodes: [button], removedNodes: [] }]);
+    env.flushRaf();
+
+    assert.equal(
+      host.getAttribute('data-top-density'),
+      'compact',
+      'Adding a 96px control must re-measure topbar width and downgrade density from wide to compact'
+    );
   });
-  const rightGroup = host.parentElement;
-  rightGroup.appendChild(exitSplitBtn);
-  env.emitMutations([{ type: 'childList', target: rightGroup, addedNodes: [exitSplitBtn], removedNodes: [] }]);
-  env.flushRaf();
-
-  assert.equal(
-    host.getAttribute('data-top-density'),
-    'compact',
-    'Adding 96px fg-stage-exit-split-button must re-measure topbar width and downgrade density from wide to compact'
-  );
-});
+}

@@ -139,8 +139,8 @@ body[data-agy-theme].dark .surface-composer:not(.agy-floating-composer-pill) > .
   color: #FFFFFF !important;
 }
 
-:is(html[data-ag-theme-mode="dark"] body, body.dark) #antigravity\.agentSidePanelInputBox button:not([data-testid="send-button"]):not(.agy-send-button):not([data-testid="voice-start-button"]):not([data-testid="input-cancel-button"]):not([data-testid="context-usage-indicator"]):not([class*="bg-red-"]):not(:disabled):not([aria-disabled="true"]):hover,
-:is(html[data-ag-theme-mode="dark"] body, body.dark) #antigravity\.agentSidePanelInputBox button:not([data-testid="send-button"]):not(.agy-send-button):not([data-testid="voice-start-button"]):not([data-testid="input-cancel-button"]):not([data-testid="context-usage-indicator"]):not([class*="bg-red-"]):not(:disabled):not([aria-disabled="true"]):hover :is(span, svg) {
+:is(html[data-ag-theme-mode="dark"] body, body.dark) #antigravity\.agentSidePanelInputBox button:not([data-testid="send-button"]):not(.agy-send-button):not([data-testid="voice-start-button"]):not([data-testid="input-cancel-button"]):not([data-testid="context-usage-indicator"]):not([class*="bg-red-"]):not(:disabled):not([aria-disabled="true"]):hover:not(:where([data-testid="chat-composer-stop-and-send"], .agy-stop-and-send-button, [data-testid="suggested-input-tab-badge"]), :where([data-testid="chat-composer-stop-and-send"], .agy-stop-and-send-button, [data-testid="suggested-input-tab-badge"]) *),
+:is(html[data-ag-theme-mode="dark"] body, body.dark) #antigravity\.agentSidePanelInputBox button:not([data-testid="send-button"]):not(.agy-send-button):not([data-testid="voice-start-button"]):not([data-testid="input-cancel-button"]):not([data-testid="context-usage-indicator"]):not([class*="bg-red-"]):not(:disabled):not([aria-disabled="true"]):hover :is(span, svg):not(:where([data-testid="chat-composer-stop-and-send"], .agy-stop-and-send-button, [data-testid="suggested-input-tab-badge"]), :where([data-testid="chat-composer-stop-and-send"], .agy-stop-and-send-button, [data-testid="suggested-input-tab-badge"]) *) {
   color: #FFFFFF !important;
 }
 

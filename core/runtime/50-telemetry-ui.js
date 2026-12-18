@@ -3437,12 +3437,13 @@
               tid === 'side-question-tab-composer' ||
               tid === 'side-question-tab-conversation' ||
               tid === 'fg-stage-exit-split-button' ||
+              tid === 'rc-status-pill' ||
               tid === 'titlebar-service-announcement-slot' ||
               (n.querySelector &&
                 n.querySelector(
                   '[data-testid="side-question-tab-content"], [id="' +
                     SELECTORS.inputBoxId +
-                    '"], [class*="@container/titlebar"], [data-testid="fg-stage-exit-split-button"], [data-testid="titlebar-service-announcement-slot"]'
+                    '"], [class*="@container/titlebar"], [data-testid="fg-stage-exit-split-button"], [data-testid="rc-status-pill"], [data-testid="titlebar-service-announcement-slot"]'
                 ))
             ) {
               hitPane = true;

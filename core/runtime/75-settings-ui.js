@@ -1695,11 +1695,14 @@
           return;
         }
 
-        const listRoot = sidebar.firstElementChild;
-        const firstNavGroup =
-          listRoot &&
-          (Array.from(listRoot.children).find((el) => el.querySelector && el.querySelector('[data-testid^="settings-nav-item-"]')) ||
-            listRoot.children[1]);
+        const firstNavGroup = Array.from(sidebar.firstElementChild?.children || []).find(el =>
+          el.querySelector('[data-testid^="settings-nav-item-"]:not(#ag-settings-nav-btn):not(#ag-analytics-nav-btn)')
+        );
+        if (!firstNavGroup) {
+          sidebar.querySelector('#ag-settings-nav-divider')?.remove();
+          sidebar.querySelector('#ag-settings-nav-wrap')?.remove();
+          return;
+        }
         const splitRow =
           sidebar.closest('[data-split-root="true"]') ||
           sidebar.closest('.relative.flex.w-full.h-full') ||
@@ -1722,7 +1725,7 @@
           const lastChild = splitRow.children[splitRow.children.length - 1];
           rightPane = lastChild && !containsSidebar(lastChild) ? lastChild : splitRow.children[1];
         }
-        if (!firstNavGroup || !rightPane) return;
+        if (!rightPane) return;
 
         let justMounted = activeDlg !== dlg;
         activeDlg = dlg;
@@ -1792,7 +1795,7 @@
           navWrap.appendChild(btn);
           justMounted = true;
         }
-        if (navWrap.parentElement !== firstNavGroup) {
+        if (divider.nextElementSibling !== navWrap) {
           firstNavGroup.appendChild(navWrap);
           justMounted = true;
         }
@@ -1853,11 +1856,12 @@
 
       const observer =
         typeof MutationObserver !== 'undefined'
-          ? new MutationObserver(() => {
+          ? new MutationObserver((records) => {
               if (activeDlg) {
                 const navOk = document.getElementById('ag-settings-nav-wrap');
                 const paneOk = document.getElementById('ag-settings-pane');
-                if (!activeDlg.isConnected || !navOk || !navOk.isConnected || !paneOk || !paneOk.isConnected) {
+                if (!activeDlg.isConnected || !navOk || !paneOk || !document.getElementById('ag-settings-nav-divider') ||
+                    records.some(r => r.target.closest?.('[data-testid="settings-sidebar"]'))) {
                   scheduleScan(60);
                 }
                 return;

@@ -733,6 +733,22 @@
         return true;
       }
 
+      function hasVisibleNativeSuggestion(composerRoot) {
+        if (!composerRoot) return false;
+        for (const badge of composerRoot.querySelectorAll('[data-testid="suggested-input-tab-badge"]')) {
+          if (isElementHidden(badge)) continue;
+          // jsdom 没有布局，文档根节点也没有矩形。
+          if (!document.documentElement?.getClientRects?.().length) return true;
+          const rect = badge.getBoundingClientRect();
+          if (rect.width > 0 && rect.height > 0) return true;
+        }
+        return false;
+      }
+
+      function nativeSuggestionActive(editor) {
+        return hasVisibleNativeSuggestion(editor.closest('.surface-composer, #antigravity\\.agentSidePanelInputBox'));
+      }
+
       function isPaneDictating(pane) {
         if (!pane || !pane.editor) return false;
         const composer =
@@ -1264,7 +1280,7 @@
 
       function requestSuggestion(pane, state, turn, { force = false, manual = false } = {}) {
         if (!pane || !state || !turn || !turn.fingerprint) return false;
-        if (pausedInvalidModel) return false;
+        if (pausedInvalidModel || nativeSuggestionActive(pane.editor)) return false;
         if (
           !force &&
           (turn.fingerprint === state.currentFingerprint ||
@@ -1336,7 +1352,7 @@
         const panes = discoverPanes();
         prunePaneStates(panes);
         const pane = panes.find((p) => p.editor === editor);
-        if (!pane || isPaneDictating(pane)) return false;
+        if (!pane || nativeSuggestionActive(editor) || isPaneDictating(pane)) return false;
         const state = getOrCreatePaneState(pane);
         if (state.inflightReqId) return false;
 
@@ -1445,7 +1461,7 @@
           let manualBtn = host.querySelector('.' + MANUAL_BTN_CLASS);
           let activeText = '';
           const editorEmpty = isEditorEmpty(editor);
-          const editorBlocked = isComposing || isPaneDictating(pane);
+          const editorBlocked = isComposing || nativeSuggestionActive(editor) || isPaneDictating(pane);
 
           if (
             state &&
@@ -1766,7 +1782,7 @@
         const activeEl = document.activeElement;
         const editor =
           (activeEl && activeEl.closest && activeEl.closest('[data-lexical-editor="true"]')) || null;
-        if (!editor || !isEditorEmpty(editor)) return;
+        if (!editor || !isEditorEmpty(editor) || nativeSuggestionActive(editor)) return;
 
         const panes = discoverPanes();
         prunePaneStates(panes);
