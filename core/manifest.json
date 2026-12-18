@@ -61,8 +61,12 @@
       "bytes": 13323
     },
     "installer/cdp-launch.mjs": {
-      "sha256": "b1c10022f9d695128b795ae061a9e68fc884a787db9303f55acfc74f12545e12",
-      "bytes": 31367
+      "sha256": "5d8a7c3e85672da6e3ae995e3d24cd8d4440860cce1054be840ebfaeab131fde",
+      "bytes": 32330
+    },
+    "installer/client-update.mjs": {
+      "sha256": "9f47795fa1ddb14d7322667590a458390516cdb7e7422d47819403b9cecc90bd",
+      "bytes": 14300
     },
     "installer/env.mjs": {
       "sha256": "55fdb936d496f460acb58b278c4524f3b5203049ee480ab47f0c55d80ad77076",
@@ -113,8 +117,8 @@
       "bytes": 174495
     },
     "runtime/68-project-organizer.js": {
-      "sha256": "5a96f060d1f3e6c3e8f0bea8b48b9761b90cfc38b225a30bc1a1d8d9cccd2af9",
-      "bytes": 239389
+      "sha256": "b2cebe318c8ad6b7a7c09d63e1f91cdeba9c34a5edf1c8060679690fcd77ab6c",
+      "bytes": 239686
     },
     "runtime/69-usage-analytics.js": {
       "sha256": "b7d429e1279810c3101b1401e4dee7d8cddfdefd7894548a5b257c361fd6f495",

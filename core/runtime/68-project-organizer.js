@@ -2930,12 +2930,16 @@
             ...poConfig.hibernatedProjectIds,
             ...convsByProject.keys()
           ]);
+          const pms = findProjectManagementService();
           let idx = projects.length;
           for (const pid of allPids) {
-            if (!pid || !VALID_ID_RE.test(pid) || seen.has(pid)) continue;
+            if (!pid || !VALID_ID_RE.test(pid) || seen.has(pid) || pid === 'outside-of-project') continue;
+            // 历史对话和排序可能残留已删项目。仅在原生服务不可用时以缓存名称为准。
+            const project = pms && getNativeProjectState(pid)?.project;
+            const cachedName = poConfig.projectNames[pid];
+            if (!poConfig.hibernatedProjectIds.includes(pid) && !(pms ? project : cachedName)) continue;
             const pConvs = convsByProject.get(pid) || [];
-            const name = poConfig.projectNames[pid] || getNativeProjectState(pid)?.project?.name;
-            if (!name && !pConvs.length && !poConfig.hibernatedProjectIds.includes(pid)) continue;
+            const name = cachedName || project?.name;
             seen.add(pid);
             projects.push(summarizeProject(pid, name || '项目 ' + pid.slice(0, 6), pConvs, pConvs.length, idx++));
           }

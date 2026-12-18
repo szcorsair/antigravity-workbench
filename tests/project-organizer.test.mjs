@@ -1199,7 +1199,7 @@ test('Project organizer renders mixed running/completed category badge, acknowle
   );
 });
 
-async function createOrganizerMenuFixture(config = {}, storageReady = true) {
+async function createOrganizerMenuFixture(config = {}, { storageReady = true, pmsReady = true } = {}) {
   const runtimeDir = path.join(ROOT_DIR, 'core', 'runtime');
   const script = ['00-head.js', '68-project-organizer.js', '90-tail.js']
     .map((f) => fs.readFileSync(path.join(runtimeDir, f), 'utf8'))
@@ -1299,6 +1299,7 @@ async function createOrganizerMenuFixture(config = {}, storageReady = true) {
   const forkCalls = [];
   const copiedTexts = [];
   const storageMap = new Map();
+  const savedConfigs = [];
   let lastNativeMenuPayload = null;
   let nextNativeMenuResult = null;
 
@@ -1361,14 +1362,23 @@ async function createOrganizerMenuFixture(config = {}, storageReady = true) {
       return { dispose: () => listeners.delete(fn) };
     }
   };
+  const projectNames = new Map([
+    ['p1', '核心项目'], ['p2', '归档项目'], ['local', '本地项目'], ['cloud', '云端项目'],
+    ['enterprise', '企业项目'], ['outside-of-project', 'Outside of Project']
+  ]);
   const mockPms = {
     cloudEnabledProvider: { getState: () => true },
-    getProjectStateProvider: id => ({
-      getState: () => ({ project: { id, name: '核心项目', backendType: id === 'cloud' ? 2 : id === 'enterprise' ? 3 : 0, isWorkspaceOnly: false,
-        environments: { environments: [{ id: 'wt', name: 'feature-a' }, { id: 'sub', name: 'subagent-self-demo' }] } } })
-    })
+    getProjectStateProvider(id) {
+      if (!projectNames.has(id)) return null;
+      const project = {
+        id, name: projectNames.get(id), backendType: id === 'cloud' ? 2 : id === 'enterprise' ? 3 : 0,
+        isWorkspaceOnly: false,
+        environments: { environments: [{ id: 'wt', name: 'feature-a' }, { id: 'sub', name: 'subagent-self-demo' }] }
+      };
+      return { getState: () => ({ project }) };
+    }
   };
-  const core = { projectManagementService: mockPms, storageService: storageReady ? mockStorage : null };
+  const core = { projectManagementService: pmsReady ? mockPms : null, storageService: storageReady ? mockStorage : null };
   const mockAgentService = {
     updateConversationAnnotations(ids, annotations, merge) {
       annotCalls.push({ ids, annotations, merge });
@@ -1488,7 +1498,7 @@ async function createOrganizerMenuFixture(config = {}, storageReady = true) {
     __agGetProjectOrganizerData(raw) {
       lastReqId = JSON.parse(raw).reqId;
     },
-    __agSaveProjectOrganizerConfig() {}
+    __agSaveProjectOrganizerConfig(raw) { savedConfigs.push(JSON.parse(raw).projectOrganizer); }
   };
   sandbox.window = sandbox;
   sandbox.window.top = sandbox;
@@ -1541,7 +1551,7 @@ async function createOrganizerMenuFixture(config = {}, storageReady = true) {
     if (item) click(elementsById.get('ag-po-submenu'), 'data-view-action', item);
   };
   return {
-    mockFeatureRegistry, headers: nativeList.__reactFiber$test.memoizedProps.items,
+    savedConfigs, mockFeatureRegistry, headers: nativeList.__reactFiber$test.memoizedProps.items,
     core, organizerBody, bar, click, choose, elementsById, makeEl, sandbox, flushMicrotasks, mockState, mockStorage,
     storageMap, listeners, annotCalls, dispatchedActions, navCalls, forkCalls, stopCalls, deleteCalls, copiedTexts,
     get menu() { return lastNativeMenuPayload; },
@@ -1564,6 +1574,75 @@ test('存储通知忽略布局变更，兼容多键对象、字符串、key 和�
     assert.equal(organizerBody.innerHTML.includes('当前仅看已归档'), archived);
     storageMap.set('projectsArchivedOnlyView', String(!archived));
   }
+});
+
+for (const empty of [false, true]) {
+  test(`分类卡${empty ? '原生列表为空时' : ''}不从顶层对话补回已删项目和项目外对话池`, async () => {
+    const config = { hibernatedProjectIds: ['sleep'], projectNames: { p1: '核心项目', ghost2: '已删缓存项目' } };
+    const { headers, mockState, mockStorage, sandbox, organizerBody: body, bar, click, savedConfigs } =
+      await createOrganizerMenuFixture(config);
+    if (empty) headers.length = 0;
+    const ts = mockState.trajectorySummaries;
+    ts.indexes = { sidebar: { 'c-run': true }, archived: {} };
+    for (const projectId of ['p1', 'p2', 'ghost1', 'ghost2', 'outside-of-project']) {
+      for (const archived of [false, true]) {
+        const id = projectId + (archived ? '-old' : '-new');
+        ts.indexes[archived ? 'archived' : 'sidebar'][id] = true;
+        ts.summaries[id] = {
+          summary: id, lastModifiedTime: Date.now(), annotations: { archived }, trajectoryMetadata: { projectId }
+        };
+      }
+    }
+    const checkProjects = () => {
+      assert.match(body.innerHTML, /data-project-id="p1"/);
+      assert.match(body.innerHTML, /data-project-id="p2"/);
+      assert.doesNotMatch(body.innerHTML, /ghost1|ghost2|已删缓存项目|outside-of-project|Outside of Project/);
+    };
+    sandbox.__ag_on_project_organizer_sync(config);
+    checkProjects();
+    mockStorage.store('sidebar_last_activity_days', '7');
+    checkProjects();
+    mockStorage.store('projectsArchivedOnlyView', 'true');
+    checkProjects();
+    click(bar, 'data-po-tab', 'hibernated');
+    assert.match(body.innerHTML, /data-project-id="sleep"/);
+    assert.deepEqual(savedConfigs.at(-1).projectOrder.sort(), ['p1', 'p2', 'sleep']);
+    if (empty) {
+      mockStorage.store('projectsArchivedOnlyView', 'false');
+      mockStorage.store('sidebar_last_activity_days', 'any');
+      const projectOrder = ['ghost1', 'ghost2', 'outside-of-project'];
+      for (const pid of projectOrder) {
+        delete ts.summaries[pid + '-new'];
+        delete ts.summaries[pid + '-old'];
+      }
+      sandbox.__ag_on_project_organizer_sync({ ...config, projectOrder });
+      checkProjects();
+    }
+  });
+}
+
+test('分类卡无项目管理服务时只补齐已知名称和休眠项目，保留原生列表明确展示的项目外条目', async () => {
+  const config = {
+    projectNames: { p1: '核心项目', p2: '已知项目', 'outside-of-project': 'Outside of Project' },
+    hibernatedProjectIds: ['sleep']
+  };
+  const { headers, mockState, sandbox, organizerBody: body, bar, click, savedConfigs } =
+    await createOrganizerMenuFixture(config, { pmsReady: false });
+  for (const projectId of ['ghost1', 'outside-of-project', 'p2']) {
+    mockState.trajectorySummaries.summaries[projectId] = { summary: projectId, trajectoryMetadata: { projectId } };
+  }
+  for (const length of [1, 0]) {
+    headers.length = length;
+    sandbox.__ag_on_project_organizer_sync(config);
+    assert.match(body.innerHTML, /data-project-id="p2"/);
+    assert.doesNotMatch(body.innerHTML, /ghost1|outside-of-project|Outside of Project/);
+    click(bar, 'data-po-tab', 'hibernated');
+    assert.match(body.innerHTML, /data-project-id="sleep"/);
+    assert.deepEqual(savedConfigs.at(-1).projectOrder.sort(), ['p1', 'p2', 'sleep']);
+  }
+  headers.push({ type: 'header', id: 'header-outside-of-project', label: '官方项目外条目', count: 1 });
+  sandbox.__ag_on_project_organizer_sync(config);
+  assert.match(body.innerHTML, /官方项目外条目/);
 });
 
 test('来源开关保留空分类和项目，环境按项目过滤，时间筛选隐藏空项目', async () => {
@@ -1636,7 +1715,7 @@ test('视图开关连续点击保持展开，归档收起并禁用筛选，单�
 });
 
 test('官方存储延迟挂载时临时保留筛选，恢复后接管同步', async () => {
-  const { core, organizerBody, choose, mockStorage, storageMap, listeners } = await createOrganizerMenuFixture({}, false);
+  const { core, organizerBody, choose, mockStorage, storageMap, listeners } = await createOrganizerMenuFixture({}, { storageReady: false });
   choose('filters', 'filter:scheduled');
   assert.match(organizerBody.innerHTML, /隐藏自动化任务/);
   assert.equal(storageMap.size, 0);
