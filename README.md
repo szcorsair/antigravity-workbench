@@ -85,6 +85,11 @@ node install.mjs install
 # 启动或重启官方 Antigravity 并附带 --remote-debugging-port=0 接入
 node install.mjs relaunch
 
+# 检查官网 Hub 稳定版（macOS / Windows），去掉 --check-only 即更新或首次安装
+# --reinstall 允许重装，--force 还会跳过 15 秒活跃对话保护。两者均可能降级到官网版本。
+# 下载前和关闭前检测到活跃对话时退出码为 2，其他错误为 1。stdout 只输出一份 JSON。
+node install.mjs update-client --check-only [--target-dir <dir>]
+
 # 诊断本机环境与实时注入状态
 node install.mjs doctor
 node install.mjs verify

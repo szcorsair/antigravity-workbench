@@ -247,6 +247,20 @@ int main() {
     assert(parse_sync_report(sync_json, sr, err));
     assert(sr.ok && sr.status == "updated" && sr.updated && sr.deployed && sr.files_synced == 42);
 
+    ClientUpdateReport client;
+    assert(parse_client_update_report(R"({"ok":true,"status":"update_available","currentVersion":"1.0.0","latestVersion":"1.1.0","updateAvailable":true,"isSameVersion":false})", client, err));
+    assert(client.ok && client.status == "update_available" && client.current_version == "1.0.0");
+    assert(client.latest_version == "1.1.0" && client.update_available == true && client.is_same_version == false);
+    assert(parse_client_update_report(R"({"ok":true,"updated":true,"afterVersion":"1.1.0","latestVersion":"1.1.0","relaunchOk":false})", client, err));
+    assert(client.updated == true && client.after_version == "1.1.0" && client.relaunch_ok == false);
+    assert(!client.current_version && !client.update_available);
+    assert(parse_client_update_report(R"({"ok":false,"reason":"active_conversation_detected","hint":"暂停更新"})", client, err));
+    assert(!client.ok && client.reason == "active_conversation_detected" && client.hint == "暂停更新");
+    assert(parse_client_update_report(R"({"ok":false,"error":"offline","currentVersion":null})", client, err));
+    assert(!client.current_version && !client.relaunch_ok && client.error == "offline");
+    assert(!parse_client_update_report("[]", client, err));
+    assert(!parse_client_update_report("{", client, err));
+
     // 2. Banner state coverage
     auto b_ok = compute_banner_summary(r, "", "");
     assert(b_ok.tone == Tone::Green);
@@ -286,17 +300,27 @@ int main() {
 
     // 4. Layout non-overlap & bounds verification across window sizes & DPI scales
     const float scales[] = {1.0f, 1.25f, 1.5f, 2.0f};
-    const std::pair<int, int> sizes[] = {{760, 556}, {810, 568}, {810, 736}, {1200, 820}};
+    const std::pair<int, int> sizes[] = {{760, 640}, {810, 656}, {810, 816}, {1200, 900}};
     for (float s : scales) {
         for (auto [bw, bh] : sizes) {
             int cw = static_cast<int>(bw * s);
-            int ch = static_cast<int>(bh * s);
             for (bool logs : {false, true}) {
+              int ch = static_cast<int>((logs && bh < 800 ? bh + 160 : bh) * s);
               for (bool self_inst : {false, true}) {
                 auto L = compute_dashboard_layout(cw, ch, logs, s, self_inst);
                 assert(L.banner.valid());
                 assert(L.card_client.valid() && L.card_daemon.valid() && L.card_live.valid() && L.card_sync.valid());
                 assert(L.github_strip.valid());
+                const auto& strip = L.client_update_strip;
+                assert(strip.valid() && strip.x >= 0 && strip.right() <= cw && strip.bottom() <= ch);
+                assert(strip.y > L.github_strip.bottom());
+                for (const auto& btn : {L.client_check_btn, L.client_update_btn}) {
+                    assert(btn.valid() && btn.x >= strip.x && btn.right() <= strip.right());
+                    assert(btn.y >= strip.y && btn.bottom() <= strip.bottom());
+                }
+                assert(!overlaps(L.client_check_btn, L.client_update_btn));
+                assert(L.footer_path.bottom() <= ch && L.footer_updated_lbl.right() <= cw);
+                assert(L.btn_deploy.bottom() <= (logs ? L.log_tab_cmd.y : L.footer_path.y));
                 assert(!overlaps(L.card_client, L.card_daemon));
                 assert(!overlaps(L.card_client, L.card_live));
                 assert(!overlaps(L.card_daemon, L.card_sync));
@@ -310,6 +334,7 @@ int main() {
                 const Rect acts[] = {L.btn_deploy, L.btn_relaunch, L.btn_verify, L.btn_rollback, L.btn_uninstall};
                 for (int i = 0; i < 5; ++i) {
                     assert(acts[i].valid());
+                    assert(acts[i].y > strip.bottom() && acts[i].right() <= cw);
                     assert(!overlaps(L.card_live, acts[i]));
                     assert(!overlaps(L.github_strip, acts[i]));
                     for (int j = i + 1; j < 5; ++j) {

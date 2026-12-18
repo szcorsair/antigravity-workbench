@@ -61,8 +61,12 @@
       "bytes": 13323
     },
     "installer/cdp-launch.mjs": {
-      "sha256": "b1c10022f9d695128b795ae061a9e68fc884a787db9303f55acfc74f12545e12",
-      "bytes": 31367
+      "sha256": "5d8a7c3e85672da6e3ae995e3d24cd8d4440860cce1054be840ebfaeab131fde",
+      "bytes": 32330
+    },
+    "installer/client-update.mjs": {
+      "sha256": "9f47795fa1ddb14d7322667590a458390516cdb7e7422d47819403b9cecc90bd",
+      "bytes": 14300
     },
     "installer/env.mjs": {
       "sha256": "55fdb936d496f460acb58b278c4524f3b5203049ee480ab47f0c55d80ad77076",

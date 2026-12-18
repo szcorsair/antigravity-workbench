@@ -60,6 +60,7 @@ constexpr UINT kTimerStartupSync = 3;
 constexpr UINT kAutoUpdateIntervalMs = 300000; // 5 分钟
 constexpr UINT kWmStatusDone = WM_APP + 101;
 constexpr UINT kWmActionDone = WM_APP + 102;
+constexpr UINT kWmClientCheckDone = WM_APP + 104;
 constexpr UINT kWmSyncDone = WM_APP + 103;
 
 enum ControlId : int {
@@ -82,7 +83,9 @@ enum ControlId : int {
     kIdGhAutoUpdate = 1017,
     kIdGhConfig = 1018,
     kIdGhSync = 1019,
-    kIdInstallSelf = 1020
+    kIdInstallSelf = 1020,
+    kIdClientCheck,
+    kIdClientUpdate
 };
 
 enum class ButtonStyle {
@@ -413,13 +416,17 @@ struct ActiveProcessGuard {
     std::mutex mu;
     HANDLE handle = nullptr;
 
+    bool stopping = false;
+
     void set(HANDLE h) {
         std::lock_guard<std::mutex> lock(mu);
         handle = h;
+        if (stopping && handle) TerminateProcess(handle, 1);
     }
 
     void terminate_if_active() {
         std::lock_guard<std::mutex> lock(mu);
+        stopping = true;
         if (handle) {
             TerminateProcess(handle, 1);
         }
@@ -957,6 +964,16 @@ public:
     LogTab selected_log_tab = LogTab::Command;
     std::string last_updated = "--:--:--";
 
+    bool checking_client = false;
+    ClientUpdateReport official;
+    std::string official_note = "尚未检查官网版本";
+    std::string official_error;
+    ActiveProcessGuard client_check_proc;
+    std::thread client_check_thread;
+    CommandExecResult client_check_result;
+    HWND hBtnClientCheck = nullptr;
+    HWND hBtnClientUpdate = nullptr;
+
     // GitHub sync state
     std::string github_repo;
     std::string github_branch;
@@ -1061,6 +1078,8 @@ public:
         active_refresh_proc.terminate_if_active();
         active_action_proc.terminate_if_active();
         active_sync_proc.terminate_if_active();
+        client_check_proc.terminate_if_active();
+        if (client_check_thread.joinable()) client_check_thread.join();
         if (refresh_thread.joinable()) refresh_thread.join();
         if (action_thread.joinable()) action_thread.join();
         if (sync_thread.joinable()) sync_thread.join();
@@ -1147,6 +1166,8 @@ public:
 
         hBtnRefresh = create_owner_btn(kIdRefresh, "刷新", ButtonStyle::Secondary);
         hBtnGhConfig = create_owner_btn(kIdGhConfig, "配置…", ButtonStyle::Secondary);
+        hBtnClientCheck = create_owner_btn(kIdClientCheck, "检查官网", ButtonStyle::Secondary);
+        hBtnClientUpdate = create_owner_btn(kIdClientUpdate, "更新官方客户端", ButtonStyle::Secondary);
         hBtnGhSync = create_owner_btn(kIdGhSync, "立即从 GitHub 更新", ButtonStyle::Secondary);
         hBtnDeploy = create_owner_btn(kIdDeploy, "快速部署同步", ButtonStyle::Primary);
         hBtnRelaunch = create_owner_btn(kIdRelaunch, "以 CDP 启动客户端", ButtonStyle::Secondary);
@@ -1201,6 +1222,8 @@ public:
 
         move_ctrl(hChkAutoUpdate, layout.gh_auto_update_chk, true);
         move_ctrl(hBtnGhConfig, layout.gh_config_btn, true);
+        move_ctrl(hBtnClientCheck, layout.client_check_btn, true);
+        move_ctrl(hBtnClientUpdate, layout.client_update_btn, true);
         move_ctrl(hBtnGhSync, layout.gh_sync_btn, true);
 
         move_ctrl(hBtnDeploy, layout.btn_deploy, true);
@@ -1229,7 +1252,7 @@ public:
         RECT wr{};
         GetWindowRect(hwnd, &wr);
         int cur_w = wr.right - wr.left;
-        int target_client_h = expand ? sc(736) : sc(568);
+        int target_client_h = expand ? sc(816) : sc(656);
         RECT adj{0, 0, sc(810), target_client_h};
         DWORD style = static_cast<DWORD>(GetWindowLongPtrW(hwnd, GWL_STYLE));
         DWORD ex_style = static_cast<DWORD>(GetWindowLongPtrW(hwnd, GWL_EXSTYLE));
@@ -1289,6 +1312,13 @@ public:
             ? (needs_bootstrap ? "拉取中…" : "检查中…")
             : (needs_bootstrap ? "从 GitHub 拉取并生成" : "立即从 GitHub 更新");
 
+        const bool available = official.update_available == true && official.latest_version.has_value();
+        const auto title = available ? "更新至 v" + *official.latest_version : "更新官方客户端";
+        SetWindowTextW(hBtnClientUpdate, utf8_to_wide(title).c_str());
+        SetWindowLongPtrW(hBtnClientUpdate, GWLP_USERDATA,
+            static_cast<LONG_PTR>(available ? ButtonStyle::Primary : ButtonStyle::Secondary));
+        EnableWindow(hBtnClientCheck, !busy && !needs_bootstrap && !checking_client);
+        EnableWindow(hBtnClientUpdate, !busy && !needs_bootstrap && !checking_client);
         SetWindowTextW(hBtnDeploy, utf8_to_wide(deploy_title).c_str());
         SetWindowTextW(hBtnRelaunch, utf8_to_wide(relaunch_title).c_str());
         SetWindowTextW(hBtnGhSync, utf8_to_wide(gh_sync_title).c_str());
@@ -1315,7 +1345,7 @@ public:
         EnableWindow(hBtnInstallSelf, !busy ? TRUE : FALSE);
         EnableWindow(hBtnChooseDir, !busy ? TRUE : FALSE);
 
-        for (HWND b : {hBtnRefresh, hBtnGhConfig, hBtnGhSync, hBtnDeploy, hBtnRelaunch, hBtnVerify, hBtnRollback, hBtnUninstall, hTabCmd, hTabOut, hTabErr, hBtnInstallSelf, hBtnToggleLogs}) {
+        for (HWND b : {hBtnClientCheck, hBtnClientUpdate, hBtnRefresh, hBtnGhConfig, hBtnGhSync, hBtnDeploy, hBtnRelaunch, hBtnVerify, hBtnRollback, hBtnUninstall, hTabCmd, hTabOut, hTabErr, hBtnInstallSelf, hBtnToggleLogs}) {
             if (b) InvalidateRect(b, nullptr, FALSE);
         }
     }
@@ -1662,13 +1692,65 @@ public:
         }
     }
 
+    void check_official_client(bool manual) {
+        if (checking_client || needs_bootstrap || is_syncing_github || !active_action_label.empty() || shutting_down.load()) return;
+        if (node_path.empty()) {
+            official_error = "未找到可用的 Node.js";
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return;
+        }
+        checking_client = true;
+        sync_controls_state();
+        InvalidateRect(hwnd, nullptr, FALSE);
+        client_check_thread = std::thread([this, node = node_path, ws = workspace_path, manual]() {
+            client_check_result = run_process_hidden(node, {"install.mjs", "update-client", "--check-only"},
+                ws, 30000, &client_check_proc);
+            if (!shutting_down.load()) PostMessageW(hwnd, kWmClientCheckDone, manual, 0);
+        });
+    }
+
+    void apply_client_report(const CommandExecResult& result) {
+        ClientUpdateReport r;
+        std::string err;
+        official = {};
+        if (!parse_client_update_report(result.stdout_text, r, err) || result.exit_code != 0 || !r.ok || !r.latest_version) {
+            official_error = r.error.value_or(r.hint.value_or(r.reason.value_or(
+                result.stderr_text.empty() ? "无法解析官方客户端更新结果" : result.stderr_text)));
+            return;
+        }
+        official_error.clear();
+        official = r;
+        const auto version = r.after_version ? r.after_version : r.current_version;
+        const std::string local = version ? "本机 v" + *version :
+            (r.status == "not_installed" ? "本机未安装" : "本机版本未知");
+        if (r.update_available == true) {
+            official_note = "发现官网新版本 v" + *r.latest_version + "（" + local + "）";
+        } else {
+            official_note = local + " · 官网最新 v" + *r.latest_version;
+            if (r.updated == true) official_note += r.relaunch_ok == false ? "（已安装，CDP 重启失败）" : "（已安装）";
+            else if (r.is_same_version == true) official_note += "（已是最新）";
+        }
+    }
+
+    void run_official_client_update() {
+        if (checking_client || needs_bootstrap || is_syncing_github || !active_action_label.empty()) return;
+        std::vector<std::string> args{"update-client"};
+        if (official.update_available != true && official.latest_version) {
+            auto prompt = "本机已是官网最新版本 v" + *official.latest_version + "，是否重新下载并覆盖安装？";
+            if (MessageBoxW(hwnd, utf8_to_wide(prompt).c_str(), L"官方客户端更新",
+                    MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) return;
+            args.push_back("--reinstall");
+        }
+        run_cli_action("正在更新官方客户端…", args);
+    }
+
     void run_cli_action(
         const std::string& label,
         std::vector<std::string> sub_args,
         bool is_relaunch = false,
         bool is_force_relaunch = false,
         bool is_auto_post_bootstrap = false) {
-        if (!active_action_label.empty() || shutting_down.load()) return;
+        if (!active_action_label.empty() || is_syncing_github || shutting_down.load()) return;
         if (node_path.empty()) {
             node_path = resolve_node_executable();
         }
@@ -1714,7 +1796,8 @@ public:
 
             std::vector<std::string> full_args = {"--disable-warning=ExperimentalWarning", script_copy};
             full_args.insert(full_args.end(), sub_args.begin(), sub_args.end());
-            payload->result = run_process_hidden(node_copy, full_args, ws_copy, 90000, &active_action_proc);
+            payload->result = run_process_hidden(node_copy, full_args, ws_copy,
+                sub_args.front() == "update-client" ? 600000 : 90000, &active_action_proc);
 
             if (shutting_down.load() || !PostMessageW(hwnd, kWmActionDone, 0, reinterpret_cast<LPARAM>(payload))) {
                 delete payload;
@@ -1740,10 +1823,22 @@ public:
         if (!err_t.empty()) combined += "[stderr]\n" + err_t + "\n";
         command_log = std::move(combined);
         refresh_log_box();
+        const bool client_update = guard->subcommand_args.front() == "update-client";
+        if (client_update) apply_client_report(guard->result);
         sync_controls_state();
         InvalidateRect(hwnd, nullptr, FALSE);
 
-        if (guard->is_auto_post_bootstrap) {
+        if (client_update) {
+            auto& args = guard->subcommand_args;
+            if (guard->result.exit_code == 2 && args.back() != "--force" &&
+                (out_t + err_t).find("active_conversation_detected") != std::string::npos &&
+                MessageBoxW(hwnd, L"更新可能中断正在生成的回复，是否强制更新？", L"检测到活跃对话",
+                    MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES) {
+                args.push_back("--force");
+                run_cli_action("正在更新官方客户端…", args);
+                return;
+            }
+        } else if (guard->is_auto_post_bootstrap) {
             if (guard->result.exit_code == 0) {
                 github_sync_note = "首次初始化完成，已以 CDP 模式启动 Antigravity 并接入注入";
             } else if (guard->result.exit_code == 2 &&
@@ -1946,7 +2041,7 @@ public:
         g.SetTextRenderingHint(Gdiplus::TextRenderingHintClearTypeGridFit);
 
         // Background matches parent surface (white inside banner & GitHub strip, light gray elsewhere)
-        Gdiplus::Color outer_bg = (id == kIdRefresh || id == kIdGhConfig || id == kIdGhSync)
+        Gdiplus::Color outer_bg = (id == kIdRefresh || id == kIdGhConfig || id == kIdGhSync || id == kIdClientCheck || id == kIdClientUpdate)
             ? Gdiplus::Color(255, 255, 255, 255)
             : Gdiplus::Color(255, 245, 246, 248);
         g.Clear(outer_bg);
@@ -2336,6 +2431,19 @@ public:
         draw_text_line(g, gh_title, f_val, col_primary, gh_tx, static_cast<float>(layout.github_strip.y + sc(7)), gh_tw, static_cast<float>(sc(19)));
         draw_text_line(g, gh_sub, f_hint, gh_sub_col, gh_tx, static_cast<float>(layout.github_strip.y + sc(28)), gh_tw, static_cast<float>(sc(18)));
 
+        const auto& strip = layout.client_update_strip;
+        const bool failed = !checking_client && !needs_bootstrap && !official_error.empty();
+        const auto accent = tone_gdi_color(failed ? Tone::Orange : Tone::Blue);
+        draw_rounded_box(g, strip, sc(10), Gdiplus::Color(255, 255, 255, 255),
+            Gdiplus::Color(95, accent.GetR(), accent.GetG(), accent.GetB()), 1.0f);
+        Gdiplus::SolidBrush dot(accent);
+        g.FillEllipse(&dot, gdot_x, strip.y + (strip.h - gdot_d) / 2, gdot_d, gdot_d);
+        const float width = layout.client_check_btn.x - sc(10) - gh_tx;
+        const std::string subtitle = needs_bootstrap ? "请先从 GitHub 拉取源码" :
+            checking_client ? "正在检查官网版本…" : failed ? official_error : official_note;
+        draw_text_line(g, "官方客户端更新", f_val, col_primary, gh_tx, strip.y + sc(7), width, sc(19));
+        draw_text_line(g, subtitle, f_hint, failed ? accent : col_secondary, gh_tx, strip.y + sc(28), width, sc(18));
+
         // 6. Footer Path & Timestamp
         std::string foot_src = "源码：" + abbreviate_home_path(workspace_path, get_user_home());
         draw_text_line(
@@ -2374,6 +2482,7 @@ public:
                 SetTimer(hwnd, kTimerAutoRefresh, 5000, nullptr);
                 update_github_timer();
                 trigger_refresh_status();
+                check_official_client(false);
                 if (auto_update_github && !is_git_workspace_dir(workspace_path)) {
                     SetTimer(hwnd, kTimerStartupSync, 1200, nullptr);
                 }
@@ -2381,7 +2490,7 @@ public:
             }
             case WM_GETMINMAXINFO: {
                 auto* mmi = reinterpret_cast<MINMAXINFO*>(lp);
-                RECT adj{0, 0, sc(760), show_logs ? sc(710) : sc(556)};
+                RECT adj{0, 0, sc(760), show_logs ? sc(800) : sc(640)};
                 DWORD style = static_cast<DWORD>(GetWindowLongPtrW(hwnd, GWL_STYLE));
                 DWORD ex_style = static_cast<DWORD>(GetWindowLongPtrW(hwnd, GWL_EXSTYLE));
                 AdjustWindowRectEx(&adj, style, FALSE, ex_style);
@@ -2471,6 +2580,12 @@ public:
                     case kIdGhConfig:
                         open_github_config_dialog();
                         break;
+                    case kIdClientCheck:
+                        check_official_client(true);
+                        return 0;
+                    case kIdClientUpdate:
+                        run_official_client_update();
+                        return 0;
                     case kIdGhSync:
                         trigger_manual_github_sync();
                         break;
@@ -2556,6 +2671,20 @@ public:
             case kWmActionDone:
                 on_action_done(reinterpret_cast<ActionPayload*>(lp));
                 return 0;
+            case kWmClientCheckDone:
+                if (!checking_client) return 0;
+                client_check_thread.join();
+                checking_client = false;
+                apply_client_report(client_check_result);
+                if (wp && active_action_label.empty() && !is_syncing_github) {
+                    command_log = "$ node install.mjs update-client --check-only (exit " +
+                        std::to_string(client_check_result.exit_code) + ")\n" +
+                        client_check_result.stdout_text + client_check_result.stderr_text;
+                    refresh_log_box();
+                }
+                sync_controls_state();
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
             case kWmSyncDone:
                 on_sync_done(reinterpret_cast<SyncPayload*>(lp));
                 return 0;
@@ -2639,7 +2768,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
     RECT wr{
         0, 0,
         static_cast<LONG>(std::lround(810 * init_scale)),
-        static_cast<LONG>(std::lround(568 * init_scale))
+        static_cast<LONG>(std::lround(656 * init_scale))
     };
     DWORD style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
     AdjustWindowRectEx(&wr, style, FALSE, 0);

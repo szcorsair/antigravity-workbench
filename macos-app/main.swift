@@ -99,6 +99,13 @@ struct GithubSyncStatus: Decodable {
     let lastError: String?
 }
 
+struct ClientUpdateReport: Decodable {
+    let ok: Bool
+    let status, currentVersion, latestVersion, afterVersion: String?
+    let updateAvailable, isSameVersion, updated, relaunchOk: Bool?
+    let reason, error, hint: String?
+}
+
 struct SyncCommandReport: Decodable {
     let ok: Bool?
     let status: String?
@@ -154,6 +161,13 @@ final class WorkbenchController: ObservableObject {
     @Published var showLogs = false
     @Published var selectedLogTab: LogTab = .command
     @Published var lastUpdatedText = "--:--:--"
+
+    @Published var isCheckingClientUpdate = false
+    @Published var officialLatestVersion: String?
+    @Published var officialUpdateAvailable = false
+    @Published var officialUpdateNote = "尚未检查官网版本"
+    @Published var officialUpdateError: String?
+    @Published var lastOfficialCheckAt: String?
 
     // GitHub sync state
     @Published var githubRepo: String
@@ -220,6 +234,7 @@ final class WorkbenchController: ObservableObject {
         self.nodePath = Self.resolveNodeExecutable()
         self.needsBootstrap = !fm.fileExists(atPath: (resolvedWorkspace as NSString).appendingPathComponent("install.mjs"))
 
+        if !needsBootstrap { checkOfficialClientUpdate(manual: false) }
         startAutoRefreshTimer()
         restartGithubAutoUpdateTimer()
 
@@ -585,6 +600,74 @@ final class WorkbenchController: ObservableObject {
         }
     }
 
+    func checkOfficialClientUpdate(manual: Bool) {
+        guard !needsBootstrap, !isCheckingClientUpdate, activeActionLabel == nil, !isSyncingGithub else { return }
+        guard let node = nodePath else {
+            officialUpdateError = "未找到可用的 Node.js"
+            return
+        }
+        isCheckingClientUpdate = true
+        let workspace = workspacePath
+        Task {
+            defer { isCheckingClientUpdate = false }
+            let res = await Self.runProcess(executable: node, arguments: ["install.mjs", "update-client", "--check-only"], cwd: workspace)
+            guard workspace == workspacePath else { return }
+            applyOfficialReport(res)
+            if manual && activeActionLabel == nil && !isSyncingGithub {
+                commandLog = "[\(Self.currentHms())] $ node install.mjs update-client --check-only (exit \(res.exitCode))\n\(res.stdout)\(res.stderr)"
+            }
+        }
+    }
+
+    private func applyOfficialReport(_ res: CommandExecResult) {
+        lastOfficialCheckAt = Self.currentHms()
+        officialLatestVersion = nil
+        officialUpdateAvailable = false
+        let result = try? JSONDecoder().decode(ClientUpdateReport.self, from: Data(res.stdout.utf8))
+        guard let r = result, res.exitCode == 0, r.ok, let latest = r.latestVersion else {
+            officialUpdateError = result?.error ?? result?.hint ?? result?.reason ??
+                (res.stderr.isEmpty ? "无法解析官方客户端更新结果" : res.stderr)
+            return
+        }
+        officialUpdateError = nil
+        officialLatestVersion = latest
+        officialUpdateAvailable = r.updateAvailable == true
+        let local = (r.afterVersion ?? r.currentVersion).map { "本机 v\($0)" } ??
+            (r.status == "not_installed" ? "本机未安装" : "本机版本未知")
+        if officialUpdateAvailable {
+            officialUpdateNote = "发现官网新版本 v\(latest)（\(local)）"
+        } else {
+            officialUpdateNote = "\(local) · 官网最新 v\(latest)"
+            if r.updated == true {
+                officialUpdateNote += r.relaunchOk == false ? "（已安装，CDP 重启失败）" : "（已安装）"
+            } else if r.isSameVersion == true {
+                officialUpdateNote += "（已是最新）"
+            }
+        }
+    }
+
+    func runOfficialClientUpdate(reinstall: Bool = false, force: Bool = false) {
+        guard !needsBootstrap, !isCheckingClientUpdate, activeActionLabel == nil, !isSyncingGithub else { return }
+        if !officialUpdateAvailable, !reinstall, !force, let latest = officialLatestVersion {
+            if confirmDialog(title: "官方客户端更新", message: "本机已是官网最新版本 v\(latest)，是否重新下载并覆盖安装？", confirmTitle: "覆盖安装") {
+                runOfficialClientUpdate(reinstall: true)
+            }
+            return
+        }
+        Task {
+            guard activeActionLabel == nil, !isSyncingGithub, !isCheckingClientUpdate else { return }
+            var args = ["update-client"]
+            if reinstall { args.append("--reinstall") }
+            if force { args.append("--force") }
+            let res = await executeCliAction(label: "正在更新官方客户端…", subcommandArgs: args)
+            applyOfficialReport(res)
+            if !force, res.exitCode == 2, (res.stdout + res.stderr).contains("active_conversation_detected"),
+               confirmDialog(title: "检测到活跃对话", message: "更新可能中断正在生成的回复，是否强制更新？", confirmTitle: "强制更新") {
+                runOfficialClientUpdate(reinstall: reinstall, force: true)
+            }
+        }
+    }
+
     func runDeploy() {
         if needsBootstrap {
             triggerManualGithubSync(force: false)
@@ -685,9 +768,8 @@ final class WorkbenchController: ObservableObject {
             combined += "[stderr]\n" + res.stderr.trimmingCharacters(in: .whitespacesAndNewlines) + "\n"
         }
         commandLog = combined
-        activeActionLabel = nil
-
         await refreshStatus()
+        activeActionLabel = nil
         return res
     }
 
@@ -945,6 +1027,7 @@ struct DashboardView: View {
             headerBanner
             cardsGrid
             githubSyncStrip
+            clientUpdateStrip
             actionToolbar
             if vm.showLogs {
                 logDrawer
@@ -952,7 +1035,7 @@ struct DashboardView: View {
             footerBar
         }
         .padding(18)
-        .frame(minWidth: 760, minHeight: vm.showLogs ? 690 : 510)
+        .frame(minWidth: 760, minHeight: vm.showLogs ? 760 : 580)
         .sheet(isPresented: $vm.showGithubConfigSheet) {
             GithubConfigSheet(vm: vm)
         }
@@ -1209,6 +1292,36 @@ struct DashboardView: View {
         )
     }
 
+    private var clientUpdateStrip: some View {
+        let color: Color = vm.officialUpdateError == nil ? .accentColor : .orange
+        let subtitle = vm.needsBootstrap ? "请先从 GitHub 拉取源码" :
+            (vm.isCheckingClientUpdate ? "正在检查官网版本…" : vm.officialUpdateError ?? vm.officialUpdateNote)
+        return HStack(spacing: 10) {
+            Image(systemName: "arrow.down.circle")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundColor(color)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("官方客户端更新").font(.system(size: 12.5, weight: .semibold))
+                Text(subtitle).font(.system(size: 11)).lineLimit(1)
+                    .foregroundColor(vm.officialUpdateError == nil ? Color.secondary : .orange)
+                    .help(subtitle)
+            }
+            Spacer()
+            Button("检查官网") { vm.checkOfficialClientUpdate(manual: true) }
+                .help(vm.lastOfficialCheckAt.map { "上次检查 \($0)" } ?? "检查官网版本")
+            if vm.officialUpdateAvailable, let latest = vm.officialLatestVersion {
+                Button("更新至 v\(latest)") { vm.runOfficialClientUpdate() }.buttonStyle(.borderedProminent)
+            } else {
+                Button("更新官方客户端") { vm.runOfficialClientUpdate() }
+            }
+        }
+        .disabled(vm.needsBootstrap || vm.isCheckingClientUpdate || vm.activeActionLabel != nil || vm.isSyncingGithub)
+        .padding(.horizontal, 13)
+        .padding(.vertical, 10)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Color(nsColor: .controlBackgroundColor)))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(color.opacity(0.28), lineWidth: 1))
+    }
+
     private var githubStripSubtitle: String {
         if vm.isSyncingGithub {
             return "正在向 GitHub 检查最新提交并同步核心功能（保留本机分类卡）…"
@@ -1334,6 +1447,7 @@ struct DashboardView: View {
                 vm.chooseWorkspaceDirectory()
             }
             .controlSize(.mini)
+            .disabled(vm.activeActionLabel != nil || vm.isSyncingGithub)
 
             Button("打开源码") {
                 vm.openInFinder(vm.workspacePath)

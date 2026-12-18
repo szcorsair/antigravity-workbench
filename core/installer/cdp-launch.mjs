@@ -74,7 +74,7 @@ export function findWindowsAntigravityExecutables({
   return found;
 }
 
-export function readHostVersionAndProcesses(channel = 'auto') {
+export function readHostVersionAndProcesses(channel = 'auto', preferredAppPath) {
   const home = os.homedir();
   const allowStable = channel !== 'insiders';
   const allowInsiders = channel !== 'stable';
@@ -84,31 +84,6 @@ export function readHostVersionAndProcesses(channel = 'auto') {
   let detectedExe = '';
 
   if (process.platform === 'darwin') {
-    const appCandidates =
-      channel === 'insiders'
-        ? [
-            '/Applications/Antigravity - Insiders.app',
-            path.join(home, 'Applications', 'Antigravity - Insiders.app')
-          ]
-        : [
-            '/Applications/Antigravity.app',
-            path.join(home, 'Applications', 'Antigravity.app'),
-            '/Applications/Antigravity - Insiders.app',
-            path.join(home, 'Applications', 'Antigravity - Insiders.app')
-          ];
-    for (const appBundle of appCandidates) {
-      const infoPlist = path.join(appBundle, 'Contents', 'Info.plist');
-      if (!fs.existsSync(infoPlist)) continue;
-      try {
-        const xml = fs.readFileSync(infoPlist, 'utf8');
-        const m = xml.match(/<key>CFBundleShortVersionString<\/key>\s*<string>([^<]+)<\/string>/);
-        if (m && m[1]) {
-          appVersion = m[1].trim();
-          break;
-        }
-      } catch {}
-    }
-
     const launcherApp =
       channel === 'insiders'
         ? path.join(home, 'Applications', 'Antigravity - Insiders (Workbench Theme).app')
@@ -144,6 +119,27 @@ export function readHostVersionAndProcesses(channel = 'auto') {
         });
       }
     }
+
+    const appCandidates = [];
+    if (allowStable) appCandidates.push('/Applications/Antigravity.app', path.join(home, 'Applications/Antigravity.app'));
+    if (allowInsiders) appCandidates.push('/Applications/Antigravity - Insiders.app', path.join(home, 'Applications/Antigravity - Insiders.app'));
+    const preferred = preferredAppPath ?? runningProcesses[0]?.appPath;
+    if (channel === 'stable' && appCandidates.includes(preferred)) {
+      appCandidates.splice(appCandidates.indexOf(preferred), 1);
+      appCandidates.unshift(preferred);
+    }
+    for (const appBundle of appCandidates) {
+      const infoPlist = path.join(appBundle, 'Contents', 'Info.plist');
+      if (!fs.existsSync(infoPlist)) continue;
+      try {
+        const xml = fs.readFileSync(infoPlist, 'utf8');
+        const m = xml.match(/<key>CFBundleShortVersionString<\/key>\s*<string>([^<]+)<\/string>/);
+        if (m && m[1]) {
+          appVersion = m[1].trim();
+          break;
+        }
+      } catch {}
+    }
   } else if (process.platform === 'win32') {
     const existingExe = findWindowsAntigravityExecutables({ channel, home })[0] || '';
     const psProbe = [
@@ -154,6 +150,7 @@ export function readHostVersionAndProcesses(channel = 'auto') {
       `$now = [DateTime]::UtcNow`,
       `$detectedExe = '${existingExe.replace(/'/g, "''")}'`,
       `$procs = @(Get-CimInstance Win32_Process -Filter "Name = 'Antigravity.exe' OR Name = 'Antigravity - Insiders.exe'" | Where-Object { $_.CommandLine -notmatch '--type=|--crashpad|--utility-sub-type=|--import=|sidecar_sdk|--ms-enable-electron-run-as-node' } | ForEach-Object { $age = if ($_.CreationDate) { [Math]::Max(0, [int][Math]::Round(($now - ([DateTime]$_.CreationDate).ToUniversalTime()).TotalSeconds)) } else { 999999 }; @{ pid = [int]$_.ProcessId; name = [string]$_.Name; exe = [string]$_.ExecutablePath; cmd = [string]$_.CommandLine; elapsedSec = $age } })`,
+      `$procs = @($procs | Where-Object { ($allowStable -and $_.name -eq 'Antigravity.exe') -or ($allowInsiders -and $_.name -eq 'Antigravity - Insiders.exe') })`,
       `if (-not $detectedExe -and $procs.Count -gt 0 -and $procs[0].exe -and (Test-Path -LiteralPath $procs[0].exe)) { $detectedExe = [string]$procs[0].exe }`,
       `$lnkOk = $false`,
       `$wsh = New-Object -ComObject WScript.Shell`,
@@ -567,7 +564,67 @@ export function hasRecentActiveConversationWal(channel = 'auto', windowSec = 15)
   return activeFiles;
 }
 
+export function stopForCdpRelaunch(channel, procsToStop) {
+  try {
+    const prevGuard = fs.existsSync(CDP_RELAUNCH_GUARD_FILE)
+      ? JSON.parse(stripUtf8Bom(fs.readFileSync(CDP_RELAUNCH_GUARD_FILE, 'utf8')))
+      : {};
+    const prevHandled = Array.isArray(prevGuard.handledPids) ? prevGuard.handledPids : [];
+    fs.writeFileSync(
+      CDP_RELAUNCH_GUARD_FILE,
+      JSON.stringify(
+        {
+          lastRelaunchAtMs: Date.now(),
+          lastChannel: channel,
+          reason: 'manual-cli-relaunch',
+          handledPids: Array.from(new Set([...prevHandled.slice(-15), ...procsToStop.map((p) => p.pid)]))
+        },
+        null,
+        2
+      ) + '\n',
+      'utf8'
+    );
+  } catch (error) {
+    throw new Error('无法写入 CDP 重启保护文件', { cause: error });
+  }
+
+  for (const p of procsToStop) {
+    if (process.platform === 'win32') {
+      const safePid = Number(p.pid);
+      if (Number.isInteger(safePid) && safePid > 0) {
+        const stopPs = `$gp = Get-Process -Id ${safePid} -ErrorAction SilentlyContinue; if ($gp -and $gp.ProcessName -in @('Antigravity','Antigravity - Insiders')) { [void]$gp.CloseMainWindow(); if (-not $gp.WaitForExit(1800)) { Stop-Process -InputObject $gp -Force; [void]$gp.WaitForExit(2000) } }`;
+        spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', stopPs], {
+          windowsHide: true,
+          stdio: 'ignore',
+          timeout: 5000
+        });
+      }
+    }
+    if (process.platform !== 'win32' && isPidAlive(p.pid)) {
+      try {
+        process.kill(p.pid, 'SIGTERM');
+      } catch (error) {
+        if (error.code !== 'ESRCH') throw error;
+      }
+      for (let i = 0; i < 35 && isPidAlive(p.pid); i++) sleepSync(100);
+    }
+    if (isPidAlive(p.pid) && process.platform !== 'win32') {
+      try {
+        process.kill(p.pid, 'SIGKILL');
+      } catch (error) {
+        if (error.code !== 'ESRCH') throw error;
+      }
+      for (let i = 0; i < 15 && isPidAlive(p.pid); i++) sleepSync(80);
+    }
+  }
+
+  // Wait briefly for Electron SingletonLock release before launching with --remote-debugging-port=0
+  sleepSync(250);
+  if (procsToStop.some(p => isPidAlive(p.pid))) throw new Error('Antigravity 仍在运行');
+}
+
 export async function relaunchAntigravityWithCdp({
+  preferredAppPath,
   channel = 'auto',
   force = false,
   targetDir,
@@ -595,35 +652,14 @@ export async function relaunchAntigravityWithCdp({
     }
   }
 
-  try {
-    const prevGuard = fs.existsSync(CDP_RELAUNCH_GUARD_FILE)
-      ? JSON.parse(stripUtf8Bom(fs.readFileSync(CDP_RELAUNCH_GUARD_FILE, 'utf8')))
-      : {};
-    const prevHandled = Array.isArray(prevGuard.handledPids) ? prevGuard.handledPids : [];
-    fs.writeFileSync(
-      CDP_RELAUNCH_GUARD_FILE,
-      JSON.stringify(
-        {
-          lastRelaunchAtMs: Date.now(),
-          lastChannel: channel,
-          reason: 'manual-cli-relaunch',
-          handledPids: Array.from(new Set([...prevHandled.slice(-15), ...procsToStop.map((p) => p.pid)]))
-        },
-        null,
-        2
-      ) + '\n',
-      'utf8'
-    );
-  } catch {}
-
   let launchTarget = procsToStop[0] || null;
   if (!launchTarget) {
     if (process.platform === 'darwin') {
       const appPath =
         channel === 'insiders'
           ? '/Applications/Antigravity - Insiders.app'
-          : ['/Applications/Antigravity.app', path.join(home, 'Applications/Antigravity.app')].find((p) =>
-              fs.existsSync(p)
+          : [preferredAppPath, '/Applications/Antigravity.app', path.join(home, 'Applications/Antigravity.app')].find((p) =>
+              p && isTrustedMacAppPath(p, home)
             ) || '/Applications/Antigravity.app';
       launchTarget = { channel: channel === 'insiders' ? 'insiders' : 'stable', appPath, exePath: '' };
     } else if (process.platform === 'win32') {
@@ -641,34 +677,11 @@ export async function relaunchAntigravityWithCdp({
     }
   }
 
-  for (const p of procsToStop) {
-    if (process.platform === 'win32') {
-      const safePid = Number(p.pid);
-      if (Number.isInteger(safePid) && safePid > 0) {
-        const stopPs = `$gp = Get-Process -Id ${safePid} -ErrorAction SilentlyContinue; if ($gp) { [void]$gp.CloseMainWindow(); if (-not $gp.WaitForExit(1800)) { Stop-Process -Id ${safePid} -Force -ErrorAction SilentlyContinue } }`;
-        spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', stopPs], {
-          windowsHide: true,
-          stdio: 'ignore',
-          timeout: 5000
-        });
-      }
-    }
-    if (isPidAlive(p.pid)) {
-      try {
-        process.kill(p.pid, 'SIGTERM');
-      } catch {}
-      for (let i = 0; i < 35 && isPidAlive(p.pid); i++) sleepSync(100);
-    }
-    if (isPidAlive(p.pid) && process.platform !== 'win32') {
-      try {
-        process.kill(p.pid, 'SIGKILL');
-      } catch {}
-      for (let i = 0; i < 15 && isPidAlive(p.pid); i++) sleepSync(80);
-    }
+  try {
+    stopForCdpRelaunch(channel, procsToStop);
+  } catch (error) {
+    return { exitCode: 1, payload: { ok: false, reason: 'stop_failed', error: error.message } };
   }
-
-  // Wait briefly for Electron SingletonLock release before launching with --remote-debugging-port=0
-  sleepSync(250);
 
   if (process.platform === 'darwin' && launchTarget.appPath && isTrustedMacAppPath(launchTarget.appPath, home)) {
     spawnSync('/usr/bin/open', ['-a', launchTarget.appPath, '--args', '--remote-debugging-port=0'], {

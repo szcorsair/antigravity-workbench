@@ -614,6 +614,46 @@ inline bool parse_status_report(const std::string& raw_json, StatusReport& out, 
     return true;
 }
 
+struct ClientUpdateReport {
+    bool ok = false;
+    std::optional<std::string> status, current_version, latest_version, after_version;
+    std::optional<bool> update_available, is_same_version, updated, relaunch_ok;
+    std::optional<std::string> reason, error, hint;
+};
+
+inline bool parse_client_update_report(const std::string& raw_json, ClientUpdateReport& out, std::string& err) {
+    JsonValue root;
+    JsonParser parser(raw_json);
+    if (!parser.parse(root, err)) return false;
+    const auto* ok = root.get("ok");
+    if (!ok || !ok->is_bool()) {
+        err = "update-client 缺少布尔字段 ok";
+        return false;
+    }
+    auto string_field = [&](const char* key) {
+        const auto* v = root.get(key);
+        return v ? v->as_opt_string() : std::nullopt;
+    };
+    auto bool_field = [&](const char* key) -> std::optional<bool> {
+        const auto* v = root.get(key);
+        if (!v || !v->is_bool()) return std::nullopt;
+        return v->bool_val;
+    };
+    out.ok = ok->bool_val;
+    out.status = string_field("status");
+    out.current_version = string_field("currentVersion");
+    out.latest_version = string_field("latestVersion");
+    out.after_version = string_field("afterVersion");
+    out.update_available = bool_field("updateAvailable");
+    out.is_same_version = bool_field("isSameVersion");
+    out.updated = bool_field("updated");
+    out.relaunch_ok = bool_field("relaunchOk");
+    out.reason = string_field("reason");
+    out.error = string_field("error");
+    out.hint = string_field("hint");
+    return true;
+}
+
 inline bool parse_sync_report(const std::string& raw_json, SyncCommandReport& out, std::string& err) {
     JsonValue root;
     JsonParser parser(raw_json);
@@ -889,6 +929,9 @@ struct DashboardLayout {
     Rect gh_auto_update_chk;
     Rect gh_config_btn;
     Rect gh_sync_btn;
+    Rect client_update_strip;
+    Rect client_check_btn;
+    Rect client_update_btn;
 
     Rect btn_deploy;
     Rect btn_relaunch;
@@ -979,6 +1022,12 @@ inline DashboardLayout compute_dashboard_layout(
     L.gh_config_btn = {gx - gh_cfg_w, gh_btn_y, gh_cfg_w, gh_btn_h}; gx -= gh_cfg_w + sc(10);
     L.gh_auto_update_chk = {gx - gh_chk_w, L.github_strip.y + (gh_h - gh_chk_h) / 2, gh_chk_w, gh_chk_h};
     y = L.github_strip.bottom() + gap;
+
+    L.client_update_strip = {pad, y, content_w, gh_h};
+    const int client_btn_y = y + (gh_h - gh_btn_h) / 2;
+    L.client_update_btn = {L.client_update_strip.right() - sc(12) - gh_sync_w, client_btn_y, gh_sync_w, gh_btn_h};
+    L.client_check_btn = {L.client_update_btn.x - sc(8) - sc(88), client_btn_y, sc(88), gh_btn_h};
+    y = L.client_update_strip.bottom() + gap;
 
     // 3. Action Toolbar (5 buttons: 3 left, 2 right)
     const int act_h = sc(36);

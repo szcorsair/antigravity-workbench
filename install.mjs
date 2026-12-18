@@ -6,6 +6,7 @@
  *   node install.mjs status       [--channel auto|stable|insiders] [--target-dir <dir>]
  *   node install.mjs sync         [--repo owner/repo] [--branch main] [--workspace <dir>] [--target-dir <dir>] [--check-only] [--force] [--no-deploy] [--allow-git-workspace]
  *   node install.mjs install      [--channel auto|stable|insiders] [--preset codex-pure-white|codex-dark] [--only <features>] [--without <features>] [--minimal] [--with-launcher] [--target-dir <dir>] [--sync-user]
+ *   node install.mjs update-client [--check-only] [--reinstall] [--force] [--target-dir <dir>]
  *   node install.mjs relaunch     [--channel auto|stable|insiders] [--force] [--target-dir <dir>]
  *   node install.mjs doctor       [--channel auto|stable|insiders] [--target-dir <dir>]
  *   node install.mjs verify       [--safe-mode] [--channel auto|stable|insiders] [--target-dir <dir>]
@@ -34,6 +35,7 @@ import {
   compareWorkspaceWithTarget,
   buildDistZip
 } from './core/installer/manifest.mjs';
+import { updateOfficialClient } from './core/installer/client-update.mjs';
 import { detectEnvironment, inspectLiveWindow } from './core/installer/env.mjs';
 import {
   ensureCdpLaunchers,
@@ -640,6 +642,19 @@ switch (subcommand) {
   case 'install':
     await runInstall();
     break;
+  case 'update-client': {
+    const { exitCode, payload } = await updateOfficialClient({
+      checkOnly: hasFlag('--check-only'),
+      reinstall: hasFlag('--reinstall'),
+      force: hasFlag('--force'),
+      targetDir: path.resolve(getArg('--target-dir', resolveDefaultTargetDir())),
+      detectEnvironment,
+      inspectLiveWindow
+    });
+    console.log(JSON.stringify(payload));
+    process.exitCode = exitCode;
+    break;
+  }
   case 'relaunch':
     await runRelaunch();
     break;
@@ -669,6 +684,7 @@ switch (subcommand) {
   node install.mjs status         [--channel auto|stable|insiders] [--target-dir <dir>]
   node install.mjs sync           [--repo owner/repo] [--branch main] [--workspace <dir>] [--target-dir <dir>] [--check-only] [--force] [--no-deploy] [--allow-git-workspace]
   node install.mjs install        [--channel auto|stable|insiders] [--preset codex-pure-white|codex-dark] [--only theme,i18n,metrics,fixes,suggest,analytics] [--without <list>] [--minimal] [--with-launcher] [--target-dir <dir>] [--sync-user]
+  node install.mjs update-client [--check-only] [--reinstall] [--force] [--target-dir <dir>]
   node install.mjs relaunch       [--channel auto|stable|insiders] [--force]
   node install.mjs doctor         [--channel auto|stable|insiders]
   node install.mjs verify         [--safe-mode] [--channel auto|stable|insiders]
