@@ -163,15 +163,19 @@ function fixture({ version = '2.41.10', active = false, body = () => new Respons
     assert.equal(url, downloads[deps.platformKey]);
     return body();
   };
-  return { calls, update: options => updateOfficialClient({ fetchImpl, ...options }, deps) };
+  const progress = [];
+  return { calls, progress, update: options => updateOfficialClient({
+    fetchImpl, onProgress: line => progress.push(line), ...options
+  }, deps) };
 }
 
 test('check-only, failed check and up-to-date never download or stop processes', async () => {
-  const { calls, update } = fixture({ version: '2.42.0' });
+  const { calls, progress, update } = fixture({ version: '2.42.0' });
   assert.equal((await update({ checkOnly: true, force: true })).exitCode, 0);
   assert.equal((await update()).payload.updated, false);
   assert.equal((await update({ fetchImpl: async () => { throw new Error('offline'); } })).exitCode, 1);
   assert.deepEqual(calls, ['check', 'check']);
+  assert.deepEqual(progress, Array(3).fill('[步骤 1/5] 正在检查官网最新版本…'));
 });
 
 test('active conversation blocks update and reinstall before download', async () => {
@@ -187,11 +191,18 @@ test('active conversation blocks update and reinstall before download', async ()
 });
 
 test('force skips WAL, verifies signature, waits for NSIS, relaunches and reads back version', async () => {
-  const { calls, update } = fixture({ active: true });
+  const { calls, progress, update } = fixture({ active: true });
   const r = await update({ force: true, targetDir: 'mock' });
   assert.equal(r.exitCode, 0);
   assert.equal(r.payload.afterVersion, '2.42.0');
   assert.equal(r.payload.relaunchOk, true);
+  assert.deepEqual(progress.map(line => line.split(']')[0] + ']'), [
+    '[步骤 1/5]', '[步骤 2/5]', '[下载进度]', '[步骤 3/5]', '[步骤 4/5]', '[步骤 5/5]', '[完成]'
+  ]);
+  assert.equal(progress[1], '[步骤 2/5] 正在下载官方安装包 v2.42.0…');
+  assert.match(progress[2], /^\[下载进度\] 已下载 [\d.]+ MB \([\d.]+ MB\/s\)$/);
+  assert.match(progress[4], /静默安装/);
+  assert.equal(progress.at(-1), '[完成] 官方客户端 v2.42.0 已就绪');
   assert.deepEqual(r.payload.live, { reachable: true });
   assert.deepEqual(calls, ['check', 'download', 'signed', 'stop', 'installed', 2500, 'relaunch']);
 });
@@ -199,8 +210,9 @@ test('force skips WAL, verifies signature, waits for NSIS, relaunches and reads 
 test('reject empty, truncated and untrusted final responses before executing installer', async () => {
   for (const body of [() => new Response(''), () => new Response('mock', { headers: { 'Content-Length': '7' } }),
     () => Object.defineProperty(new Response('mock'), 'url', { value: 'https://evil.example/a.exe' })]) {
-    const { calls, update } = fixture({ body });
+    const { calls, progress, update } = fixture({ body });
     assert.equal((await update()).payload.code, 'download_failed');
+    assert.equal(progress.some(line => line.includes('100%')), false);
     assert.deepEqual(calls, ['check', 'wal', 'download']);
   }
 });
@@ -240,16 +252,51 @@ test('Mac verifies before stop, restores backup on failed swap and always detach
       if (args[0] === '-dv') return failure === 'signature' ? 'wrong' :
         'TeamIdentifier=EQHXZ8M8AV\nAuthority=Developer ID Application: Google LLC (EQHXZ8M8AV)';
     };
-    const { calls, update } = fixture({ overrides: { platformKey: 'darwin-arm64', disk, execute } });
+    const { calls, progress, update } = fixture({ overrides: { platformKey: 'darwin-arm64', disk, execute } });
     const r = await update();
     assert.equal(r.exitCode, failure ? 1 : 0);
     assert.equal(detached, true);
+    assert.equal(progress.some(line => line.includes('替换安装')), !['bundle', 'signature'].includes(failure));
+    assert.equal(progress.some(line => line.startsWith('[步骤 5/5]')), false);
     assert.equal(fs.existsSync(path.dirname(file)), false);
     assert.equal(calls.includes('stop'), !['bundle', 'signature'].includes(failure));
     if (failure === 'rename') assert.equal(r.payload.error, 'rename failed');
     if (failure === 'rename') assert.deepEqual(moves[2], [...moves[0]].reverse());
     if (!failure) assert.equal(moves[1][1], moves[0][0]);
   }
+});
+
+test('CLI streams sized download to stderr and keeps stdout a single JSON on signature failure', () => {
+  const mock = `
+    import child from 'node:child_process';
+    import { syncBuiltinESMExports } from 'node:module';
+    process.env.TEMP = (await import('node:os')).tmpdir();
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    child.spawnSync = (_, args) => args.at(-1).includes('Get-AuthenticodeSignature')
+      ? { status: 1, stderr: 'mock signature failure' }
+      : { status: 0, stdout: JSON.stringify({ appVersion: '2.41.10', procs: [] }) };
+    syncBuiltinESMExports();
+    globalThis.fetch = async url => url === ${JSON.stringify(page)}
+      ? new Response(${JSON.stringify(html)})
+      : new Response(new ReadableStream({
+          start(controller) {
+            controller.enqueue(new Uint8Array(524288));
+            controller.enqueue(new Uint8Array(524288));
+            controller.close();
+          }
+        }), { headers: { 'Content-Length': '1048576' } });
+  `;
+  const r = spawnSync(process.execPath, ['--import', 'data:text/javascript,' + encodeURIComponent(mock),
+    'install.mjs', 'update-client'], { encoding: 'utf8' });
+  assert.equal(r.status, 1, r.stderr);
+  assert.equal(JSON.parse(r.stdout).code, 'install_failed', r.stdout);
+  const lines = r.stderr.split(/\r?\n/).filter(line => line.startsWith('['));
+  assert.match(lines[0], /^\[步骤 1\/5\]/);
+  assert.equal(lines[1], '[步骤 2/5] 正在下载官方安装包 v2.42.0（约 1.00 MB）…');
+  assert.match(lines[2], /^\[下载进度\] 50% · 0\.50 \/ 1\.00 MB \(\d+\.\d+ MB\/s\)$/);
+  assert.match(lines[3], /^\[下载进度\] 100% · 1\.00 \/ 1\.00 MB \(\d+\.\d+ MB\/s\)$/);
+  assert.match(lines[4], /^\[步骤 3\/5\]/);
+  assert.equal(lines.length, 5);
 });
 
 test('CLI check-only emits one JSON document and forwards failure exit code', () => {

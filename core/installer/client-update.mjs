@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
@@ -141,9 +142,16 @@ export async function checkOfficialClientUpdate({
   }
 }
 
-async function download(url, file, fetchImpl) {
+function emitProgress(msg) {
+  process.stderr.write(msg + '\n');
+}
+
+function mb(bytes) {
+  return (bytes / 1024 ** 2).toFixed(2);
+}
+
+async function download(url, file, fetchImpl, version, onProgress) {
   if (!isTrustedOfficialInstallerUrl(url)) throw new Error('安装包地址不受信任');
-  console.error('正在下载官方安装包', url);
   const signal = AbortSignal.timeout(600000);
   let res = await fetchImpl(url, { redirect: 'manual', signal });
   // 逐跳验证，避免先访问白名单外的目标再拒绝响应。
@@ -158,11 +166,37 @@ async function download(url, file, fetchImpl) {
   if (!res.ok || !res.body) throw new Error(`安装包下载失败 HTTP ${res.status}`);
   if (res.url && !isTrustedOfficialInstallerUrl(res.url)) throw new Error('重定向地址不受信任');
   const expected = res.headers.get('content-length');
+  const total = Number(expected);
+  const size = total > 0 ? `（约 ${mb(total)} MB）` : '';
+  onProgress(`[步骤 2/5] 正在下载官方安装包 v${version}${size}…`);
+  const started = performance.now();
+  let done = 0;
+  let lastTime = started;
+  let lastPct = 0;
+  function report(final) {
+    const now = performance.now();
+    const pct = total > 0 ? Math.floor(done * 100 / total) : 0;
+    // 写入完成并核对文件长度后才能报告 100%。
+    if (!final && (pct >= 100 || (pct - lastPct < 5 && now - lastTime < 1000))) return;
+    const speed = mb(done * 1000 / Math.max(1, now - started));
+    const amount = total > 0 ? `${pct}% · ${mb(done)} / ${mb(total)} MB` : `已下载 ${mb(done)} MB`;
+    onProgress(`[下载进度] ${amount} (${speed} MB/s)`);
+    lastTime = now;
+    lastPct = pct;
+  }
+  const progressStream = new Transform({
+    transform(chunk, encoding, callback) {
+      done += chunk.length;
+      report(false);
+      callback(null, chunk);
+    }
+  });
   const output = fs.createWriteStream(file, { flags: 'wx', mode: 0o600 });
-  await pipeline(res.body, output);
-  if (!output.bytesWritten || (expected !== null && Number(expected) !== output.bytesWritten)) {
+  await pipeline(res.body, progressStream, output);
+  if (!output.bytesWritten || (expected !== null && total !== output.bytesWritten)) {
     throw new Error('安装包为空或下载不完整');
   }
+  report(true);
 }
 
 function run(command, args, input) {
@@ -172,7 +206,7 @@ function run(command, args, input) {
   return args[0] === '-dv' ? result.stderr + result.stdout : result.stdout;
 }
 
-function installMac(file, prepare, { execute, disk }) {
+function installMac(file, prepare, { execute, disk, announceSignatureCheck }) {
   const plist = execute('/usr/bin/hdiutil', ['attach', '-nobrowse', '-readonly', '-plist', file]);
   let device = plist.match(/<string>(\/dev\/disk\d+)<\/string>/)?.[1];
   try {
@@ -181,6 +215,7 @@ function installMac(file, prepare, { execute, disk }) {
     if (!mount) throw new Error('DMG 缺少挂载点');
     device ??= mount;
     const app = path.join(mount, 'Antigravity.app');
+    announceSignatureCheck();
     const id = execute('/usr/bin/plutil', ['-extract', 'CFBundleIdentifier', 'raw', '-o', '-', path.join(app, 'Contents/Info.plist')]);
     if (id.trim() !== GOOGLE_MAC_BUNDLE_ID) throw new Error('Antigravity Bundle ID 不匹配');
     execute('/usr/bin/codesign', ['--verify', '--deep', '--strict', app]);
@@ -227,10 +262,11 @@ function installMac(file, prepare, { execute, disk }) {
   }
 }
 
-async function installWindows(file, prepare, { execute, wait }) {
+async function installWindows(file, prepare, { execute, wait, announceSignatureCheck }) {
   const script = `$ErrorActionPreference = 'Stop'
 $s = Get-AuthenticodeSignature -LiteralPath '${file.replaceAll("'", "''")}'
 if ($s.Status -ne 'Valid' -or $s.SignerCertificate.Subject -notmatch 'Google') { throw 'Invalid Google signature' }`;
+  announceSignatureCheck();
   execute('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script]);
   prepare().shutdown();
   execute(file, ['/S']);
@@ -238,13 +274,15 @@ if ($s.Status -ne 'Valid' -or $s.SignerCertificate.Subject -notmatch 'Google') {
 }
 
 export async function updateOfficialClient({
-  checkOnly = false, reinstall = false, force = false, targetDir, detectEnvironment, inspectLiveWindow, fetchImpl = fetch
+  checkOnly = false, reinstall = false, force = false, targetDir, detectEnvironment, inspectLiveWindow, fetchImpl = fetch,
+  onProgress = emitProgress
 } = {}, {
   platformKey = localPlatform(), readHost = readHostVersionAndProcesses, recentWals = hasRecentActiveConversationWal,
   stop = stopForCdpRelaunch, relaunch = relaunchAntigravityWithCdp, execute = run, disk = fs, wait = delay
 } = {}) {
   let code = 'host_detection_failed';
   try {
+    onProgress('[步骤 1/5] 正在检查官网最新版本…');
     const currentVersion = readHost('stable').appVersion;
     const check = await checkOfficialClientUpdate({ fetchImpl, platformKey, currentVersion });
     if (!check.ok || checkOnly) return { exitCode: check.ok ? 0 : 1, payload: check };
@@ -265,10 +303,16 @@ export async function updateOfficialClient({
     }
 
     const mac = platformKey.startsWith('darwin');
+    const announceSignatureCheck = () => onProgress('[步骤 3/5] 正在校验 Google 官方数字签名…');
     function prepare() {
       const runningProcesses = safeProcesses();
       const target = mac && resolveMacTargetAppPath({ runningProcesses, existsSync: disk.existsSync });
-      return { target, shutdown: () => stop('stable', runningProcesses) };
+      function shutdown() {
+        const action = mac ? '替换安装' : '静默安装';
+        onProgress(`[步骤 4/5] 签名校验通过，正在关闭旧客户端并${action} v${check.latestVersion}…`);
+        stop('stable', runningProcesses);
+      }
+      return { target, shutdown };
     }
 
     safeProcesses();
@@ -277,25 +321,27 @@ export async function updateOfficialClient({
     let preferredAppPath;
     try {
       const file = path.join(tmp, path.basename(check.downloadUrl));
-      await download(check.downloadUrl, file, fetchImpl);
+      await download(check.downloadUrl, file, fetchImpl, check.latestVersion, onProgress);
       code = 'install_failed';
-      if (mac) preferredAppPath = installMac(file, prepare, { execute, disk });
-      else await installWindows(file, prepare, { execute, wait });
+      if (mac) preferredAppPath = installMac(file, prepare, { execute, disk, announceSignatureCheck });
+      else await installWindows(file, prepare, { execute, wait, announceSignatureCheck });
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
 
     let result;
     if (targetDir && disk.existsSync(path.join(targetDir, 'core', 'daemon.mjs'))) {
+      onProgress('[步骤 5/5] 安装完成，正在以 CDP 模式重启客户端并接回增强…');
       try {
         result = await relaunch({ channel: 'stable', force: true, targetDir, detectEnvironment, inspectLiveWindow, preferredAppPath });
       } catch (error) {
-        console.error('CDP 重启失败', error.message);
+        onProgress(`CDP 重启失败 ${error.message}`);
         result = { exitCode: 1, payload: { live: null } };
       }
     }
     code = 'host_detection_failed';
     const afterVersion = readHost('stable', preferredAppPath).appVersion;
+    onProgress(`[完成] 官方客户端 v${afterVersion ?? check.latestVersion} 已就绪`);
     return { exitCode: 0, payload: {
       ok: true, status: 'updated', updated: true, previousVersion: currentVersion,
       latestVersion: check.latestVersion, afterVersion, buildId: check.buildId, platformKey,

@@ -29,6 +29,7 @@
 #include <chrono>
 #include <cstdio>
 #include <ctime>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -62,6 +63,8 @@ constexpr UINT kWmStatusDone = WM_APP + 101;
 constexpr UINT kWmActionDone = WM_APP + 102;
 constexpr UINT kWmClientCheckDone = WM_APP + 104;
 constexpr UINT kWmSyncDone = WM_APP + 103;
+constexpr UINT kWmActionProgress = WM_APP + 105;
+constexpr char kClientUpdateLabel[] = "正在更新官方客户端…";
 
 enum ControlId : int {
     kIdAutoRefresh = 1001,
@@ -402,13 +405,26 @@ struct CommandExecResult {
     std::string stderr_text;
 };
 
-std::string read_pipe_all(HANDLE hPipe) {
+std::string read_pipe_all(HANDLE hPipe, const std::function<void(const std::string&)>& on_line = nullptr) {
     std::string out;
+    size_t start = 0;
+    auto emit = [&](size_t end) {
+        if (end > start && out[end - 1] == '\r') --end;
+        if (end > start) on_line(out.substr(start, end - start));
+    };
     char buf[4096];
     DWORD read_bytes = 0;
     while (ReadFile(hPipe, buf, sizeof(buf), &read_bytes, nullptr) && read_bytes > 0) {
+        const size_t offset = out.size();
         out.append(buf, read_bytes);
+        if (!on_line) continue;
+        for (size_t i = offset; i < out.size(); ++i) {
+            if (out[i] != '\n') continue;
+            emit(i);
+            start = i + 1;
+        }
     }
+    if (on_line) emit(out.size());
     return out;
 }
 
@@ -438,7 +454,8 @@ CommandExecResult run_process_hidden(
     const std::vector<std::string>& args_utf8,
     const std::string& cwd_utf8,
     DWORD timeout_ms = 60000,
-    ActiveProcessGuard* active_proc = nullptr) {
+    ActiveProcessGuard* active_proc = nullptr,
+    std::function<void(const std::string&)> on_stderr_line = nullptr) {
     CommandExecResult result;
 
     SECURITY_ATTRIBUTES sa{};
@@ -504,7 +521,7 @@ CommandExecResult run_process_hidden(
     std::string out_buf;
     std::string err_buf;
     std::thread t_out([&]() { out_buf = read_pipe_all(out_read); });
-    std::thread t_err([&]() { err_buf = read_pipe_all(err_read); });
+    std::thread t_err([&]() { err_buf = read_pipe_all(err_read, on_stderr_line); });
 
     DWORD wait_rc = WaitForSingleObject(pi.hProcess, timeout_ms);
     bool timed_out = (wait_rc == WAIT_TIMEOUT);
@@ -957,6 +974,7 @@ public:
     bool show_self_install_btn = false;
     HANDLE* singleton_mutex_ptr = nullptr;
     std::string active_action_label;
+    std::string active_action_progress;
     std::string command_log =
         "就绪。支持直接从 GitHub 拉取已验证核心源码并热部署（保留每台电脑独立的分类卡与个人开关）。";
     bool auto_refresh = true;
@@ -1741,7 +1759,7 @@ public:
                     MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) return;
             args.push_back("--reinstall");
         }
-        run_cli_action("正在更新官方客户端…", args);
+        run_cli_action(kClientUpdateLabel, args);
     }
 
     void run_cli_action(
@@ -1766,6 +1784,7 @@ public:
             return;
         }
 
+        active_action_progress.clear();
         active_action_label = label;
         selected_log_tab = LogTab::Command;
         if (!show_logs) set_show_logs(true);
@@ -1776,7 +1795,7 @@ public:
             joined += sub_args[i];
         }
         std::string stamp = current_time_hms();
-        command_log = "[" + stamp + "] $ node install.mjs " + joined + "\n正在执行，请稍候…";
+        command_log = "[" + stamp + "] $ node install.mjs " + joined + "\n正在执行，请稍候…\n";
         refresh_log_box();
         sync_controls_state();
         InvalidateRect(hwnd, nullptr, FALSE);
@@ -1797,7 +1816,13 @@ public:
             std::vector<std::string> full_args = {"--disable-warning=ExperimentalWarning", script_copy};
             full_args.insert(full_args.end(), sub_args.begin(), sub_args.end());
             payload->result = run_process_hidden(node_copy, full_args, ws_copy,
-                sub_args.front() == "update-client" ? 600000 : 90000, &active_action_proc);
+                sub_args.front() == "update-client" ? 600000 : 90000, &active_action_proc,
+                [this](const std::string& line) {
+                    auto* progress = new std::string(line);
+                    if (shutting_down.load() || !PostMessageW(hwnd, kWmActionProgress, 0, reinterpret_cast<LPARAM>(progress))) {
+                        delete progress;
+                    }
+                });
 
             if (shutting_down.load() || !PostMessageW(hwnd, kWmActionDone, 0, reinterpret_cast<LPARAM>(payload))) {
                 delete payload;
@@ -1806,6 +1831,7 @@ public:
     }
 
     void on_action_done(ActionPayload* payload) {
+        active_action_progress.clear();
         std::unique_ptr<ActionPayload> guard(payload);
         active_action_label.clear();
         if (!guard) return;
@@ -1835,7 +1861,7 @@ public:
                 MessageBoxW(hwnd, L"更新可能中断正在生成的回复，是否强制更新？", L"检测到活跃对话",
                     MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES) {
                 args.push_back("--force");
-                run_cli_action("正在更新官方客户端…", args);
+                run_cli_action(kClientUpdateLabel, args);
                 return;
             }
         } else if (guard->is_auto_post_bootstrap) {
@@ -2219,6 +2245,9 @@ public:
         BannerSummary banner = compute_banner_summary(
             report, active_action_label, error_message, needs_bootstrap, github_repo, github_branch, is_syncing_github
         );
+        if (!active_action_label.empty() && !active_action_progress.empty()) {
+            banner.subtitle = active_action_progress;
+        }
         Gdiplus::Color dot_col = tone_gdi_color(banner.tone);
         Gdiplus::Color border_col(110, dot_col.GetR(), dot_col.GetG(), dot_col.GetB());
         draw_rounded_box(
@@ -2439,7 +2468,8 @@ public:
         Gdiplus::SolidBrush dot(accent);
         g.FillEllipse(&dot, gdot_x, strip.y + (strip.h - gdot_d) / 2, gdot_d, gdot_d);
         const float width = layout.client_check_btn.x - sc(10) - gh_tx;
-        const std::string subtitle = needs_bootstrap ? "请先从 GitHub 拉取源码" :
+        const std::string subtitle = active_action_label == kClientUpdateLabel && !active_action_progress.empty()
+            ? active_action_progress : needs_bootstrap ? "请先从 GitHub 拉取源码" :
             checking_client ? "正在检查官网版本…" : failed ? official_error : official_note;
         draw_text_line(g, "官方客户端更新", f_val, col_primary, gh_tx, strip.y + sc(7), width, sc(19));
         draw_text_line(g, subtitle, f_hint, failed ? accent : col_secondary, gh_tx, strip.y + sc(28), width, sc(18));
@@ -2668,6 +2698,18 @@ public:
             case kWmStatusDone:
                 on_status_done(reinterpret_cast<StatusPayload*>(lp));
                 return 0;
+            case kWmActionProgress: {
+                std::unique_ptr<std::string> line(reinterpret_cast<std::string*>(lp));
+                active_action_progress = std::move(*line);
+                command_log += active_action_progress + "\n";
+                if (selected_log_tab == LogTab::Command) {
+                    refresh_log_box();
+                    SendMessageW(hLogEdit, EM_SETSEL, GetWindowTextLengthW(hLogEdit), -1);
+                    SendMessageW(hLogEdit, EM_SCROLLCARET, 0, 0);
+                }
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
             case kWmActionDone:
                 on_action_done(reinterpret_cast<ActionPayload*>(lp));
                 return 0;
@@ -2693,6 +2735,10 @@ public:
                 KillTimer(hwnd, kTimerGithubSync);
                 KillTimer(hwnd, kTimerStartupSync);
                 stop_workers();
+                MSG pending;
+                while (PeekMessageW(&pending, hwnd, kWmActionProgress, kWmActionProgress, PM_REMOVE)) {
+                    delete reinterpret_cast<std::string*>(pending.lParam);
+                }
                 PostQuitMessage(0);
                 return 0;
             default:

@@ -122,6 +122,39 @@ struct SyncCommandReport: Decodable {
     let error: String?
 }
 
+private let clientUpdateLabel = "正在更新官方客户端…"
+
+// FileHandle 串行调用读取回调，进程线程等待 EOF 后才读取完整数据。
+private final class StderrReader: @unchecked Sendable {
+    private var data = Data()
+    private var lineStart = 0
+    private let eof = DispatchSemaphore(value: 0)
+
+    func read(_ handle: FileHandle, onLine: (@Sendable (String) -> Void)?) {
+        let chunk = handle.availableData
+        let offset = data.count
+        data.append(chunk)
+        if let onLine {
+            for i in offset..<data.count where data[i] == 10 || data[i] == 13 {
+                if i > lineStart { onLine(String(decoding: data[lineStart..<i], as: UTF8.self)) }
+                lineStart = i + 1
+            }
+        }
+        if chunk.isEmpty {
+            handle.readabilityHandler = nil
+            if lineStart < data.count {
+                onLine?(String(decoding: data[lineStart...], as: UTF8.self))
+            }
+            eof.signal()
+        }
+    }
+
+    func finish() -> String {
+        eof.wait()
+        return String(decoding: data, as: UTF8.self)
+    }
+}
+
 struct CommandExecResult {
     let exitCode: Int32
     let stdout: String
@@ -156,6 +189,7 @@ final class WorkbenchController: ObservableObject {
     @Published var needsBootstrap = false
     @Published var isRefreshing = false
     @Published var activeActionLabel: String?
+    @Published var activeActionProgress: String? = nil
     @Published var commandLog = "就绪。支持直接从 GitHub 拉取已验证核心源码并热部署（保留每台电脑独立的分类卡与个人开关）。"
     @Published var autoRefresh = true
     @Published var showLogs = false
@@ -659,7 +693,7 @@ final class WorkbenchController: ObservableObject {
             var args = ["update-client"]
             if reinstall { args.append("--reinstall") }
             if force { args.append("--force") }
-            let res = await executeCliAction(label: "正在更新官方客户端…", subcommandArgs: args)
+            let res = await executeCliAction(label: clientUpdateLabel, subcommandArgs: args)
             applyOfficialReport(res)
             if !force, res.exitCode == 2, (res.stdout + res.stderr).contains("active_conversation_detected"),
                confirmDialog(title: "检测到活跃对话", message: "更新可能中断正在生成的回复，是否强制更新？", confirmTitle: "强制更新") {
@@ -747,18 +781,26 @@ final class WorkbenchController: ObservableObject {
             errorMessage = "尚未拉取源码，请先点击「从 GitHub 更新」。"
             return CommandExecResult(exitCode: -1, stdout: "", stderr: "install.mjs missing")
         }
+        activeActionProgress = nil
         activeActionLabel = label
         showLogs = true
         selectedLogTab = .command
 
         let stamp = Self.currentHms()
-        commandLog = "[\(stamp)] $ node install.mjs \(subcommandArgs.joined(separator: " "))\n正在执行，请稍候…"
+        commandLog = "[\(stamp)] $ node install.mjs \(subcommandArgs.joined(separator: " "))\n正在执行，请稍候…\n"
 
         let res = await Self.runProcess(
             executable: node,
             arguments: ["--disable-warning=ExperimentalWarning", installScript] + subcommandArgs,
             cwd: workspacePath
-        )
+        ) { [weak self] line in
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.activeActionProgress = line
+                self.commandLog = Self.recentLog(self.commandLog + line + "\n")
+            }
+        }
+        activeActionProgress = nil
 
         var combined = "[\(stamp)] $ node install.mjs \(subcommandArgs.joined(separator: " ")) (exit \(res.exitCode))\n"
         if !res.stdout.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -767,10 +809,14 @@ final class WorkbenchController: ObservableObject {
         if !res.stderr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             combined += "[stderr]\n" + res.stderr.trimmingCharacters(in: .whitespacesAndNewlines) + "\n"
         }
-        commandLog = combined
+        commandLog = Self.recentLog(combined)
         await refreshStatus()
         activeActionLabel = nil
         return res
+    }
+
+    private static func recentLog(_ text: String) -> String {
+        text.split(separator: "\n", omittingEmptySubsequences: false).suffix(201).joined(separator: "\n")
     }
 
     private func confirmForceRelaunch() -> Bool {
@@ -875,7 +921,10 @@ final class WorkbenchController: ObservableObject {
         return parts[0] > 22 || (parts[0] == 22 && parts[1] >= 13)
     }
 
-    nonisolated static func runProcess(executable: String, arguments: [String], cwd: String) async -> CommandExecResult {
+    nonisolated static func runProcess(
+        executable: String, arguments: [String], cwd: String,
+        onStderrLine: (@Sendable (String) -> Void)? = nil
+    ) async -> CommandExecResult {
         await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 let proc = Process()
@@ -905,31 +954,19 @@ final class WorkbenchController: ObservableObject {
                     return
                 }
 
-                let group = DispatchGroup()
-                var outData = Data()
-                var errData = Data()
-
-                group.enter()
-                DispatchQueue.global(qos: .utility).async {
-                    outData = outPipe.fileHandleForReading.readDataToEndOfFile()
-                    group.leave()
+                let reader = StderrReader()
+                errPipe.fileHandleForReading.readabilityHandler = { handle in
+                    reader.read(handle, onLine: onStderrLine)
                 }
-                group.enter()
-                DispatchQueue.global(qos: .utility).async {
-                    errData = errPipe.fileHandleForReading.readDataToEndOfFile()
-                    group.leave()
-                }
-
+                let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
                 proc.waitUntilExit()
-                group.wait()
-
-                let stdout = String(data: outData, encoding: .utf8) ?? ""
-                let stderr = String(data: errData, encoding: .utf8) ?? ""
-                continuation.resume(returning: CommandExecResult(
+                let result = CommandExecResult(
                     exitCode: proc.terminationStatus,
-                    stdout: stdout,
-                    stderr: stderr
-                ))
+                    stdout: String(decoding: outData, as: UTF8.self),
+                    stderr: reader.finish()
+                )
+                // 最后一行的 UI 更新先入队，避免命令结束后被旧进度覆盖。
+                DispatchQueue.main.async { continuation.resume(returning: result) }
             }
         }
     }
@@ -948,7 +985,7 @@ struct DashboardView: View {
 
     private var banner: BannerSummary {
         if let action = vm.activeActionLabel {
-            return BannerSummary(color: .blue, title: action, subtitle: "正在执行后台命令，完成后将自动刷新状态")
+            return BannerSummary(color: .blue, title: action, subtitle: vm.activeActionProgress ?? "正在执行后台命令，完成后将自动刷新状态")
         }
         if let err = vm.errorMessage {
             return BannerSummary(color: .red, title: "巡检异常", subtitle: err)
@@ -1294,7 +1331,9 @@ struct DashboardView: View {
 
     private var clientUpdateStrip: some View {
         let color: Color = vm.officialUpdateError == nil ? .accentColor : .orange
-        let subtitle = vm.needsBootstrap ? "请先从 GitHub 拉取源码" :
+        let subtitle = vm.activeActionLabel == clientUpdateLabel
+            ? (vm.activeActionProgress ?? "正在下载并更新官方客户端，请稍候…")
+            : vm.needsBootstrap ? "请先从 GitHub 拉取源码" :
             (vm.isCheckingClientUpdate ? "正在检查官网版本…" : vm.officialUpdateError ?? vm.officialUpdateNote)
         return HStack(spacing: 10) {
             Image(systemName: "arrow.down.circle")
@@ -1416,12 +1455,21 @@ struct DashboardView: View {
                 .controlSize(.small)
             }
 
-            ScrollView {
-                Text(activeLogContent)
-                    .font(.system(size: 11.5, design: .monospaced))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .textSelection(.enabled)
-                    .padding(10)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    Text(activeLogContent)
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .textSelection(.enabled)
+                        .padding(10)
+                        .id("logContent")
+                }
+                .onChange(of: vm.commandLog) { _ in
+                    guard vm.selectedLogTab == .command else { return }
+                    withAnimation(.easeOut(duration: 0.15)) {
+                        proxy.scrollTo("logContent", anchor: .bottom)
+                    }
+                }
             }
             .frame(height: 150)
             .background(

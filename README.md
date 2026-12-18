@@ -42,7 +42,7 @@ npm run build:app
 
 前置环境：Apple Silicon (M 系列芯片) + macOS 13+，已安装官方 `/Applications/Antigravity.app` 与 Node.js `>=22.13.0`。
 
-1. 从 GitHub Releases 下载 `Antigravity-Workbench-arm64-v1.5.2.dmg` 并双击打开。
+1. 从 GitHub Releases 下载 `Antigravity-Workbench-arm64-v1.5.3.dmg` 并双击打开。
 2. 将 `Antigravity 控制台.app` 拖入右侧 `Applications` 文件夹。
 3. 打开「Antigravity 控制台」，应用会自动从 GitHub 拉取最新核心功能（带 SHA-256 校验）、部署后台自启守护并以 CDP 模式启动 Antigravity；后续通过每 5 分钟自动热更新持续同步，无需再次下载安装包。
 
@@ -58,7 +58,7 @@ npm run pack:mac
 
 前置环境：已安装官方 Antigravity 客户端与 Node.js `>=22.13.0`（无需 Visual Studio / Git）。
 
-1. 从 GitHub Releases 下载单文件 `Antigravity-Workbench-x64-v1.5.2.exe`（零外部 DLL 依赖，纯状态与部署壳层）。
+1. 从 GitHub Releases 下载单文件 `Antigravity-Workbench-x64-v1.5.3.exe`（零外部 DLL 依赖，纯状态与部署壳层）。
 2. 直接双击运行：首次打开会自动从 GitHub 拉取最新核心功能（带 SHA-256 校验）、部署运行目录、修补 Antigravity 快捷方式 CDP 参数、注册无电池限制/无 72 小时超时的后台守护任务并以 CDP 模式启动客户端。
 3. 如希望常驻系统，点击窗口左下角「安装到本机」即可自动归位至 `%LOCALAPPDATA%\Programs\Antigravity 控制台\` 并创建开始菜单与桌面快捷方式，随后可删除下载目录中的安装包；后续由 5 分钟自动热更新保持最新。
 
@@ -88,6 +88,8 @@ node install.mjs relaunch
 # 检查官网 Hub 稳定版（macOS / Windows），去掉 --check-only 即更新或首次安装
 # --reinstall 允许重装，--force 还会跳过 15 秒活跃对话保护。两者均可能降级到官网版本。
 # 下载前和关闭前检测到活跃对话时退出码为 2，其他错误为 1。stdout 只输出一份 JSON。
+# stderr 逐行输出步骤与平均下载速率。每推进 5 个百分点或收到数据距上次报告满 1 秒时刷新。
+# 无总大小时仅显示已下载量和速率。macOS 控制台保留最近 200 行命令日志。
 node install.mjs update-client --check-only [--target-dir <dir>]
 
 # 诊断本机环境与实时注入状态
