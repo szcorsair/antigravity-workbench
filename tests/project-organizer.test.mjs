@@ -1645,6 +1645,57 @@ test('分类卡无项目管理服务时只补齐已知名称和休眠项目，�
   assert.match(body.innerHTML, /官方项目外条目/);
 });
 
+test('无任务对话的真实项目保留在列表中，排除内部占位项目并响应项目增删', async () => {
+  const { core, sandbox, organizerBody: body, mockStorage } = await createOrganizerMenuFixture({
+    projectCategory: { p1: 'cat_dev', 'p-empty': 'cat_dev' },
+    expandedProjectIds: ['p-empty']
+  });
+  const projListeners = new Set();
+  let managed = [
+    { project: { id: 'p1', name: '核心项目', backendType: 0, isWorkspaceOnly: false } },
+    { project: { id: 'p-empty', name: '空对话项目', backendType: 0, isWorkspaceOnly: false } },
+    { project: { id: 'default-cli-project', name: 'CLI Project', backendType: 0 } },
+    { project: { id: 'outside-of-project', name: 'Outside of Project', backendType: 0 } },
+    { project: { id: 'p-sidecar', name: 'swarm/swarm_board', backendType: 0, sidecar: { sidecarId: 'swarm/swarm_board' } } },
+    { project: { id: 'p-coord', name: '协调器项目', backendType: 0, coordinator: true } },
+    { project: { id: 'p-arch', name: '已归档项目', backendType: 0, archived: true } },
+    { project: { id: 'p-ph', name: '占位项目', backendType: 0 }, isPlaceholder: true }
+  ];
+  core.projectManagementService.projectsStateProvider = {
+    getState: () => managed,
+    onDidChange(fn) {
+      projListeners.add(fn);
+      return { dispose: () => projListeners.delete(fn) };
+    }
+  };
+  sandbox.__ag_on_project_organizer_sync({
+    projectCategory: { p1: 'cat_dev', 'p-empty': 'cat_dev' },
+    expandedProjectIds: ['p-empty']
+  });
+  assert.match(body.innerHTML, /data-project-id="p-empty"/);
+  assert.match(body.innerHTML, /空对话项目/);
+  assert.match(body.innerHTML, /暂无活跃对话/);
+  assert.doesNotMatch(body.innerHTML, /default-cli-project|outside-of-project|p-sidecar|p-coord|p-arch|p-ph/);
+
+  // 环境筛选（本地）下空对话本地项目依然保留显示
+  mockStorage.store('projectsFilterBy', '["env:local","scheduled","plugins"]');
+  assert.match(body.innerHTML, /data-project-id="p-empty"/);
+
+  // 动态新建空项目 -> 立即出现；删除项目 -> 立即消失
+  managed = [
+    ...managed,
+    { project: { id: 'p-new-empty', name: '新建空项目', backendType: 0, isWorkspaceOnly: false } }
+  ];
+  for (const fn of projListeners) fn();
+  assert.match(body.innerHTML, /data-project-id="p-new-empty"/);
+  assert.match(body.innerHTML, /新建空项目/);
+
+  managed = managed.filter((item) => item.project.id !== 'p-empty');
+  for (const fn of projListeners) fn();
+  assert.doesNotMatch(body.innerHTML, /data-project-id="p-empty"/);
+  assert.match(body.innerHTML, /data-project-id="p-new-empty"/);
+});
+
 test('来源开关保留空分类和项目，环境按项目过滤，时间筛选隐藏空项目', async () => {
   const { headers, organizerBody: body, mockStorage } = await createOrganizerMenuFixture({ projectCategory: {} });
   for (const id of ['local', 'cloud', 'enterprise']) headers.push({ type: 'header', id: 'header-' + id, label: id, count: 0 });

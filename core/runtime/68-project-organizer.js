@@ -1596,8 +1596,46 @@
       // 官方侧栏偏好只写入原生存储。服务尚未挂载时，临时保留本次操作。
       const pendingViewValues = new Map();
       let viewSubscription;
+      let projectListSubscription;
       let view;
       const activityOptions = new Map([['any', '不限时间'], ['7', '最近 7 天'], ['14', '最近 14 天'], ['21', '最近 21 天']]);
+
+      function syncProjectListSubscription(pms) {
+        if (projectListSubscription) return;
+        const onDidChange = pms?.projectsStateProvider?.onDidChange;
+        if (typeof onDidChange !== 'function') return;
+        try {
+          projectListSubscription = onDidChange(() => {
+            if (disposed) return;
+            renderOrganizer({ fromSilentRefresh: true });
+          });
+        } catch {}
+      }
+
+      function isHiddenEmptyNativeProject(pid, state) {
+        if (!pid || pid === 'outside-of-project' || pid === 'default-cli-project') return true;
+        const proj = state && state.project ? state.project : state;
+        return Boolean(
+          state?.isPlaceholder ||
+          proj?.archived ||
+          proj?.coordinator ||
+          proj?.sidecar
+        );
+      }
+
+      function listNativeManagedProjects(pms) {
+        const raw = pms?.projectsStateProvider?.getState?.();
+        if (!Array.isArray(raw)) return [];
+        const out = [];
+        for (let i = 0; i < raw.length; i++) {
+          const item = raw[i];
+          const proj = item?.project;
+          const pid = typeof proj?.id === 'string' ? proj.id.trim() : '';
+          if (!pid || !VALID_ID_RE.test(pid) || isHiddenEmptyNativeProject(pid, item)) continue;
+          out.push(proj);
+        }
+        return out;
+      }
 
       function syncViewStorage(storage) {
         if (!storage) return;
@@ -1637,6 +1675,7 @@
         };
         const registry = findFeatureRegistry();
         const pms = findProjectManagementService();
+        syncProjectListSubscription(pms);
         const registrations = key => {
           const items = registry?.get(key);
           return items instanceof Map ? [...items.values()] : Object.values(items ?? {});
@@ -1686,6 +1725,7 @@
           }));
         return {
           storage, keys, filters, defaults, days, env, environments, locations, pms, registry, showPlugins, custom, labels, decorators,
+          projectsState: pms?.projectsStateProvider?.getState?.(),
           archived: read('projectsArchivedOnlyView') === 'true',
           worktrees: registry?.get('vcsWorkspaceCreation')?.worktrees !== false,
           subtitles: subtitles === 'on',
@@ -2921,25 +2961,45 @@
             );
           }
         }
-        // 原生虚拟列表也受筛选影响，补齐未显示的会话所属项目和休眠项目。
+        // 原生虚拟列表会隐藏空对话项目且受筛选影响，补齐项目管理服务里的全部正常项目、会话所属项目和休眠项目。
         {
-          const allPids = new Set(nativeProjects.length ? [...poConfig.hibernatedProjectIds, ...convsByProject.keys()] : [
+          const pms = findProjectManagementService();
+          syncProjectListSubscription(pms);
+          const managedProjects = listNativeManagedProjects(pms);
+          const managedById = new Map();
+          for (let i = 0; i < managedProjects.length; i++) {
+            const mp = managedProjects[i];
+            managedById.set(mp.id, mp);
+          }
+          const allPids = new Set(nativeProjects.length ? [
+            ...managedById.keys(),
+            ...poConfig.hibernatedProjectIds,
+            ...convsByProject.keys()
+          ] : [
+            ...managedById.keys(),
             ...poConfig.projectOrder,
             ...Object.keys(poConfig.projectNames),
             ...Object.keys(poConfig.projectCategory),
             ...poConfig.hibernatedProjectIds,
             ...convsByProject.keys()
           ]);
-          const pms = findProjectManagementService();
           let idx = projects.length;
           for (const pid of allPids) {
             if (!pid || !VALID_ID_RE.test(pid) || seen.has(pid) || pid === 'outside-of-project') continue;
             // 历史对话和排序可能残留已删项目。仅在原生服务不可用时以缓存名称为准。
-            const project = pms && getNativeProjectState(pid)?.project;
+            const managedProj = managedById.get(pid);
+            const state = !managedProj && pms ? getNativeProjectState(pid) : null;
+            const project = managedProj || state?.project;
             const cachedName = poConfig.projectNames[pid];
-            if (!poConfig.hibernatedProjectIds.includes(pid) && !(pms ? project : cachedName)) continue;
+            const isHibernated = poConfig.hibernatedProjectIds.includes(pid);
+            if (!isHibernated && !(pms ? project : cachedName)) continue;
             const pConvs = convsByProject.get(pid) || [];
-            const name = cachedName || project?.name;
+            if (!isHibernated && !pConvs.length && !managedProj && pms && isHiddenEmptyNativeProject(pid, state)) continue;
+            if (project && project.name && poConfig.projectNames[pid] !== project.name) {
+              poConfig.projectNames[pid] = project.name;
+              namesDirty = true;
+            }
+            const name = project?.name || cachedName;
             seen.add(pid);
             projects.push(summarizeProject(pid, name || '项目 ' + pid.slice(0, 6), pConvs, pConvs.length, idx++));
           }
@@ -3216,7 +3276,9 @@
         const viewChanged = view && (view.state?.trajectorySummaries?.summaries !== reduxState?.trajectorySummaries?.summaries ||
           (view.prs && view.state?.githubApi?.queries !== reduxState?.githubApi?.queries) ||
           (view.subtitles && view.state?.newConvoWorkspace !== reduxState?.newConvoWorkspace) ||
-          (!view.storage && findStorageService()));
+          (!view.storage && findStorageService()) ||
+          (!view.pms && findProjectManagementService()) ||
+          (view.pms?.projectsStateProvider?.getState?.() !== view.projectsState));
         if (viewChanged || sig !== lastLiveSig || rec.changed || activeChanged || sideChanged) {
           lastLiveSig = sig;
           renderOrganizer({ fromSilentRefresh: true, precomputedConvs: effective });
@@ -5631,6 +5693,8 @@
           disposed = true;
           if (typeof viewSubscription === 'function') viewSubscription();
           else viewSubscription?.dispose();
+          if (typeof projectListSubscription === 'function') projectListSubscription();
+          else projectListSubscription?.dispose();
           cleanupDragUi();
           pendingSyncConfig = null;
           disposeAllSideQuestionSubs();
