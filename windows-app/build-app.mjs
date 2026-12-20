@@ -88,12 +88,16 @@ try {
     }
     byteLines.push('    ' + chunk.join(', '));
   }
+  const expandNode = fs.readFileSync(path.join(ROOT_DIR, 'install-win.ps1'), 'utf8')
+    .match(/^function Expand-NodeArchive \{[\s\S]*?^}/m)?.[0];
+  if (!expandNode) throw new Error('缺少 Windows Node.js 安全解压函数');
   const buildConfigHpp = path.join(tmpBuildDir, 'build_config.hpp');
   fs.writeFileSync(
     buildConfigHpp,
     `#pragma once
 #include <cstddef>
 namespace ag_control {
+inline constexpr const char* kExpandNodeArchive = ${JSON.stringify(expandNode)};
 inline constexpr const char* kAppVersion = ${JSON.stringify(APP_VERSION)};
 inline constexpr const char* kDefaultWorkspacePath = ${JSON.stringify(defaultWorkspacePath)};
 inline constexpr const char* kDefaultGithubRepo = ${JSON.stringify(defaultGithubRepo)};
@@ -184,6 +188,8 @@ END
       '-static',
       '-static-libgcc',
       '-static-libstdc++',
+      '-lwinhttp',
+      '-lbcrypt',
       '-lgdiplus',
       '-lcomctl32',
       '-lole32',

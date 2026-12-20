@@ -131,10 +131,14 @@ try {
 
   const bootstrapScriptPath = path.join(ROOT_DIR, 'core', 'installer', 'bootstrap-sync.mjs');
   const bootstrapScriptBase64 = fs.readFileSync(bootstrapScriptPath).toString('base64');
+  const nodeInstaller = fs.readFileSync(path.join(ROOT_DIR, 'install-mac.sh'), 'utf8')
+    .match(/^native_arch\(\) \{[\s\S]*?(?=^install_private_node\(\))/m)?.[0];
+  if (!nodeInstaller) throw new Error('缺少 macOS Node.js 下载与解压函数');
   const buildConfigSwift = path.join(tmpBuildDir, 'BuildConfig.swift');
   fs.writeFileSync(
     buildConfigSwift,
     `enum BuildConfig {
+    static let nodeInstaller = ${JSON.stringify(nodeInstaller)}
     static let appVersion = ${JSON.stringify(APP_VERSION)}
     static let defaultWorkspacePath = ${JSON.stringify(defaultWorkspacePath)}
     static let defaultGithubRepo = ${JSON.stringify(defaultGithubRepo)}

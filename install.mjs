@@ -7,7 +7,7 @@
  *   node install.mjs sync         [--repo owner/repo] [--branch main] [--workspace <dir>] [--target-dir <dir>] [--check-only] [--force] [--no-deploy] [--allow-git-workspace]
  *   node install.mjs install      [--channel auto|stable|insiders] [--preset codex-pure-white|codex-dark] [--only <features>] [--without <features>] [--minimal] [--with-launcher] [--target-dir <dir>] [--sync-user]
  *   node install.mjs update-console [--check-only|--prepare|--apply] --current-version <ver> [--repo <owner/repo>] [--app-path <path>] [--pid <pid>] [--updates-dir <dir>]
- *   node install.mjs update-client [--check-only] [--reinstall] [--force] [--target-dir <dir>]
+ *   node install.mjs update-client [--check-only] [--no-relaunch] [--reinstall] [--force] [--target-dir <dir>]
  *   node install.mjs relaunch     [--channel auto|stable|insiders] [--force] [--target-dir <dir>]
  *   node install.mjs doctor       [--channel auto|stable|insiders] [--target-dir <dir>]
  *   node install.mjs verify       [--safe-mode] [--channel auto|stable|insiders] [--target-dir <dir>]
@@ -658,6 +658,7 @@ switch (subcommand) {
   }
   case 'update-client': {
     const { exitCode, payload } = await updateOfficialClient({
+      noRelaunch: hasFlag('--no-relaunch'),
       checkOnly: hasFlag('--check-only'),
       reinstall: hasFlag('--reinstall'),
       force: hasFlag('--force'),
@@ -699,7 +700,7 @@ switch (subcommand) {
   node install.mjs sync           [--repo owner/repo] [--branch main] [--workspace <dir>] [--target-dir <dir>] [--check-only] [--force] [--no-deploy] [--allow-git-workspace]
   node install.mjs install        [--channel auto|stable|insiders] [--preset codex-pure-white|codex-dark] [--only theme,i18n,metrics,fixes,suggest,analytics] [--without <list>] [--minimal] [--with-launcher] [--target-dir <dir>] [--sync-user]
   node install.mjs update-console [--check-only|--prepare|--apply] --current-version <ver> [--repo <owner/repo>] [--app-path <path>] [--pid <pid>] [--updates-dir <dir>]
-  node install.mjs update-client [--check-only] [--reinstall] [--force] [--target-dir <dir>]
+  node install.mjs update-client [--check-only] [--no-relaunch] [--reinstall] [--force] [--target-dir <dir>]
   node install.mjs relaunch       [--channel auto|stable|insiders] [--force]
   node install.mjs doctor         [--channel auto|stable|insiders]
   node install.mjs verify         [--safe-mode] [--channel auto|stable|insiders]

@@ -35,12 +35,18 @@ npm run build:app
 
 生成产物默认安装至 `/Applications/Antigravity 控制台.app`（并在 `dist/` 保留副本）。日常无需打开终端，直接在启动台/聚焦搜索打开控制端即可：
 - **只读巡检**：查看客户端进程与 CDP 端口状态、`LaunchAgent` 守护进程、窗口实时注入状态，以及源码目录与运行目录的文件差异（检测到改动会自动列出待部署文件）。
-- **GitHub 手动 / 5 分钟自动更新（零预装冷启动）**：支持在另一台电脑仅放置控制台 App（需 Node.js `>=22.13.0`）直接从 GitHub 拉取最新功能源码并生成部署目录；支持随时手动点按「从 GitHub 更新」或开启「每 5 分钟自动更新」（带 `ETag` 条件检查，仅同步核心功能代码，保留每台电脑独立的分类卡与 `user/config.json` 配置；检测到本地 `.git` 开发仓自动保护防误覆盖）。
+- **GitHub 手动 / 5 分钟自动更新（零预装冷启动）**：支持在另一台电脑仅放置控制台 App，直接从 GitHub 拉取最新功能源码并生成部署目录；支持随时手动点按「从 GitHub 更新」或开启「每 5 分钟自动更新」（带 `ETag` 条件检查，仅同步核心功能代码，保留每台电脑独立的分类卡与 `user/config.json` 配置；检测到本地 `.git` 开发仓自动保护防误覆盖）。
 - **一键操作**：支持「立即从 GitHub 更新」、「快速部署更新」（热更新生效，无需重启客户端）、「以 CDP 启动/重启客户端」、「单次重推注入」、「回滚上一版」与「停用还原」。
+
+## 首次补全运行环境
+
+- 控制台与一键脚本优先检查 `~/.gemini/antigravity/runtime/node/bin/node`（Windows 为 `%USERPROFILE%\.gemini\antigravity\runtime\node\node.exe`），再检查系统安装。没有 Node.js `>=22.13.0` 时，按本机架构从 `https://nodejs.org/dist` 获取 22.x 官方清单和对应固定版本的便携包。拒绝重定向，清单上限 1 MiB，包上限 128 MiB，下载超时 5 分钟。校验长度、SHA-256、解压路径和可执行版本后才替换，原目录保留在同级 `.bak-*`。
+- 源码就绪后，控制台每次会话最多自动安装一次缺失的官方客户端，验证 Google 签名后安装并用本地 CDP 启动。macOS 首次安装无法写入 `/Applications` 时使用 `~/Applications`。失败后可点「重试补全运行环境」或「重试安装官方客户端」。
+- 一键脚本的 `--no-relaunch`（Windows 也支持 `-NoRelaunch`）仍补装缺失客户端，跳过 CDP 启动。单独执行 `node install.mjs update-client --no-relaunch` 也可跳过安装后的启动。
 
 ## macOS 直接安装（Apple Silicon `.dmg`，免终端 / 无需 Xcode 与 Git）
 
-前置环境：Apple Silicon (M 系列芯片) + macOS 13+，已安装官方 `/Applications/Antigravity.app` 与 Node.js `>=22.13.0`。
+需要 Apple Silicon（M 系列芯片）和 macOS 13+。首次补全环境时需联网。
 
 1. 从 GitHub Releases 下载 `Antigravity-Workbench-arm64-v1.5.3.dmg` 并双击打开。
 2. 将 `Antigravity 控制台.app` 拖入右侧 `Applications` 文件夹。
@@ -56,7 +62,7 @@ npm run pack:mac
 
 ## Windows 直接运行（Windows 10/11 x64 单文件 `.exe`，免解压 / 免脚本）
 
-前置环境：已安装官方 Antigravity 客户端与 Node.js `>=22.13.0`（无需 Visual Studio / Git）。
+首次补全环境时需联网，无需预装 Node.js、Antigravity、Visual Studio 或 Git。
 
 1. 从 GitHub Releases 下载单文件 `Antigravity-Workbench-x64-v1.5.3.exe`（零外部 DLL 依赖，纯状态与部署壳层）。
 2. 直接双击运行：首次打开会自动从 GitHub 拉取最新核心功能（带 SHA-256 校验）、部署运行目录、修补 Antigravity 快捷方式 CDP 参数、注册无电池限制/无 72 小时超时的后台守护任务并以 CDP 模式启动客户端。

@@ -7,7 +7,7 @@ import { pipeline } from 'node:stream/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
   readHostVersionAndProcesses, hasRecentActiveConversationWal,
-  stopForCdpRelaunch, relaunchAntigravityWithCdp
+  stopForCdpRelaunch, relaunchAntigravityWithCdp, ensureCdpLaunchers
 } from './cdp-launch.mjs';
 
 export const OFFICIAL_DOWNLOAD_PAGE_URL = 'https://antigravity.google/download';
@@ -106,10 +106,18 @@ function localPlatform() {
   });
 }
 
-export function resolveMacTargetAppPath({ home = os.homedir(), runningProcesses, existsSync = fs.existsSync }) {
+export function resolveMacTargetAppPath({ home = os.homedir(), runningProcesses, existsSync = fs.existsSync, accessSync = fs.accessSync }) {
   const paths = ['/Applications/Antigravity.app', path.posix.join(home, 'Applications/Antigravity.app')];
   const running = runningProcesses.find(p => p.channel !== 'insiders' && paths.includes(p.appPath));
-  return running?.appPath ?? paths.find(existsSync) ?? paths[0];
+  const existing = running?.appPath ?? paths.find(existsSync);
+  if (existing) return existing;
+  try {
+    accessSync('/Applications', fs.constants.W_OK);
+    return paths[0];
+  } catch (error) {
+    if (!['EACCES', 'EPERM', 'EROFS', 'ENOENT'].includes(error.code)) throw error;
+    return paths[1];
+  }
 }
 
 export async function checkOfficialClientUpdate({
@@ -227,6 +235,7 @@ function installMac(file, prepare, { execute, disk, announceSignatureCheck }) {
     }
     const { target, shutdown } = prepare();
     const parent = path.dirname(target);
+    if (!disk.existsSync(parent)) disk.mkdirSync(parent, { recursive: true });
     disk.accessSync(parent, fs.constants.W_OK);
     shutdown();
     const ts = Date.now();
@@ -274,11 +283,12 @@ if ($s.Status -ne 'Valid' -or $s.SignerCertificate.Subject -notmatch 'Google') {
 }
 
 export async function updateOfficialClient({
-  checkOnly = false, reinstall = false, force = false, targetDir, detectEnvironment, inspectLiveWindow, fetchImpl = fetch,
+  noRelaunch = false, checkOnly = false, reinstall = false, force = false, targetDir, detectEnvironment, inspectLiveWindow, fetchImpl = fetch,
   onProgress = emitProgress
 } = {}, {
   platformKey = localPlatform(), readHost = readHostVersionAndProcesses, recentWals = hasRecentActiveConversationWal,
-  stop = stopForCdpRelaunch, relaunch = relaunchAntigravityWithCdp, execute = run, disk = fs, wait = delay
+  stop = stopForCdpRelaunch, relaunch = relaunchAntigravityWithCdp, ensureLaunchers = ensureCdpLaunchers,
+  execute = run, disk = fs, wait = delay
 } = {}) {
   let code = 'host_detection_failed';
   try {
@@ -306,7 +316,7 @@ export async function updateOfficialClient({
     const announceSignatureCheck = () => onProgress('[步骤 3/5] 正在校验 Google 官方数字签名…');
     function prepare() {
       const runningProcesses = safeProcesses();
-      const target = mac && resolveMacTargetAppPath({ runningProcesses, existsSync: disk.existsSync });
+      const target = mac && resolveMacTargetAppPath({ runningProcesses, existsSync: disk.existsSync, accessSync: disk.accessSync });
       function shutdown() {
         const action = mac ? '替换安装' : '静默安装';
         onProgress(`[步骤 4/5] 签名校验通过，正在关闭旧客户端并${action} v${check.latestVersion}…`);
@@ -329,8 +339,17 @@ export async function updateOfficialClient({
       fs.rmSync(tmp, { recursive: true, force: true });
     }
 
+    const deployed = targetDir && disk.existsSync(path.join(targetDir, 'core', 'daemon.mjs'));
+    // NSIS 会重建快捷方式，跳过本次启动时也要修补下次启动的参数。
+    if (!mac && deployed) {
+      try {
+        ensureLaunchers('stable');
+      } catch (error) {
+        onProgress(`修补官方客户端快捷方式失败：${error.message}`);
+      }
+    }
     let result;
-    if (targetDir && disk.existsSync(path.join(targetDir, 'core', 'daemon.mjs'))) {
+    if (!noRelaunch && deployed) {
       onProgress('[步骤 5/5] 安装完成，正在以 CDP 模式重启客户端并接回增强…');
       try {
         result = await relaunch({ channel: 'stable', force: true, targetDir, detectEnvironment, inspectLiveWindow, preferredAppPath });

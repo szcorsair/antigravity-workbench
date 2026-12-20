@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <map>
 #include <optional>
+#include <regex>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -534,7 +535,12 @@ inline bool parse_status_report(const std::string& raw_json, StatusReport& out, 
     r.node.sqlite_available = node_j->get("sqliteAvailable") ? node_j->get("sqliteAvailable")->as_bool(false) : false;
 
     r.antigravity.channel = ag_j->get("channel") ? ag_j->get("channel")->as_string("auto") : "auto";
-    r.antigravity.app_exists = ag_j->get("appExists") ? ag_j->get("appExists")->as_bool(false) : false;
+    const auto* installed = ag_j->get("appExists");
+    if (!installed || !installed->is_bool()) {
+        err = "缺少布尔字段 antigravity.appExists";
+        return false;
+    }
+    r.antigravity.app_exists = installed->bool_val;
     r.antigravity.app_version = ag_j->get("appVersion") ? ag_j->get("appVersion")->as_opt_string() : std::nullopt;
     r.antigravity.cdp_status = ag_j->get("cdpStatus") ? ag_j->get("cdpStatus")->as_string() : "";
     r.antigravity.port_file = ag_j->get("portFile") ? ag_j->get("portFile")->as_opt_string() : std::nullopt;
@@ -842,23 +848,28 @@ inline std::string format_change_tag(const std::string& status) {
 // MARK: - Helpers: Node Version, Windows CommandLine Escaping & Path Formatting
 
 inline bool parse_node_version_supported(const std::string& raw) {
-    std::string s = raw;
-    while (!s.empty() && (s.front() == ' ' || s.front() == '\t' || s.front() == 'v' || s.front() == 'V')) {
-        s.erase(s.begin());
+    static const std::regex version(R"(^[vV]?([0-9]{1,6})\.([0-9]{1,6})\.[0-9]+$)");
+    std::smatch m;
+    if (!std::regex_match(raw, m, version)) return false;
+    const int major = std::stoi(m[1]);
+    return major > 22 || (major == 22 && std::stoi(m[2]) >= 13);
+}
+
+struct NodeRelease {
+    std::string hash, filename, version;
+};
+
+inline std::optional<NodeRelease> parse_node_release(const std::string& manifest, const std::string& arch) {
+    static const std::regex row(R"(^([0-9a-fA-F]{64})[ \t]+(node-v(22\.[0-9]+\.[0-9]+)-win-(arm64|x64)\.zip)\r?$)");
+    std::istringstream lines(manifest);
+    std::string line;
+    std::smatch match;
+    while (std::getline(lines, line)) {
+        if (std::regex_match(line, match, row) && match[4] == arch && parse_node_version_supported(match[3])) {
+            return NodeRelease{match[1], match[2], match[3]};
+        }
     }
-    auto dot1 = s.find('.');
-    if (dot1 == std::string::npos) return false;
-    auto dot2 = s.find('.', dot1 + 1);
-    std::string major_s = s.substr(0, dot1);
-    std::string minor_s = dot2 == std::string::npos ? s.substr(dot1 + 1) : s.substr(dot1 + 1, dot2 - dot1 - 1);
-    if (major_s.empty() || minor_s.empty()) return false;
-    try {
-        int major = std::stoi(major_s);
-        int minor = std::stoi(minor_s);
-        return major > 22 || (major == 22 && minor >= 13);
-    } catch (...) {
-        return false;
-    }
+    return std::nullopt;
 }
 
 /**

@@ -1,3 +1,4 @@
+import CryptoKit
 import SwiftUI
 import AppKit
 import Foundation
@@ -123,6 +124,37 @@ struct SyncCommandReport: Decodable {
 }
 
 private let clientUpdateLabel = "正在更新官方客户端…"
+
+// 只跟踪本次补全的子进程。启动和取消在同一把锁下完成，避免退出后再启动下一步。
+private final class NodeInstallProcesses: @unchecked Sendable {
+    private let lock = NSLock()
+    private var current: Process?
+    private var cancelled = false
+
+    var isCancelled: Bool { lock.withLock { cancelled } }
+
+    func start(_ process: Process) throws {
+        try lock.withLock {
+            guard !cancelled else { throw CancellationError() }
+            try process.run()
+            current = process
+        }
+    }
+
+    func cancel() {
+        lock.withLock {
+            cancelled = true
+            guard let process = current, process.isRunning else { return }
+            // Bash 的 curl、head 和 tar 共用其进程组。仅对独立组发送信号。
+            let pid = process.processIdentifier
+            if pid > 1 && getpgid(pid) == pid {
+                kill(-pid, SIGTERM)
+            } else {
+                process.terminate()
+            }
+        }
+    }
+}
 
 // FileHandle 串行调用读取回调，进程线程等待 EOF 后才读取完整数据。
 private final class StderrReader: @unchecked Sendable {
@@ -295,7 +327,6 @@ final class WorkbenchController: ObservableObject {
         self.nodePath = Self.resolveNodeExecutable()
         self.needsBootstrap = !fm.fileExists(atPath: (resolvedWorkspace as NSString).appendingPathComponent("install.mjs"))
 
-        if !needsBootstrap { checkOfficialClientUpdate(manual: false) }
         // 窗口隐藏时仍每 15 分钟检查控制台，每 30 分钟检查官方客户端。
         consoleUpdateTimer = Timer.scheduledTimer(withTimeInterval: 900, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.checkConsoleUpdate() }
@@ -310,15 +341,113 @@ final class WorkbenchController: ObservableObject {
         startAutoRefreshTimer()
         restartGithubAutoUpdateTimer()
 
-        Task {
-            await refreshStatus()
-            if self.autoUpdateFromGithub && !self.isCurrentWorkspaceGitRepo && self.nodePath != nil {
-                try? await Task.sleep(nanoseconds: 1_200_000_000)
-                if self.autoUpdateFromGithub && !self.isCurrentWorkspaceGitRepo && self.activeActionLabel == nil {
-                    await self.syncFromGithub(manual: false, force: false)
+        Task { await prepareRuntime() }
+    }
+
+    private var attemptedClientInstall = false
+    private var nodeInstall: NodeInstallProcesses?
+
+    func cancelNodeInstallForQuit() -> Bool {
+        guard let nodeInstall else { return false }
+        nodeInstall.cancel()
+        return true
+    }
+
+    func prepareRuntime() async {
+        guard activeActionLabel == nil, !isSyncingGithub else { return }
+        if nodePath == nil {
+            activeActionLabel = "正在补全运行环境 · Node.js 22.x"
+            errorMessage = nil
+            commandLog = "正在获取 Node.js 官方校验清单…\n"
+            showLogs = true
+            selectedLogTab = .command
+            let processes = NodeInstallProcesses()
+            nodeInstall = processes
+            do {
+                nodePath = try await Self.installNode(processes: processes) { [weak self] line in
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self else { return }
+                        self.activeActionProgress = line
+                        self.commandLog = Self.recentLog(self.commandLog + line + "\n")
+                    }
+                }
+            } catch {
+                if !processes.isCancelled {
+                    let message = "补全运行环境失败，请检查网络及写入权限。\(error.localizedDescription)"
+                    errorMessage = message
+                    commandLog += message + "\n"
                 }
             }
+            nodeInstall = nil
+            if processes.isCancelled {
+                NSApp.reply(toApplicationShouldTerminate: true)
+                return
+            }
+            activeActionLabel = nil
+            activeActionProgress = nil
+            guard nodePath != nil else { return }
         }
+        await refreshStatus()
+        if autoUpdateFromGithub && !isCurrentWorkspaceGitRepo {
+            await syncFromGithub(manual: false)
+        }
+        if report?.antigravity.appExists == true && !attemptedClientInstall {
+            checkOfficialClientUpdate(manual: false)
+        }
+    }
+
+    nonisolated private static func installNode(processes: NodeInstallProcesses,
+                                               progress: @escaping @Sendable (String) -> Void) async throws -> String {
+        let fm = FileManager.default
+        let root = fm.homeDirectoryForCurrentUser.appendingPathComponent(".gemini/antigravity/runtime")
+        let id = UUID().uuidString
+        let stage = root.appendingPathComponent(".staging-" + id)
+        let target = root.appendingPathComponent("node")
+        let backup = root.appendingPathComponent(".bak-" + id)
+        try fm.createDirectory(at: stage, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        defer {
+            do { try fm.removeItem(at: stage) }
+            catch { progress("清理暂存目录失败：\(error.localizedDescription)") }
+        }
+        func failure(_ text: String) -> NSError {
+            NSError(domain: "NodeRuntime", code: 1, userInfo: [NSLocalizedDescriptionKey: text])
+        }
+        func shell(_ action: String) async throws -> String {
+            let script = "set -euo pipefail\nexport PATH=/usr/bin:/bin:/usr/sbin:/sbin\ncd \"$1\"\n" + BuildConfig.nodeInstaller + "\n" + action
+            let result = await runProcess(executable: "/bin/bash", arguments: ["-c", script, "node-runtime", stage.path],
+                                          cwd: stage.path, nodeInstall: processes, onStderrLine: progress)
+            guard result.exitCode == 0 else { throw failure(String(result.stderr.suffix(240))) }
+            return result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let expected = try await shell("cleanup_node_staging \"$1\"\nfetch_node")
+        progress("正在校验 Node.js SHA-256…")
+        let archive = try Data(contentsOf: stage.appendingPathComponent("node.tar.gz"), options: .mappedIfSafe)
+        let digest = SHA256.hash(data: archive).map { String(format: "%02x", $0) }.joined()
+        guard digest == expected.lowercased() else { throw failure("Node.js SHA-256 校验失败") }
+        progress("正在安全解压并验证 Node.js…")
+        _ = try await shell("extract_node")
+        guard isSupportedNode(stage.appendingPathComponent("node/bin/node").path, nodeInstall: processes) else {
+            throw failure("解压后的 Node.js 不可用或版本低于 22.13.0")
+        }
+        guard !processes.isCancelled else { throw CancellationError() }
+        let existing = fm.fileExists(atPath: target.path)
+        if existing { try fm.moveItem(at: target, to: backup) }
+        do { try fm.moveItem(at: stage.appendingPathComponent("node"), to: target) }
+        catch {
+            if existing { try fm.moveItem(at: backup, to: target) }
+            throw error
+        }
+        if existing { try? fm.removeItem(at: backup) }
+        return target.appendingPathComponent("bin/node").path
+    }
+
+    private func installMissingClient() async {
+        guard !attemptedClientInstall, !needsBootstrap, nodePath != nil,
+              report?.antigravity.appExists == false, errorMessage == nil, !isSyncingGithub,
+              !isCheckingClientUpdate, !isApplyingConsoleUpdate, activeActionLabel == nil else { return }
+        attemptedClientInstall = true
+        let result = await executeCliAction(label: clientUpdateLabel, subcommandArgs: ["update-client"])
+        applyOfficialReport(result)
     }
 
     func startAutoRefreshTimer() {
@@ -412,14 +541,7 @@ final class WorkbenchController: ObservableObject {
     }
 
     func refreshStatus() async {
-        guard !isRefreshing else { return }
-        if nodePath == nil {
-            nodePath = Self.resolveNodeExecutable()
-        }
-        guard let node = nodePath else {
-            errorMessage = "未找到可用的 Node.js (>= 22.13.0)，请检查 /opt/homebrew/bin/node 或系统环境。"
-            return
-        }
+        guard !isRefreshing, let node = nodePath else { return }
         let installScript = (workspacePath as NSString).appendingPathComponent("install.mjs")
         guard FileManager.default.fileExists(atPath: installScript) else {
             needsBootstrap = true
@@ -430,7 +552,6 @@ final class WorkbenchController: ObservableObject {
 
         needsBootstrap = false
         isRefreshing = true
-        defer { isRefreshing = false }
 
         let res = await Self.runProcess(
             executable: node,
@@ -464,6 +585,8 @@ final class WorkbenchController: ObservableObject {
             let detail = res.stderr.isEmpty ? res.stdout : res.stderr
             self.errorMessage = "读取状态失败（退出码 \(res.exitCode)）：\(detail.trimmingCharacters(in: .whitespacesAndNewlines))"
         }
+        isRefreshing = false
+        await installMissingClient()
     }
 
     func triggerManualGithubSync(force: Bool = false) {
@@ -672,7 +795,7 @@ final class WorkbenchController: ObservableObject {
             }
         }
         if manual || wasBootstrap || startupCheckPending { checkConsoleUpdate() }
-        if wasBootstrap { checkOfficialClientUpdate(manual: false) }
+        await installMissingClient()
     }
 
     var consoleBusy: Bool {
@@ -978,6 +1101,7 @@ final class WorkbenchController: ObservableObject {
         let fm = FileManager.default
         let home = fm.homeDirectoryForCurrentUser.path
         var candidates: [String] = [
+            "\(home)/.gemini/antigravity/runtime/node/bin/node",
             "/opt/homebrew/bin/node",
             "/usr/local/bin/node",
             "\(home)/.volta/bin/node",
@@ -1017,25 +1141,27 @@ final class WorkbenchController: ObservableObject {
         return nil
     }
 
-    nonisolated private static func isSupportedNode(_ execPath: String) -> Bool {
+    nonisolated private static func isSupportedNode(_ execPath: String, nodeInstall: NodeInstallProcesses? = nil) -> Bool {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: execPath)
         proc.arguments = ["-p", "process.versions.node"]
         let out = Pipe()
         proc.standardOutput = out
         proc.standardError = Pipe()
-        guard (try? proc.run()) != nil else { return false }
+        guard (try? (nodeInstall?.start(proc) ?? proc.run())) != nil else { return false }
         proc.waitUntilExit()
         guard proc.terminationStatus == 0 else { return false }
         let ver = String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let parts = ver.split(separator: ".").compactMap { Int($0) }
-        guard parts.count >= 2 else { return false }
-        return parts[0] > 22 || (parts[0] == 22 && parts[1] >= 13)
+        let parts = ver.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 3, parts.allSatisfy({ !$0.isEmpty && $0.allSatisfy(\.isNumber) }),
+              let major = Int(parts[0]), let minor = Int(parts[1]) else { return false }
+        return major > 22 || (major == 22 && minor >= 13)
     }
 
-    nonisolated static func runProcess(
+    nonisolated private static func runProcess(
         executable: String, arguments: [String], cwd: String,
+        nodeInstall: NodeInstallProcesses? = nil,
         onStderrLine: (@Sendable (String) -> Void)? = nil
     ) async -> CommandExecResult {
         await withCheckedContinuation { continuation in
@@ -1057,7 +1183,7 @@ final class WorkbenchController: ObservableObject {
                 proc.standardError = errPipe
 
                 do {
-                    try proc.run()
+                    try nodeInstall?.start(proc) ?? proc.run()
                 } catch {
                     continuation.resume(returning: CommandExecResult(
                         exitCode: -1,
@@ -1093,9 +1219,31 @@ struct BannerSummary {
     let subtitle: String
 }
 
+private struct DashboardBodyHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
+private struct DashboardFooterHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
 struct DashboardView: View {
     let delegate: AppDelegate
     @ObservedObject var vm: WorkbenchController
+    private typealias HeightState = SwiftUI.State<CGFloat>
+    @HeightState private var bodyHeight: CGFloat = 0
+    @HeightState private var footerHeight: CGFloat = 0
+
+    private var requiredContentHeight: CGFloat {
+        guard bodyHeight > 0, footerHeight > 0 else { return 0 }
+        return ceil(bodyHeight + footerHeight + 2)
+    }
 
     private var banner: BannerSummary {
         if let action = vm.activeActionLabel {
@@ -1174,24 +1322,62 @@ struct DashboardView: View {
     }
 
     var body: some View {
-        VStack(spacing: 12) {
-            headerBanner
-            if vm.consoleUpdateReady || vm.consoleUpdateAvailable || vm.consoleUpdateError != nil {
-                consoleUpdateStrip
+        VStack(spacing: 0) {
+            ScrollView(.vertical, showsIndicators: true) {
+                VStack(spacing: 12) {
+                    headerBanner
+                    if vm.consoleUpdateReady || vm.consoleUpdateAvailable || vm.consoleUpdateError != nil {
+                        consoleUpdateStrip
+                    }
+                    cardsGrid
+                    githubSyncStrip
+                    clientUpdateStrip
+                    actionToolbar
+                    if vm.showLogs {
+                        logDrawer
+                    }
+                }
+                .padding(.horizontal, 18)
+                .padding(.top, 14)
+                .padding(.bottom, 14)
+                .frame(maxWidth: .infinity, alignment: .topLeading)
+                .background(
+                    GeometryReader { geo in
+                        Color.clear.preference(key: DashboardBodyHeightKey.self, value: geo.size.height)
+                    }
+                )
             }
-            cardsGrid
-            githubSyncStrip
-            clientUpdateStrip
-            actionToolbar
-            if vm.showLogs {
-                logDrawer
-            }
+            Divider()
             footerBar
+                .padding(.horizontal, 18)
+                .padding(.vertical, 10)
+                .background(Color(nsColor: .windowBackgroundColor))
+                .background(
+                    GeometryReader { geo in
+                        Color.clear.preference(key: DashboardFooterHeightKey.self, value: geo.size.height)
+                    }
+                )
         }
-        .padding(18)
+        .onPreferenceChange(DashboardBodyHeightKey.self) { height in
+            if abs(bodyHeight - height) > 0.5 {
+                bodyHeight = height
+            }
+        }
+        .onPreferenceChange(DashboardFooterHeightKey.self) { height in
+            if abs(footerHeight - height) > 0.5 {
+                footerHeight = height
+            }
+        }
         .disabled(vm.isApplyingConsoleUpdate)
-        .background(WindowAccessor(delegate: delegate, controller: vm))
-        .frame(minWidth: 760, minHeight: vm.showLogs ? 760 : 580)
+        .background(
+            WindowAccessor(
+                delegate: delegate,
+                controller: vm,
+                requiredContentHeight: requiredContentHeight,
+                showLogs: vm.showLogs
+            )
+        )
+        .frame(minWidth: 820, minHeight: 540)
         .sheet(isPresented: $vm.showGithubConfigSheet) {
             GithubConfigSheet(vm: vm)
         }
@@ -1388,6 +1574,7 @@ struct DashboardView: View {
                 HStack(spacing: 6) {
                     Text("GitHub 云端同步")
                         .font(.system(size: 12.5, weight: .semibold))
+                        .fixedSize()
                     Text("\(vm.githubRepo) · \(vm.githubBranch)")
                         .font(.system(size: 11.5, design: .monospaced))
                         .foregroundColor(.secondary)
@@ -1397,25 +1584,35 @@ struct DashboardView: View {
                 Text(githubStripSubtitle)
                     .font(.system(size: 11))
                     .foregroundColor(vm.githubSyncError != nil ? .orange : .secondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .help(githubStripSubtitle)
             }
 
-            Spacer()
+            Spacer(minLength: 8)
 
             Toggle("每5分钟自动更新", isOn: $vm.autoUpdateFromGithub)
                 .toggleStyle(.switch)
                 .controlSize(.small)
                 .font(.system(size: 11.5))
+                .fixedSize()
+                .layoutPriority(1)
                 .disabled(vm.isCurrentWorkspaceGitRepo)
 
             Button("配置…") {
                 vm.showGithubConfigSheet = true
             }
             .controlSize(.small)
+            .fixedSize()
+            .layoutPriority(1)
             .disabled(busy)
 
-            if vm.needsBootstrap {
+            if vm.nodePath == nil {
+                Button("重试补全运行环境") { Task { await vm.prepareRuntime() } }
+                    .fixedSize()
+                    .layoutPriority(1)
+                    .disabled(busy)
+            } else if vm.needsBootstrap {
                 Button {
                     vm.triggerManualGithubSync(force: false)
                 } label: {
@@ -1423,6 +1620,8 @@ struct DashboardView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.regular)
+                .fixedSize()
+                .layoutPriority(1)
                 .disabled(busy)
             } else {
                 Button {
@@ -1431,6 +1630,8 @@ struct DashboardView: View {
                     Label(vm.isSyncingGithub ? "检查中…" : "立即从 GitHub 更新", systemImage: "icloud.and.arrow.down")
                 }
                 .controlSize(.regular)
+                .fixedSize()
+                .layoutPriority(1)
                 .disabled(busy)
             }
         }
@@ -1483,23 +1684,35 @@ struct DashboardView: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 5) {
                     if vm.officialUpdateAvailable { Circle().fill(Color.red).frame(width: 8, height: 8) }
-                    Text("官方客户端更新").font(.system(size: 12.5, weight: .semibold))
+                    Text("官方客户端更新")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .fixedSize()
                 }
-                Text(subtitle).font(.system(size: 11)).lineLimit(1)
+                Text(subtitle)
+                    .font(.system(size: 11))
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
                     .foregroundColor(vm.officialUpdateError == nil ? Color.secondary : .orange)
                     .help(subtitle)
             }
-            Spacer()
+            Spacer(minLength: 8)
             Button("检查官网") { vm.checkOfficialClientUpdate(manual: true) }
+                .fixedSize()
+                .layoutPriority(1)
                 .help(vm.lastOfficialCheckAt.map { "上次检查 \($0)" } ?? "检查官网版本")
             if vm.officialUpdateAvailable, let latest = vm.officialLatestVersion {
                 Circle().fill(Color.red).frame(width: 8, height: 8)
-                Button("更新至 v\(latest)") { vm.runOfficialClientUpdate() }.buttonStyle(.borderedProminent)
+                Button("更新至 v\(latest)") { vm.runOfficialClientUpdate() }
+                    .buttonStyle(.borderedProminent)
+                    .fixedSize()
+                    .layoutPriority(1)
             } else {
-                Button("更新官方客户端") { vm.runOfficialClientUpdate() }
+                Button(vm.report?.antigravity.appExists == false ? "重试安装官方客户端" : "更新官方客户端") { vm.runOfficialClientUpdate() }
+                    .fixedSize()
+                    .layoutPriority(1)
             }
         }
-        .disabled(vm.needsBootstrap || vm.isCheckingClientUpdate || vm.activeActionLabel != nil || vm.isSyncingGithub)
+        .disabled(vm.nodePath == nil || vm.needsBootstrap || vm.isCheckingClientUpdate || vm.activeActionLabel != nil || vm.isSyncingGithub)
         .padding(.horizontal, 13)
         .padding(.vertical, 10)
         .background(RoundedRectangle(cornerRadius: 10).fill(Color(nsColor: .controlBackgroundColor)))
@@ -1541,7 +1754,7 @@ struct DashboardView: View {
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
-            .disabled(busy || vm.needsBootstrap)
+            .disabled(busy || vm.nodePath == nil || vm.needsBootstrap)
 
             Button {
                 vm.runRelaunch(force: false)
@@ -1549,7 +1762,7 @@ struct DashboardView: View {
                 Label(relaunchTitle, systemImage: "power.circle")
             }
             .controlSize(.large)
-            .disabled(busy || vm.needsBootstrap)
+            .disabled(busy || vm.nodePath == nil || vm.needsBootstrap)
 
             Button {
                 vm.runVerifyOnce()
@@ -1635,35 +1848,46 @@ struct DashboardView: View {
                 .foregroundColor(.secondary)
                 .lineLimit(1)
                 .truncationMode(.middle)
+                .help(vm.workspacePath)
 
             Button("切换目录…") {
                 vm.chooseWorkspaceDirectory()
             }
             .controlSize(.mini)
+            .fixedSize()
+            .layoutPriority(1)
             .disabled(vm.activeActionLabel != nil || vm.isSyncingGithub)
 
             Button("打开源码") {
                 vm.openInFinder(vm.workspacePath)
             }
             .controlSize(.mini)
+            .fixedSize()
+            .layoutPriority(1)
 
             if let targetDir = vm.report?.deployment.targetDir {
                 Button("打开运行目录") {
                     vm.openInFinder(targetDir)
                 }
                 .controlSize(.mini)
+                .fixedSize()
+                .layoutPriority(1)
             }
 
-            Spacer()
+            Spacer(minLength: 8)
 
             Button(vm.showLogs ? "隐藏日志" : "查看日志") {
                 vm.showLogs.toggle()
             }
             .controlSize(.mini)
+            .fixedSize()
+            .layoutPriority(1)
 
             Text("状态 \(vm.lastUpdatedText)")
                 .font(.system(size: 11))
                 .foregroundColor(.secondary)
+                .fixedSize()
+                .layoutPriority(1)
         }
     }
 
@@ -1869,10 +2093,26 @@ private final class WindowCloseProxy: NSObject, NSWindowDelegate {
 private struct WindowAccessor: NSViewRepresentable {
     let delegate: AppDelegate
     let controller: WorkbenchController
+    let requiredContentHeight: CGFloat
+    let showLogs: Bool
 
     final class AccessorView: NSView {
         weak var owner: AppDelegate?
         private let proxy = WindowCloseProxy()
+        private var didInitialFit = false
+        private var lastShowLogs = false
+        private var heightBeforeLogs: CGFloat?
+        private var pendingCollapseRestore = false
+        private var lastFittedRequiredHeight: CGFloat = 0
+        fileprivate var latestRequiredContentHeight: CGFloat = 0
+        fileprivate var latestShowLogs = false
+        private var isFitScheduled = false
+        private var collapseFallbackWorkItem: DispatchWorkItem?
+
+        deinit {
+            collapseFallbackWorkItem?.cancel()
+        }
+
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             guard let window, let owner else { return }
@@ -1881,18 +2121,222 @@ private struct WindowAccessor: NSViewRepresentable {
                 proxy.original = window.delegate
                 window.delegate = proxy
             }
+            scheduleFit(requiredContentHeight: latestRequiredContentHeight, showLogs: latestShowLogs)
+        }
+
+        func scheduleFit(requiredContentHeight: CGFloat, showLogs: Bool) {
+            latestRequiredContentHeight = requiredContentHeight
+            latestShowLogs = showLogs
+            guard !isFitScheduled else { return }
+            isFitScheduled = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.isFitScheduled = false
+                self.fitWindowHeightIfNeeded(
+                    requiredContentHeight: self.latestRequiredContentHeight,
+                    showLogs: self.latestShowLogs
+                )
+            }
+        }
+
+        private func fitWindowHeightIfNeeded(requiredContentHeight: CGFloat, showLogs: Bool) {
+            guard let window, requiredContentHeight >= 200 else { return }
+            let visibleFrame = (window.screen ?? NSScreen.main)?.visibleFrame ?? window.frame
+            let currentFrame = window.frame
+            let titleBarHeight = max(0, currentFrame.height - window.contentLayoutRect.height)
+            let maxContentHeight = max(540, visibleFrame.height - titleBarHeight - 24)
+            let targetContentHeight = min(ceil(requiredContentHeight), floor(maxContentHeight))
+            let currentContentHeight = window.contentLayoutRect.height
+
+            // 1. 首次挂载适配（无动画直接贴合）
+            if !didInitialFit {
+                didInitialFit = true
+                lastShowLogs = showLogs
+                lastFittedRequiredHeight = requiredContentHeight
+                let desiredWidth = min(900, floor(visibleFrame.width - 24))
+                let needsHeight = currentContentHeight < targetContentHeight - 1
+                let needsWidth = currentFrame.width < 880 && desiredWidth > currentFrame.width + 1
+                if needsHeight || needsWidth {
+                    let newContentHeight = needsHeight ? targetContentHeight : currentContentHeight
+                    let newWindowWidth = needsWidth ? desiredWidth : currentFrame.width
+                    applyWindowSize(
+                        window: window,
+                        newWidth: newWindowWidth,
+                        newContentHeight: newContentHeight,
+                        titleBarHeight: titleBarHeight,
+                        visibleFrame: visibleFrame,
+                        animate: false
+                    )
+                }
+                return
+            }
+
+            // 2. showLogs 状态切换
+            if showLogs != lastShowLogs {
+                collapseFallbackWorkItem?.cancel()
+                collapseFallbackWorkItem = nil
+                if showLogs {
+                    if !pendingCollapseRestore {
+                        heightBeforeLogs = currentContentHeight
+                    }
+                    pendingCollapseRestore = false
+                    lastShowLogs = true
+                    lastFittedRequiredHeight = requiredContentHeight
+                    let desiredContentHeight = min(max(currentContentHeight, targetContentHeight), floor(maxContentHeight))
+                    if desiredContentHeight > currentContentHeight + 1 {
+                        applyWindowSize(
+                            window: window,
+                            newWidth: currentFrame.width,
+                            newContentHeight: desiredContentHeight,
+                            titleBarHeight: titleBarHeight,
+                            visibleFrame: visibleFrame,
+                            animate: true
+                        )
+                    }
+                    return
+                } else {
+                    lastShowLogs = false
+                    pendingCollapseRestore = true
+                    if requiredContentHeight < lastFittedRequiredHeight - 4 {
+                        performCollapseRestore(
+                            window: window,
+                            requiredContentHeight: requiredContentHeight,
+                            targetContentHeight: targetContentHeight,
+                            maxContentHeight: maxContentHeight,
+                            titleBarHeight: titleBarHeight,
+                            visibleFrame: visibleFrame
+                        )
+                    } else {
+                        let work = DispatchWorkItem { [weak self] in
+                            guard let self, self.pendingCollapseRestore else { return }
+                            self.collapseFallbackWorkItem = nil
+                            self.fitWindowHeightIfNeeded(
+                                requiredContentHeight: self.latestRequiredContentHeight,
+                                showLogs: self.latestShowLogs
+                            )
+                        }
+                        collapseFallbackWorkItem = work
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: work)
+                    }
+                    return
+                }
+            }
+
+            // 3. 收起日志后等待高度测量回落
+            if pendingCollapseRestore {
+                if requiredContentHeight < lastFittedRequiredHeight - 4 || collapseFallbackWorkItem == nil {
+                    performCollapseRestore(
+                        window: window,
+                        requiredContentHeight: requiredContentHeight,
+                        targetContentHeight: targetContentHeight,
+                        maxContentHeight: maxContentHeight,
+                        titleBarHeight: titleBarHeight,
+                        visibleFrame: visibleFrame
+                    )
+                }
+                return
+            }
+
+            // 4. 动态内容增长（仅在内容实际变高时扩展，不对抗用户手动缩矮）
+            if requiredContentHeight > lastFittedRequiredHeight + 4 {
+                lastFittedRequiredHeight = requiredContentHeight
+                if currentContentHeight < targetContentHeight - 1 {
+                    applyWindowSize(
+                        window: window,
+                        newWidth: currentFrame.width,
+                        newContentHeight: targetContentHeight,
+                        titleBarHeight: titleBarHeight,
+                        visibleFrame: visibleFrame,
+                        animate: true
+                    )
+                }
+            } else if requiredContentHeight < lastFittedRequiredHeight - 4 {
+                lastFittedRequiredHeight = requiredContentHeight
+            }
+        }
+
+        private func performCollapseRestore(
+            window: NSWindow,
+            requiredContentHeight: CGFloat,
+            targetContentHeight: CGFloat,
+            maxContentHeight: CGFloat,
+            titleBarHeight: CGFloat,
+            visibleFrame: NSRect
+        ) {
+            collapseFallbackWorkItem?.cancel()
+            collapseFallbackWorkItem = nil
+            pendingCollapseRestore = false
+            lastFittedRequiredHeight = requiredContentHeight
+            guard let restoreHeight = heightBeforeLogs else { return }
+            heightBeforeLogs = nil
+            let desiredContentHeight = min(max(restoreHeight, targetContentHeight), floor(maxContentHeight))
+            applyWindowSize(
+                window: window,
+                newWidth: window.frame.width,
+                newContentHeight: desiredContentHeight,
+                titleBarHeight: titleBarHeight,
+                visibleFrame: visibleFrame,
+                animate: true
+            )
+        }
+
+        private func applyWindowSize(
+            window: NSWindow,
+            newWidth: CGFloat,
+            newContentHeight: CGFloat,
+            titleBarHeight: CGFloat,
+            visibleFrame: NSRect,
+            animate: Bool
+        ) {
+            let currentFrame = window.frame
+            let newWindowHeight = ceil(newContentHeight + titleBarHeight)
+            let roundedWidth = ceil(newWidth)
+            let maxWindowHeight = max(540 + titleBarHeight, visibleFrame.height - 16)
+            let clampedHeight = min(newWindowHeight, floor(maxWindowHeight))
+            let maxWindowWidth = max(820, visibleFrame.width - 16)
+            let clampedWidth = min(roundedWidth, floor(maxWindowWidth))
+
+            var newOriginY = currentFrame.maxY - clampedHeight
+            let minY = visibleFrame.minY + 8
+            let maxY = visibleFrame.maxY - 8
+            if newOriginY < minY {
+                newOriginY = minY
+            }
+            if newOriginY + clampedHeight > maxY {
+                newOriginY = max(minY, maxY - clampedHeight)
+            }
+
+            var newOriginX = currentFrame.origin.x
+            let minX = visibleFrame.minX + 8
+            let maxX = visibleFrame.maxX - 8
+            if newOriginX + clampedWidth > maxX {
+                newOriginX = max(minX, maxX - clampedWidth)
+            }
+            if newOriginX < minX {
+                newOriginX = minX
+            }
+
+            let newFrame = NSRect(x: newOriginX, y: newOriginY, width: clampedWidth, height: clampedHeight)
+            if abs(newFrame.width - currentFrame.width) <= 1 && abs(newFrame.height - currentFrame.height) <= 1 {
+                return
+            }
+            window.setFrame(newFrame, display: true, animate: animate)
         }
     }
 
     func makeNSView(context: Context) -> AccessorView {
         let view = AccessorView()
         view.owner = delegate
+        view.latestRequiredContentHeight = requiredContentHeight
+        view.latestShowLogs = showLogs
         delegate.controller = controller
         delegate.updateBadge()
         return view
     }
 
-    func updateNSView(_ nsView: AccessorView, context: Context) {}
+    func updateNSView(_ nsView: AccessorView, context: Context) {
+        nsView.scheduleFit(requiredContentHeight: requiredContentHeight, showLogs: showLogs)
+    }
 }
 
 @MainActor
@@ -1979,6 +2423,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         allowTerminate = true
+        if controller?.cancelNodeInstallForQuit() == true { return .terminateLater }
         return .terminateNow
     }
 
@@ -1999,6 +2444,7 @@ struct AntigravityControlApp: App {
         Window("Antigravity 控制台", id: "main") {
             DashboardView(delegate: appDelegate, vm: controller)
         }
+        .defaultSize(width: 900, height: 720)
         .windowResizability(.contentMinSize)
         .commands {
             CommandGroup(replacing: .newItem) {}

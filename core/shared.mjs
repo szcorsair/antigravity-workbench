@@ -710,7 +710,9 @@ export function resolveStableNodeExecPath() {
   if (process.platform === 'darwin') {
     try {
       const realCurrent = fs.realpathSync(process.execPath);
-      for (const candidate of ['/opt/homebrew/bin/node', '/usr/local/bin/node']) {
+      // 保持启动服务与安装时已验证的 Node 一致，即使 Homebrew 也指向同一文件。
+      const managed = path.join(os.homedir(), '.gemini/antigravity/runtime/node/bin/node');
+      for (const candidate of [managed, '/opt/homebrew/bin/node', '/usr/local/bin/node']) {
         if (fs.existsSync(candidate) && fs.realpathSync(candidate) === realCurrent) {
           return candidate;
         }

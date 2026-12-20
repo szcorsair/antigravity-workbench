@@ -17,6 +17,11 @@
 #endif
 
 #include <windows.h>
+#include <winhttp.h>
+#include <bcrypt.h>
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
 #include <commctrl.h>
 #include <dwmapi.h>
 #include <gdiplus.h>
@@ -562,9 +567,9 @@ CommandExecResult run_process_hidden(
 
 // MARK: - Node.js (>= 22.13.0) Discovery
 
-bool is_supported_node_binary(const std::string& exe_path) {
+bool is_supported_node_binary(const std::string& exe_path, ActiveProcessGuard* active_proc = nullptr) {
     if (!file_exists_utf8(exe_path)) return false;
-    auto res = run_process_hidden(exe_path, {"-p", "process.versions.node"}, "", 4000);
+    auto res = run_process_hidden(exe_path, {"-p", "process.versions.node"}, "", 4000, active_proc);
     if (res.exit_code != 0) return false;
     return parse_node_version_supported(trim_copy(res.stdout_text));
 }
@@ -591,7 +596,173 @@ void collect_versioned_node_bins(const std::string& root_dir, const std::string&
     }
 }
 
+namespace fs = std::filesystem;
+
+fs::path node_root() {
+    return fs::path(utf8_to_wide(get_user_home())) / L".gemini\\antigravity\\runtime";
+}
+
+using NodeProgress = std::function<void(const std::string&)>;
+
+struct NodeHash {
+    BCRYPT_ALG_HANDLE algorithm = nullptr;
+    BCRYPT_HASH_HANDLE handle = nullptr;
+    ~NodeHash() {
+        if (handle) BCryptDestroyHash(handle);
+        if (algorithm) BCryptCloseAlgorithmProvider(algorithm, 0);
+    }
+    void start() {
+        if (BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_SHA256_ALGORITHM, nullptr, 0) < 0 ||
+            BCryptCreateHash(algorithm, &handle, nullptr, 0, nullptr, 0, 0) < 0)
+            throw std::runtime_error("无法初始化 SHA-256");
+    }
+    std::string finish() {
+        unsigned char bytes[32];
+        if (BCryptFinishHash(handle, bytes, sizeof bytes, 0) < 0) throw std::runtime_error("SHA-256 计算失败");
+        std::ostringstream out;
+        for (auto b : bytes) out << std::hex << std::setw(2) << std::setfill('0') << int(b);
+        return out.str();
+    }
+};
+
+void check_node_cancelled(const std::atomic<bool>* shutting_down) {
+    if (shutting_down->load()) throw std::runtime_error("控制台已退出，取消补全运行环境");
+}
+
+std::string download_node_file(const std::string& resource, const fs::path& archive,
+                               const NodeProgress& progress, const std::atomic<bool>* shutting_down) {
+    check_node_cancelled(shutting_down);
+    using Internet = std::unique_ptr<void, decltype(&WinHttpCloseHandle)>;
+    Internet session(WinHttpOpen(L"AntigravityWorkbench", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+        nullptr, nullptr, 0), WinHttpCloseHandle);
+    if (!session || !WinHttpSetTimeouts(session.get(), 15000, 15000, 30000, 30000))
+        throw std::runtime_error("无法初始化 WinHTTP");
+    Internet host(WinHttpConnect(session.get(), L"nodejs.org", INTERNET_DEFAULT_HTTPS_PORT, 0), WinHttpCloseHandle);
+    if (!host) throw std::runtime_error("无法连接 nodejs.org");
+    Internet request(WinHttpOpenRequest(host.get(), L"GET", utf8_to_wide("/dist/" + resource).c_str(),
+        nullptr, nullptr, nullptr, WINHTTP_FLAG_SECURE), WinHttpCloseHandle);
+    DWORD policy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+    if (!request || !WinHttpSetOption(request.get(), WINHTTP_OPTION_REDIRECT_POLICY, &policy, sizeof policy) ||
+        !WinHttpSendRequest(request.get(), nullptr, 0, nullptr, 0, 0, 0) ||
+        !WinHttpReceiveResponse(request.get(), nullptr))
+        throw std::runtime_error("Node.js 请求失败或超时，请检查网络");
+    DWORD status = 0, len = sizeof status;
+    if (!WinHttpQueryHeaders(request.get(), WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+            nullptr, &status, &len, nullptr) || status != 200)
+        throw std::runtime_error("Node.js 响应异常，禁止重定向，HTTP " + std::to_string(status));
+    DWORD total = 0;
+    len = sizeof total;
+    bool known = WinHttpQueryHeaders(request.get(), WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER,
+        nullptr, &total, &len, nullptr);
+    if (!known && GetLastError() != ERROR_WINHTTP_HEADER_NOT_FOUND) throw std::runtime_error("无效的下载长度");
+    const DWORD limit = archive.empty() ? 1048576 : 134217728;
+    if (total > limit) throw std::runtime_error("Node.js 下载超过大小限制");
+    std::string manifest;
+    std::ofstream output;
+    NodeHash hash;
+    if (!archive.empty()) {
+        output.open(archive, std::ios::binary);
+        if (!output) throw std::runtime_error("无法创建 Node.js 暂存文件");
+        hash.start();
+    }
+    using Clock = std::chrono::steady_clock;
+    auto start = Clock::now();
+    double last = -1;
+    DWORD size = 0;
+    for (;;) {
+        check_node_cancelled(shutting_down);
+        unsigned char data[65536];
+        DWORD count = 0;
+        if (!WinHttpReadData(request.get(), data, sizeof data, &count)) throw std::runtime_error("Node.js 下载中断或超时");
+        if (!count) break;
+        size += count;
+        if (size > limit) throw std::runtime_error("Node.js 下载超过大小限制");
+        const double seconds = std::chrono::duration<double>(Clock::now() - start).count();
+        if (seconds > 300) throw std::runtime_error("Node.js 下载超时");
+        if (archive.empty()) {
+            manifest.append(reinterpret_cast<char*>(data), count);
+            continue;
+        }
+        if (!output.write(reinterpret_cast<char*>(data), count)) throw std::runtime_error("写入 Node.js 暂存文件失败");
+        if (BCryptHashData(hash.handle, data, count, 0) < 0) throw std::runtime_error("SHA-256 计算失败");
+        if (seconds - last >= 0.5 || size == total) {
+            std::ostringstream msg;
+            msg << "Node.js " << std::fixed << std::setprecision(1);
+            if (total) msg << 100.0 * size / total << "% ";
+            msg << size / 1048576.0 << " MB · " << size / 1048576.0 / std::max(0.001, seconds) << " MB/s";
+            progress(msg.str());
+            last = seconds;
+        }
+    }
+    if (!size || (known && size != total)) throw std::runtime_error("Node.js 下载长度不符");
+    if (archive.empty()) return manifest;
+    output.close();
+    if (!output) throw std::runtime_error("保存 Node.js 压缩包失败");
+    return hash.finish();
+}
+
+void install_private_node(const NodeProgress& progress, ActiveProcessGuard* active_proc,
+                          const std::atomic<bool>* shutting_down) {
+    auto cpu = get_env_utf8(L"PROCESSOR_ARCHITEW6432");
+    if (cpu.empty()) cpu = get_env_utf8(L"PROCESSOR_ARCHITECTURE");
+    const std::string arch = cpu == "ARM64" ? "arm64" : cpu == "AMD64" ? "x64" : "";
+    if (arch.empty()) throw std::runtime_error("不支持的 Windows 芯片架构");
+    const auto root = node_root();
+    const auto id = std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64());
+    const auto stage = root / (L".staging-" + id);
+    const auto backup = root / (L".bak-" + id);
+    const auto target = root / L"node";
+    if (!fs::create_directories(stage)) throw std::runtime_error("暂存目录已存在");
+    struct Cleanup {
+        fs::path dir;
+        const NodeProgress& progress;
+        ~Cleanup() noexcept {
+            try {
+                std::error_code ec;
+                fs::remove_all(dir, ec);
+                if (ec) progress("暂存目录清理失败，请检查权限");
+            } catch (...) {
+                // 异常展开期间，清理和进度回调都不能让异常逃出析构函数。
+            }
+        }
+    } cleanup{stage, progress};
+    progress("正在获取 Node.js 官方校验清单…");
+    auto manifest = download_node_file("latest-v22.x/SHASUMS256.txt", {}, progress, shutting_down);
+    check_node_cancelled(shutting_down);
+    auto release = parse_node_release(manifest, arch);
+    if (!release) throw std::runtime_error("未找到满足 22.13.0 要求的官方 Node.js 22.x");
+    auto digest = download_node_file("v" + release->version + "/" + release->filename,
+                                     stage / L"node.zip", progress, shutting_down);
+    if (_stricmp(digest.c_str(), release->hash.c_str()) != 0) throw std::runtime_error("Node.js SHA-256 校验失败");
+    check_node_cancelled(shutting_down);
+    progress("正在安全解压并验证 Node.js…");
+    // 以 runtime 为工作目录，只把生成的目录名放入脚本，用户路径由 PowerShell 解析。
+    const std::string script = std::string("$ErrorActionPreference='Stop'\n") + kExpandNodeArchive +
+        "\n$stage = [IO.Path]::Combine([Environment]::CurrentDirectory, '" + wide_to_utf8(stage.filename().wstring()) + "')"
+        "\nExpand-NodeArchive (Join-Path $stage 'node.zip') (Join-Path $stage 'node') '" +
+        release->filename.substr(0, release->filename.size() - 4) + "'";
+    auto ps = join_path(get_env_utf8(L"SystemRoot"), "System32\\WindowsPowerShell\\v1.0\\powershell.exe");
+    auto result = run_process_hidden(ps, {"-NoProfile", "-NonInteractive", "-Command", script},
+        wide_to_utf8(root.wstring()), 120000, active_proc);
+    check_node_cancelled(shutting_down);
+    if (result.exit_code != 0) throw std::runtime_error("Node.js 解压失败，路径非法、权限不足或超时");
+    if (!is_supported_node_binary(wide_to_utf8((stage / L"node/node.exe").wstring()), active_proc))
+        throw std::runtime_error("解压后的 Node.js 版本不合格");
+    const bool existing = fs::exists(target);
+    check_node_cancelled(shutting_down);
+    if (existing) fs::rename(target, backup);
+    std::error_code ec;
+    fs::rename(stage / L"node", target, ec);
+    if (ec) {
+        if (existing) fs::rename(backup, target);
+        throw std::runtime_error("无法替换 Node.js，请检查目录权限");
+    }
+    if (existing) { std::error_code rm_ec; fs::remove_all(backup, rm_ec); }
+}
+
 std::string resolve_node_executable() {
+    auto managed = wide_to_utf8((node_root() / L"node" / L"node.exe").wstring());
+    if (is_supported_node_binary(managed)) return managed;
     std::vector<std::string> candidates;
 
     // 1. Check PATH via `where.exe node`
@@ -747,6 +918,7 @@ void draw_text_wrap(
 // MARK: - Main Controller Window
 
 struct ActionPayload {
+    bool installing_node = false;
     std::vector<std::string> subcommand_args;
     std::string stamp;
     bool is_relaunch = false;
@@ -978,6 +1150,8 @@ public:
     std::optional<StatusReport> report;
     std::string error_message;
     bool needs_bootstrap = false;
+    bool attempted_client_install = false;
+    bool initial_client_check = true;
     bool pending_auto_relaunch_after_bootstrap = false;
     bool show_self_install_btn = false;
     HANDLE* singleton_mutex_ptr = nullptr;
@@ -1357,7 +1531,7 @@ public:
             ? ("快速部署更新 (" + std::to_string(pending_count) + ")")
             : "快速部署同步";
         std::string relaunch_title = client_running ? "以 CDP 重启客户端" : "以 CDP 启动客户端";
-        std::string gh_sync_title = is_syncing_github
+        std::string gh_sync_title = node_path.empty() ? "重试补全运行环境" : is_syncing_github
             ? (needs_bootstrap ? "拉取中…" : "检查中…")
             : (needs_bootstrap ? "从 GitHub 拉取并生成" : "立即从 GitHub 更新");
 
@@ -1366,12 +1540,12 @@ public:
         SetWindowTextW(hBtnConsoleUpdate, utf8_to_wide(upgrade).c_str());
         EnableWindow(hBtnConsoleUpdate, can_apply_console());
         const bool available = official.update_available == true && official.latest_version.has_value();
-        const auto title = available ? "更新至 v" + *official.latest_version : "更新官方客户端";
+        const auto title = report && !report->antigravity.app_exists ? "重试安装官方客户端" : available ? "更新至 v" + *official.latest_version : "更新官方客户端";
         SetWindowTextW(hBtnClientUpdate, utf8_to_wide(title).c_str());
         SetWindowLongPtrW(hBtnClientUpdate, GWLP_USERDATA,
             static_cast<LONG_PTR>(available ? ButtonStyle::Primary : ButtonStyle::Secondary));
-        EnableWindow(hBtnClientCheck, !busy && !needs_bootstrap && !checking_client);
-        EnableWindow(hBtnClientUpdate, !busy && !needs_bootstrap && !checking_client);
+        EnableWindow(hBtnClientCheck, !busy && !node_path.empty() && !needs_bootstrap && !checking_client);
+        EnableWindow(hBtnClientUpdate, !busy && !node_path.empty() && !needs_bootstrap && !checking_client);
         SetWindowTextW(hBtnDeploy, utf8_to_wide(deploy_title).c_str());
         SetWindowTextW(hBtnRelaunch, utf8_to_wide(relaunch_title).c_str());
         SetWindowTextW(hBtnGhSync, utf8_to_wide(gh_sync_title).c_str());
@@ -1390,8 +1564,8 @@ public:
         EnableWindow(hChkAutoUpdate, !is_git ? TRUE : FALSE);
         EnableWindow(hBtnGhConfig, !busy ? TRUE : FALSE);
         EnableWindow(hBtnGhSync, !busy ? TRUE : FALSE);
-        EnableWindow(hBtnDeploy, (!busy && !needs_bootstrap) ? TRUE : FALSE);
-        EnableWindow(hBtnRelaunch, (!busy && !needs_bootstrap) ? TRUE : FALSE);
+        EnableWindow(hBtnDeploy, (!busy && !node_path.empty() && !needs_bootstrap) ? TRUE : FALSE);
+        EnableWindow(hBtnRelaunch, (!busy && !node_path.empty() && !needs_bootstrap) ? TRUE : FALSE);
         EnableWindow(hBtnVerify, (!busy && installed) ? TRUE : FALSE);
         EnableWindow(hBtnRollback, (!busy && rollback_ok) ? TRUE : FALSE);
         EnableWindow(hBtnUninstall, (!busy && installed) ? TRUE : FALSE);
@@ -1645,24 +1819,59 @@ public:
         }
 
         if (guard->manual || guard->used_bootstrap || startup_check_pending) check_console_update();
-        if (guard->used_bootstrap) check_official_client(false);
         sync_controls_state();
         InvalidateRect(hwnd, nullptr, FALSE);
     }
 
     // MARK: - Actions & CLI Subprocess Dispatch
 
-    void trigger_refresh_status() {
-        if (is_refreshing || shutting_down.load()) return;
-        if (node_path.empty()) {
-            node_path = resolve_node_executable();
+    void post_progress(const std::string& line) {
+        auto* progress = new std::string(line);
+        if (shutting_down.load() || !PostMessageW(hwnd, kWmActionProgress, 0, reinterpret_cast<LPARAM>(progress))) {
+            delete progress;
         }
-        if (node_path.empty()) {
-            error_message = "未找到可用的 Node.js (>= 22.13.0)，请先安装 Node.js LTS 并确保加入 PATH。";
-            sync_controls_state();
-            InvalidateRect(hwnd, nullptr, FALSE);
+    }
+
+    void start_runtime() {
+        if (!active_action_label.empty() || is_syncing_github || shutting_down.load()) return;
+        if (!node_path.empty()) {
+            trigger_refresh_status();
+            if (auto_update_github && !is_git_workspace_dir(workspace_path)) {
+                SetTimer(hwnd, kTimerStartupSync, 1200, nullptr);
+            }
             return;
         }
+        active_action_label = "正在补全运行环境 · Node.js 22.x";
+        error_message.clear();
+        selected_log_tab = LogTab::Command;
+        command_log = active_action_label + "\n";
+        if (!show_logs) set_show_logs(true);
+        refresh_log_box();
+        sync_controls_state();
+        InvalidateRect(hwnd, nullptr, FALSE);
+        if (action_thread.joinable()) action_thread.join();
+        action_thread = std::thread([this] {
+            auto* payload = new ActionPayload();
+            payload->installing_node = true;
+            try {
+                install_private_node([this](const std::string& line) {
+                    post_progress(line);
+                }, &active_action_proc, &shutting_down);
+                payload->result.exit_code = 0;
+            } catch (const fs::filesystem_error& error) {
+                payload->result.stderr_text = "无法写入运行目录，请检查权限、空间或文件占用，错误码 " +
+                    std::to_string(error.code().value());
+            } catch (const std::runtime_error& error) {
+                payload->result.stderr_text = error.what();
+            }
+            if (shutting_down.load() || !PostMessageW(hwnd, kWmActionDone, 0, reinterpret_cast<LPARAM>(payload))) {
+                delete payload;
+            }
+        });
+    }
+
+    void trigger_refresh_status() {
+        if (node_path.empty() || is_refreshing || shutting_down.load()) return;
         std::string install_script = join_path(workspace_path, "install.mjs");
         if (!file_exists_utf8(install_script)) {
             needs_bootstrap = true;
@@ -1740,7 +1949,20 @@ public:
         }
         InvalidateRect(hwnd, nullptr, FALSE);
 
-        if (pending_auto_relaunch_after_bootstrap && report.has_value()) {
+        if (!report || !error_message.empty() || needs_bootstrap || node_path.empty()) return;
+        if (!report->antigravity.app_exists && !attempted_client_install && !checking_client &&
+            !is_syncing_github && !applying_console && active_action_label.empty()) {
+            attempted_client_install = true;
+            initial_client_check = false;
+            pending_auto_relaunch_after_bootstrap = false;
+            run_cli_action(kClientUpdateLabel, {"update-client"}, false, false, true);
+            return;
+        }
+        if (initial_client_check && report->antigravity.app_exists) {
+            initial_client_check = false;
+            check_official_client(false);
+        }
+        if (pending_auto_relaunch_after_bootstrap) {
             pending_auto_relaunch_after_bootstrap = false;
             if (report->antigravity.app_exists && !report->live_window.reachable &&
                 active_action_label.empty() && !is_syncing_github) {
@@ -1943,12 +2165,7 @@ public:
             full_args.insert(full_args.end(), sub_args.begin(), sub_args.end());
             payload->result = run_process_hidden(node_copy, full_args, ws_copy,
                 sub_args.front() == "update-client" ? 600000 : 90000, &active_action_proc,
-                [this](const std::string& line) {
-                    auto* progress = new std::string(line);
-                    if (shutting_down.load() || !PostMessageW(hwnd, kWmActionProgress, 0, reinterpret_cast<LPARAM>(progress))) {
-                        delete progress;
-                    }
-                });
+                [this](const std::string& line) { post_progress(line); });
 
             if (shutting_down.load() || !PostMessageW(hwnd, kWmActionDone, 0, reinterpret_cast<LPARAM>(payload))) {
                 delete payload;
@@ -1961,6 +2178,21 @@ public:
         std::unique_ptr<ActionPayload> guard(payload);
         active_action_label.clear();
         if (!guard) return;
+
+        if (guard->installing_node) {
+            if (guard->result.exit_code == 0) {
+                node_path = wide_to_utf8((node_root() / L"node" / L"node.exe").wstring());
+                command_log += "Node.js 已就绪\n";
+                start_runtime();
+            } else {
+                error_message = "补全运行环境失败：" + guard->result.stderr_text;
+                command_log += error_message + "\n";
+            }
+            refresh_log_box();
+            sync_controls_state();
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return;
+        }
 
         std::string joined;
         for (size_t i = 0; i < guard->subcommand_args.size(); ++i) {
@@ -1985,7 +2217,7 @@ public:
 
         if (client_update) {
             auto& args = guard->subcommand_args;
-            if (guard->result.exit_code == 2 && args.back() != "--force" &&
+            if (!guard->is_auto_post_bootstrap && guard->result.exit_code == 2 && args.back() != "--force" &&
                 (out_t + err_t).find("active_conversation_detected") != std::string::npos &&
                 MessageBoxW(hwnd, L"更新可能中断正在生成的回复，是否强制更新？", L"检测到活跃对话",
                     MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES) {
@@ -2768,11 +3000,7 @@ public:
                 SetTimer(hwnd, kTimerClientCheck, 1800000, nullptr); // 每 30 分钟检查官方客户端
                 SetTimer(hwnd, kTimerAutoRefresh, 5000, nullptr);
                 update_github_timer();
-                trigger_refresh_status();
-                check_official_client(false);
-                if (auto_update_github && !is_git_workspace_dir(workspace_path)) {
-                    SetTimer(hwnd, kTimerStartupSync, 1200, nullptr);
-                }
+                start_runtime();
                 return 0;
             }
             case WM_GETMINMAXINFO: {
@@ -2823,6 +3051,7 @@ public:
                         trigger_github_sync(false, false);
                     }
                 } else if (wp == kTimerStartupSync) {
+                    if (is_refreshing || !active_action_label.empty()) return 0;
                     KillTimer(hwnd, kTimerStartupSync);
                     if (auto_update_github && !is_syncing_github && active_action_label.empty() && !is_git_workspace_dir(workspace_path)) {
                         trigger_github_sync(false, false);
@@ -2884,7 +3113,8 @@ public:
                         run_official_client_update();
                         return 0;
                     case kIdGhSync:
-                        trigger_manual_github_sync();
+                        if (node_path.empty()) start_runtime();
+                        else trigger_manual_github_sync();
                         break;
                     case kIdRefresh:
                         trigger_refresh_status();

@@ -48,7 +48,8 @@ export async function detectEnvironment(channel = 'auto') {
     let appPath;
     if (process.platform === 'darwin') {
       portFile = path.join(home, 'Library/Application Support', appDirName, 'DevToolsActivePort');
-      appPath = isInsiders ? '/Applications/Antigravity - Insiders.app' : '/Applications/Antigravity.app';
+      const system = path.join('/Applications', appDirName + '.app');
+      appPath = fs.existsSync(system) ? system : path.join(home, 'Applications', appDirName + '.app');
     } else if (process.platform === 'win32') {
       const appData = process.env.APPDATA || path.join(home, 'AppData/Roaming');
       portFile = path.join(appData, appDirName, 'DevToolsActivePort');
@@ -61,7 +62,7 @@ export async function detectEnvironment(channel = 'auto') {
     const portFileExists = fs.existsSync(portFile);
     const appExists = appPath
       ? fs.existsSync(appPath)
-      : portFileExists || fs.existsSync(path.dirname(portFile)) || fs.existsSync(dotDir);
+      : process.platform !== 'win32' && (portFileExists || fs.existsSync(path.dirname(portFile)) || fs.existsSync(dotDir));
     return {
       channel: ch,
       appExists,

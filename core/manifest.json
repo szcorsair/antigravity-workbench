@@ -81,16 +81,16 @@
       "bytes": 32330
     },
     "installer/client-update.mjs": {
-      "sha256": "fe9afb00107567640db6812021e6eb5a973b4754d64138ad2efc9eda34bb2ff4",
-      "bytes": 16401
+      "sha256": "a93c240ac8db1abb7ca6bdbed3fefe681c0cbc5863a114e31847e87121dc624c",
+      "bytes": 17192
     },
     "installer/console-update.mjs": {
       "sha256": "e72674671de3d4e7cc3cf1b08dbd1620368389d2d48290bf9b2d0f12c88ca535",
       "bytes": 22239
     },
     "installer/env.mjs": {
-      "sha256": "55fdb936d496f460acb58b278c4524f3b5203049ee480ab47f0c55d80ad77076",
-      "bytes": 11357
+      "sha256": "58cf3d0fe0ba05ab49ba6f7a58fd1f6276b82228a7db6f27c3624ff26fe2129e",
+      "bytes": 11457
     },
     "installer/features.mjs": {
       "sha256": "af6efd011e3bdaf87d6ab49da1df1d69990771f9f25c4500d42fc872d0a4fb9c",
@@ -157,8 +157,8 @@
       "bytes": 3313
     },
     "shared.mjs": {
-      "sha256": "b51b1e7d923fbefdad927fed5366b25609e99358721efd9aa0e460712d3697fc",
-      "bytes": 23082
+      "sha256": "be2169b0e085276a930c7d50957aa3b48989be64aafc10db41e8e01fed97a7d4",
+      "bytes": 23290
     },
     "styles/00-base.css": {
       "sha256": "e722628d1f53e5d783c133256c8dabf8a0baebda8cfce932b5618928fb17f94b",

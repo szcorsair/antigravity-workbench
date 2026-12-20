@@ -1,4 +1,4 @@
-﻿﻿#!/usr/bin/env pwsh
+﻿#!/usr/bin/env pwsh
 # Antigravity Workbench — Windows x64 零编译一键本地安装/更新脚本
 # 用法: powershell -ExecutionPolicy Bypass -File .\install-win.ps1 [-SyncUser] [-NoRelaunch] [-NoOpen] [-NoDesktopShortcut]
 [CmdletBinding()]
@@ -46,7 +46,7 @@ Antigravity Workbench Windows x64 一键安装脚本（无需 Visual Studio / Gi
 
 选项:
   -SyncUser / --sync-user                   用安装包内的 user/ 配置覆盖本机已有的运行配置
-  -NoRelaunch / --no-relaunch               只完成部署与控制台安装，不重启 Antigravity
+  -NoRelaunch / --no-relaunch               缺失时仍安装，但不启动或重启 Antigravity
   -NoOpen / --no-open                       安装完成后不自动打开「Antigravity 控制台.exe」
   -NoDesktopShortcut / --no-desktop-shortcut 不在桌面创建控制台快捷方式（仍创建开始菜单快捷方式）
 '@
@@ -82,17 +82,116 @@ function Test-SupportedNode {
     try {
         $ver = & $BinPath -p 'process.versions.node' 2>$null
         if ($LASTEXITCODE -ne 0 -or -not $ver) { return $false }
-        $parts = ($ver.Trim()) -split '\.'
-        if ($parts.Count -lt 2) { return $false }
-        $major = [int]$parts[0]
-        $minor = [int]$parts[1]
-        return ($major -gt 22) -or ($major -eq 22 -and $minor -ge 13)
+        $version = $ver.Trim()
+        return $version -match '^[0-9]+\.[0-9]+\.[0-9]+$' -and [version]$version -ge [version]'22.13.0'
     } catch {
         return $false
     }
 }
 
+$NodeRoot = Join-Path $HomeDir '.gemini\antigravity\runtime'
+$ManagedNode = Join-Path $NodeRoot 'node\node.exe'
+
+# 此函数同时嵌入 Windows 控制台，必须独立于安装脚本上下文。
+function Expand-NodeArchive {
+    param([string]$Archive, [string]$Destination, [string]$Top)
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $root = [IO.Path]::GetFullPath($Destination) + '\'
+    $zip = [IO.Compression.ZipFile]::OpenRead($Archive)
+    try {
+        foreach ($entry in $zip.Entries) {
+            $name = $entry.FullName.Replace('\', '/')
+            if (-not $name.StartsWith("$Top/", [StringComparison]::Ordinal) -or
+                $name -match '(^|/)\.\.(/|$)|:|//') { throw "非法 ZIP 路径 $name" }
+            $relative = $name.Substring($Top.Length + 1)
+            if (!$relative) { continue }
+            $path = [IO.Path]::GetFullPath([IO.Path]::Combine($root, $relative))
+            if (!$path.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) { throw "ZIP 路径越界 $name" }
+            if ($name.EndsWith('/')) { continue }
+            [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path))
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $path)
+        }
+    } finally { $zip.Dispose() }
+}
+
+function Save-NodeFile {
+    param([string]$Resource, [string]$Destination, [long]$Limit)
+    $request = [Net.HttpWebRequest]::Create("https://nodejs.org/dist/$Resource")
+    $request.AllowAutoRedirect = $false
+    $request.Timeout = 30000
+    $request.ReadWriteTimeout = 30000
+    $response = $request.GetResponse()
+    try {
+        if ([int]$response.StatusCode -ne 200) { throw "Node.js HTTP 状态异常，禁止重定向" }
+        $length = $response.ContentLength
+        if ($length -gt $Limit) { throw 'Node.js 下载超过大小限制' }
+        $stream = $response.GetResponseStream()
+        $output = [IO.File]::Create($Destination)
+        try {
+            $buffer = New-Object byte[] 65536
+            $timer = [Diagnostics.Stopwatch]::StartNew()
+            $last = -1
+            $size = 0
+            while (($count = $stream.Read($buffer, 0, $buffer.Length)) -gt 0) {
+                $size += $count
+                if ($size -gt $Limit) { throw 'Node.js 下载超过大小限制' }
+                $output.Write($buffer, 0, $count)
+                $seconds = $timer.Elapsed.TotalSeconds
+                if ($seconds -gt 300) { throw 'Node.js 下载超时' }
+                if ($seconds - $last -ge 0.5 -or $size -eq $length) {
+                    $percent = if ($length -gt 0) { '{0:P1}' -f ($size / $length) } else { '下载中' }
+                    Write-Host ('Node.js {0} {1:F2} MB · {2:F2} MB/s' -f $percent, ($size / 1MB), ($size / 1MB / [Math]::Max(0.001, $seconds)))
+                    $last = $seconds
+                }
+            }
+            if (!$size -or ($length -ge 0 -and $size -ne $length)) { throw 'Node.js 下载长度不符' }
+        } finally { $output.Dispose() }
+    } finally { $response.Close() }
+}
+
+function Install-PrivateNode {
+    $cpu = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
+    $arch = switch ($cpu) {
+        'ARM64' { 'arm64' }
+        'AMD64' { 'x64' }
+        default { throw "不支持的 Windows 芯片架构 $cpu" }
+    }
+    $id = [Guid]::NewGuid().ToString()
+    $stage = Join-Path $NodeRoot ".staging-$id"
+    $backup = Join-Path $NodeRoot ".bak-$id"
+    $target = Join-Path $NodeRoot 'node'
+    $candidate = Join-Path $stage 'node'
+    $archive = Join-Path $stage 'node.zip'
+    $sums = Join-Path $stage 'sums'
+    [void][IO.Directory]::CreateDirectory($stage)
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        Save-NodeFile 'latest-v22.x/SHASUMS256.txt' $sums 1MB
+        $pattern = '^([a-fA-F0-9]{64})\s+(node-v(22\.[0-9]+\.[0-9]+)-win-' + $arch + '\.zip)\r?$'
+        $match = [regex]::Match([IO.File]::ReadAllText($sums), "(?m)$pattern")
+        if (!$match.Success -or [version]$match.Groups[3].Value -lt [version]'22.13.0') {
+            throw '未找到符合要求的官方 Node.js 22.x (>= 22.13.0)'
+        }
+        $filename = $match.Groups[2].Value
+        Save-NodeFile "v$($match.Groups[3].Value)/$filename" $archive 128MB
+        if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $match.Groups[1].Value) {
+            throw 'Node.js SHA-256 校验失败'
+        }
+        Expand-NodeArchive $archive $candidate ([IO.Path]::GetFileNameWithoutExtension($filename))
+        if (!(Test-SupportedNode (Join-Path $candidate 'node.exe'))) { throw '解压后的 Node.js 版本不合格' }
+        $existing = [IO.Directory]::Exists($target)
+        if ($existing) { [IO.Directory]::Move($target, $backup) }
+        try { [IO.Directory]::Move($candidate, $target) }
+        catch {
+            if ($existing) { [IO.Directory]::Move($backup, $target) }
+            throw
+        }
+        if ($existing) { Remove-Item -LiteralPath $backup -Recurse -Force -ErrorAction SilentlyContinue }
+    } finally { Remove-Item -LiteralPath $stage -Recurse -Force }
+}
+
 function Resolve-NodeExecutable {
+    if (Test-SupportedNode $ManagedNode) { return $ManagedNode }
     $candidates = New-Object System.Collections.Generic.List[string]
 
     try {
@@ -139,9 +238,10 @@ function Resolve-NodeExecutable {
 
 $NodeBin = Resolve-NodeExecutable
 if (-not $NodeBin) {
-    Write-Host '[ERROR] 未找到可用的 Node.js (>= 22.13.0)。' -ForegroundColor Red
-    Write-Host '        请先安装 Node.js 22+ LTS（例如在终端运行: winget install OpenJS.NodeJS.LTS 或前往 https://nodejs.org/ 下载安装），完成后重新运行本脚本。' -ForegroundColor Yellow
-    exit 1
+    Write-Host '[1/5] 正在补全私有 Node.js 22.x…'
+    try { Install-PrivateNode }
+    catch { throw "补全运行环境失败，请检查网络及写入权限。$($_.Exception.Message)" }
+    $NodeBin = $ManagedNode
 }
 $NodeVer = (& $NodeBin -p 'process.versions.node').Trim()
 Write-Host "[1/5] 检测到 Node.js v$NodeVer ($NodeBin)" -ForegroundColor Cyan
@@ -242,38 +342,24 @@ if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE
 }
 
-if (-not $NoRelaunch) {
-    $hasClient = $false
-    foreach ($c in @(
-        (Join-Path $LocalAppData 'Programs\Antigravity\Antigravity.exe'),
-        (Join-Path $env:ProgramFiles 'Antigravity\Antigravity.exe'),
-        (Join-Path $LocalAppData 'Programs\Antigravity - Insiders\Antigravity - Insiders.exe'),
-        (Join-Path $env:ProgramFiles 'Antigravity - Insiders\Antigravity - Insiders.exe')
-    )) {
-        if ($c -and (Test-Path -LiteralPath $c -PathType Leaf)) { $hasClient = $true; break }
-    }
-    if (-not $hasClient) {
-        # 允许自定义安装路径，通过 install.mjs status 进一步确认
-        try {
-            $statusOut = & $NodeBin --disable-warning=ExperimentalWarning (Join-Path $WorkspaceDir 'install.mjs') status 2>$null
-            if ($LASTEXITCODE -eq 0 -and $statusOut) {
-                $st = $statusOut | ConvertFrom-Json
-                if ($st.antigravity.appExists) { $hasClient = $true }
-            }
-        } catch {}
-    }
-
-    if ($hasClient) {
-        Write-Host '[5/5] 以 CDP 模式启动/重启 Antigravity...' -ForegroundColor Cyan
-        & $NodeBin --disable-warning=ExperimentalWarning (Join-Path $WorkspaceDir 'install.mjs') relaunch
-        $relaunchRc = $LASTEXITCODE
-        if ($relaunchRc -eq 2) {
-            Write-Host '[WARN] 检测到正在进行的 Agent 对话，已跳过自动重启。稍后可在「Antigravity 控制台」点击“以 CDP 启动/重启客户端”。' -ForegroundColor Yellow
-        } elseif ($relaunchRc -ne 0) {
-            Write-Host "[WARN] 自动重启返回状态码 $relaunchRc，可稍后打开「Antigravity 控制台」手动点击重启。" -ForegroundColor Yellow
-        }
-    } else {
-        Write-Host '[5/5] 未检测到已安装的 Antigravity 客户端，请先安装官方客户端后再通过控制台启动。' -ForegroundColor Yellow
+$statusOut = & $NodeBin --disable-warning=ExperimentalWarning (Join-Path $WorkspaceDir 'install.mjs') status
+if ($LASTEXITCODE -ne 0) { throw '无法检测官方客户端安装状态' }
+$st = ($statusOut -join [Environment]::NewLine) | ConvertFrom-Json
+if ($st.antigravity.appExists -isnot [bool]) { throw '缺少官方客户端安装状态' }
+if (!$st.antigravity.appExists) {
+    Write-Host '[5/5] 正在安装官方 Antigravity 客户端…'
+    $clientArgs = @((Join-Path $WorkspaceDir 'install.mjs'), 'update-client')
+    if ($NoRelaunch) { $clientArgs += '--no-relaunch' }
+    & $NodeBin @clientArgs
+    if ($LASTEXITCODE -ne 0) { throw '安装官方客户端失败，请检查上方日志并重试' }
+} elseif (!$NoRelaunch) {
+    Write-Host '[5/5] 以 CDP 模式启动/重启 Antigravity...' -ForegroundColor Cyan
+    & $NodeBin --disable-warning=ExperimentalWarning (Join-Path $WorkspaceDir 'install.mjs') relaunch
+    $relaunchRc = $LASTEXITCODE
+    if ($relaunchRc -eq 2) {
+        Write-Host '[WARN] 检测到正在进行的 Agent 对话，已跳过自动重启。稍后可在「Antigravity 控制台」点击“以 CDP 启动/重启客户端”。' -ForegroundColor Yellow
+    } elseif ($relaunchRc -ne 0) {
+        Write-Host "[WARN] 自动重启返回状态码 $relaunchRc，可稍后打开「Antigravity 控制台」手动点击重启。" -ForegroundColor Yellow
     }
 } else {
     Write-Host '[5/5] 已按 -NoRelaunch 跳过客户端重启。' -ForegroundColor Cyan

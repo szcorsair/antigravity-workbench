@@ -81,7 +81,7 @@ test('native CPU, Rosetta and Windows emulation', () => {
 test('Mac prefers running trusted stable, then installed system, user and system default', () => {
   const system = '/Applications/Antigravity.app', user = '/Users/test' + system;
   const resolve = (paths, installed) => resolveMacTargetAppPath({
-    home: '/Users/test', runningProcesses: paths.map(appPath => ({ appPath, channel: 'stable' })),
+    home: '/Users/test', accessSync() {}, runningProcesses: paths.map(appPath => ({ appPath, channel: 'stable' })),
     existsSync: file => installed.includes(file)
   });
   assert.equal(resolve(['/tmp/Antigravity.app', user], [system, user]), user);
@@ -148,6 +148,7 @@ function fixture({ version = '2.41.10', active = false, body = () => new Respons
       }
     },
     wait: ms => calls.push(ms),
+    ensureLaunchers: channel => calls.push(['launchers', channel]),
     disk: { existsSync: p => p.endsWith('daemon.mjs') },
     relaunch: async opts => {
       assert.equal(opts.channel, 'stable');
@@ -204,7 +205,7 @@ test('force skips WAL, verifies signature, waits for NSIS, relaunches and reads 
   assert.match(progress[4], /静默安装/);
   assert.equal(progress.at(-1), '[完成] 官方客户端 v2.42.0 已就绪');
   assert.deepEqual(r.payload.live, { reachable: true });
-  assert.deepEqual(calls, ['check', 'download', 'signed', 'stop', 'installed', 2500, 'relaunch']);
+  assert.deepEqual(calls, ['check', 'download', 'signed', 'stop', 'installed', 2500, ['launchers', 'stable'], 'relaunch']);
 });
 
 test('reject empty, truncated and untrusted final responses before executing installer', async () => {
@@ -341,4 +342,37 @@ test('Windows installer nonzero exit prevents relaunch even with force', async (
   assert.equal(r.exitCode, 1);
   assert.match(r.payload.error, /NSIS/);
   assert.deepEqual(calls, ['check', 'download', 'stop']);
+});
+
+test('首次安装无法写入系统目录时使用用户 Applications', () => {
+  const options = {
+    home: '/Users/test', runningProcesses: [], existsSync: () => false,
+    accessSync() { throw Object.assign(new Error('denied'), { code: 'EACCES' }); }
+  };
+  assert.equal(resolveMacTargetAppPath(options), '/Users/test/Applications/Antigravity.app');
+  assert.equal(resolveMacTargetAppPath({ ...options, existsSync: () => true }), '/Applications/Antigravity.app');
+});
+
+test('Windows 首次安装使用 noRelaunch 时仍修补一次 stable 快捷方式', async () => {
+  const { calls, update } = fixture({ version: null });
+  const result = await update({ targetDir: '/test', noRelaunch: true });
+  assert.equal(result.exitCode, 0);
+  assert.equal(result.payload.relaunchOk, null);
+  assert.deepEqual(calls, ['check', 'wal', 'download', 'signed', 'wal', 'stop', 'installed', 2500, ['launchers', 'stable']]);
+});
+
+test('Windows 快捷方式修补失败时记录原因并继续 CDP 启动', async () => {
+  const { progress, update } = fixture({
+    overrides: { ensureLaunchers() { throw new Error('shortcut denied'); } }
+  });
+  const result = await update({ targetDir: '/test' });
+  assert.equal(result.exitCode, 0);
+  assert.equal(result.payload.relaunchOk, true);
+  assert.ok(progress.some(line => line.includes('快捷方式') && line.includes('shortcut denied')));
+});
+
+test('Windows 未部署守护时，安装后跳过快捷方式修补和重启', async () => {
+  const { calls, update } = fixture({ overrides: { disk: { existsSync: () => false } } });
+  assert.equal((await update({ targetDir: '/test' })).exitCode, 0);
+  assert.deepEqual(calls.slice(calls.indexOf('installed')), ['installed', 2500]);
 });

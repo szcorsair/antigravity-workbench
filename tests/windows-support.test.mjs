@@ -234,6 +234,10 @@ int main() {
     std::string err;
     assert(parse_status_report(sample, r, err));
     assert(r.ok);
+    auto incomplete = std::string(sample);
+    incomplete.replace(incomplete.find("appExists"), 9, "something");
+    StatusReport missing;
+    assert(!parse_status_report(incomplete, missing, err));
     assert(r.node.version == "22.14.0");
     assert(r.antigravity.running_processes.size() == 1 && r.antigravity.running_processes[0].pid == 1234);
     assert(r.daemon.autostart_method == "schtasks");
@@ -300,6 +304,14 @@ int main() {
     assert(compute_banner_summary(r_uninst, "", "").tone == Tone::Orange);
 
     // 3. Node version & Windows argument quoting
+    const std::string hash(64, 'a');
+    const auto row = hash + "  node-v22.13.0-win-arm64.zip";
+    const auto release = parse_node_release(row + "\\r\\n", "arm64");
+    assert(release && release->version == "22.13.0" && release->hash == hash);
+    assert(!parse_node_release(row, "x64"));
+    assert(!parse_node_release(row.substr(1), "arm64"));
+    assert(!parse_node_release(hash + "  node-v22.12.9-win-x64.zip", "x64"));
+    assert(!parse_node_release(row + "/../evil", "arm64"));
     assert(parse_node_version_supported("v22.13.0"));
     assert(parse_node_version_supported("24.0.1"));
     assert(!parse_node_version_supported("22.12.9"));
