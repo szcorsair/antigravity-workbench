@@ -382,14 +382,47 @@ test('GitHub sync and install --sync-user skip device secrets while copying temp
     fs.writeFileSync(path.join(src, file), '{}');
   buildManifest(src);
   fs.writeFileSync(path.join(user, 'family-device.json'), 'foreign');
+  fs.writeFileSync(path.join(user, 'remote-organizers.json'), 'foreign');
   fs.writeFileSync(path.join(user, 'config.json'), 'default');
   applyStagedWorkspaceSync(src, dest);
   assert.deepEqual(fs.readdirSync(target), ['config.json']);
   copyUserTemplates(user, target, true);
   assert.ok(!fs.existsSync(identity));
+  assert.ok(!fs.existsSync(path.join(target, 'remote-organizers.json')));
   fs.writeFileSync(identity, 'local');
   fs.writeFileSync(path.join(user, 'config.json'), 'updated');
   copyUserTemplates(user, target, true);
   assert.equal(fs.readFileSync(identity, 'utf8'), 'local');
   assert.equal(fs.readFileSync(path.join(target, 'config.json'), 'utf8'), 'updated');
+});
+
+test('分类卡复用设备认证，未批准、账号不符及断网跳过，不扫描用量', async t => {
+  const { deviceFile } = temp(t);
+  const result = { ok:true, status:'approved', selfDeviceId:'mac', self:null, peers:[] };
+  const { requests, env } = await mock(t, () => [200,result]);
+  const reporter = createFamilyReporter({ deviceFile, env, quotaClient:{getUserEmail:async()=>email},
+    scanner:{scan:()=>assert.fail('分类卡不应扫描用量')},log:()=>{} });
+  const skipped = {ok:false,skipped:true};
+  assert.deepEqual(await reporter.syncOrganizers(),skipped);
+  fs.mkdirSync(path.dirname(deviceFile));
+  const deviceSecret = randomUUID();
+  const save = (status,boundEmail=email) => fs.writeFileSync(deviceFile,JSON.stringify({
+    deviceId:'mac',deviceSecret,boundEmail,status,bindMode:'shared_device'
+  }));
+  save('pending');
+  assert.deepEqual(await reporter.syncOrganizers(),skipped);
+  save('approved','other@example.test');
+  assert.deepEqual(await reporter.syncOrganizers(),skipped);
+  assert.equal(requests.length,0);
+  save('approved');
+  const own = {ownConfig:{projectOrder:['a']},ownUpdatedAtMs:42,ownProjectIds:['a']};
+  const writes = [{targetDeviceId:'pc',config:{},updatedAtMs:43}];
+  assert.deepEqual(await reporter.syncOrganizers({...own,pendingWrites:writes}),
+    {ok:true,selfDeviceId:'mac',self:null,peers:[]});
+  assert.equal(requests[0].url,'/api/organizer/sync');
+  assert.equal(requests[0].headers.authorization,'Bearer '+deviceSecret);
+  assert.equal(requests[0].headers['x-device-id'],'mac');
+  assert.deepEqual(requests[0].body,{email,...own,writes});
+  t.mock.method(globalThis,'fetch',async()=>{ throw new TypeError('断网'); });
+  assert.deepEqual(await reporter.syncOrganizers(),skipped);
 });

@@ -1972,8 +1972,11 @@
   function extractCascadeId() {
     try {
       const pathStr = String(window.location && window.location.pathname ? window.location.pathname : '');
-      const mRoute = pathStr.match(/\/c\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-zA-Z_-]{8,})/i);
-      if (mRoute && mRoute[1]) return mRoute[1];
+      const mRoute = pathStr.match(/^\/c\/([^/?#]+)/i);
+      if (mRoute) {
+        const id = decodeURIComponent(mRoute[1]);
+        if (/^[0-9a-zA-Z_-]{8,}$/.test(id) || /^rc~[\w.:-]+~[\w.:~-]+$/.test(id)) return id;
+      }
       const mainView = document.querySelector('[data-testid="conversation-view"][data-cascade-id]');
       const viewCid = mainView ? String(mainView.getAttribute('data-cascade-id') || '').trim() : '';
       if (AG_UUID_RE.test(viewCid)) return viewCid;

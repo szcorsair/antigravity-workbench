@@ -1199,7 +1199,7 @@ test('Project organizer renders mixed running/completed category badge, acknowle
   );
 });
 
-async function createOrganizerMenuFixture(config = {}, { storageReady = true, pmsReady = true } = {}) {
+async function createOrganizerMenuFixture(config = {}, { storageReady = true, pmsReady = true, mounted = true } = {}) {
   const runtimeDir = path.join(ROOT_DIR, 'core', 'runtime');
   const script = ['00-head.js', '68-project-organizer.js', '90-tail.js']
     .map((f) => fs.readFileSync(path.join(runtimeDir, f), 'utf8'))
@@ -1300,6 +1300,17 @@ async function createOrganizerMenuFixture(config = {}, { storageReady = true, pm
   const copiedTexts = [];
   const storageMap = new Map();
   const savedConfigs = [];
+  const saves = [];
+  const requests = [];
+  const reduxListeners = new Set();
+  const timers = [];
+  function advanceTimers(ms) {
+    for (const timer of timers.slice().sort((a, b) => a.ms - b.ms)) {
+      if (timer.cancelled || timer.ms > ms) continue;
+      timer.cancelled = true;
+      timer.fn();
+    }
+  }
   let lastNativeMenuPayload = null;
   let nextNativeMenuResult = null;
 
@@ -1331,6 +1342,10 @@ async function createOrganizerMenuFixture(config = {}, { storageReady = true, pm
   };
 
   const mockStore = {
+    subscribe(fn) {
+      reduxListeners.add(fn);
+      return () => reduxListeners.delete(fn);
+    },
     getState: () => mockState,
     dispatch(action) {
       dispatchedActions.push(action);
@@ -1439,7 +1454,7 @@ async function createOrganizerMenuFixture(config = {}, { storageReady = true, pm
     },
     return: null
   };
-  host.appendChild(nativeList);
+  if (mounted) host.appendChild(nativeList);
 
   const head = makeEl('head');
   const body = makeEl('body');
@@ -1467,8 +1482,13 @@ async function createOrganizerMenuFixture(config = {}, { storageReady = true, pm
     console,
     URL,
     URLSearchParams,
-    setTimeout: () => 1,
-    clearTimeout() {},
+    setTimeout(fn, ms) {
+      timers.push({ fn, ms });
+      return timers.length;
+    },
+    clearTimeout(id) {
+      if (timers[id - 1]) timers[id - 1].cancelled = true;
+    },
     setInterval: () => 1,
     clearInterval() {},
     requestAnimationFrame: (fn) => {
@@ -1496,9 +1516,13 @@ async function createOrganizerMenuFixture(config = {}, { storageReady = true, pm
     addEventListener() {},
     removeEventListener() {},
     __agGetProjectOrganizerData(raw) {
-      lastReqId = JSON.parse(raw).reqId;
+      requests.push(JSON.parse(raw));
+      lastReqId = requests.at(-1).reqId;
     },
-    __agSaveProjectOrganizerConfig(raw) { savedConfigs.push(JSON.parse(raw).projectOrganizer); }
+    __agSaveProjectOrganizerConfig(raw) {
+      saves.push(JSON.parse(raw));
+      savedConfigs.push(saves.at(-1).projectOrganizer);
+    }
   };
   sandbox.window = sandbox;
   sandbox.window.top = sandbox;
@@ -1551,7 +1575,7 @@ async function createOrganizerMenuFixture(config = {}, { storageReady = true, pm
     if (item) click(elementsById.get('ag-po-submenu'), 'data-view-action', item);
   };
   return {
-    savedConfigs, mockFeatureRegistry, headers: nativeList.__reactFiber$test.memoizedProps.items,
+    savedConfigs, saves, requests, mockRouter, reduxListeners, timers, advanceTimers, mockFeatureRegistry, headers: nativeList.__reactFiber$test.memoizedProps.items,
     core, organizerBody, bar, click, choose, elementsById, makeEl, sandbox, flushMicrotasks, mockState, mockStorage,
     storageMap, listeners, annotCalls, dispatchedActions, navCalls, forkCalls, stopCalls, deleteCalls, copiedTexts,
     get menu() { return lastNativeMenuPayload; },
@@ -1966,7 +1990,8 @@ test('Project organizer conversation rows support native right-click menu, verti
     { ...forkCalls[0] },
     { sourceCascadeId: 'c-run', forkAtStepIndex: -1, targetForkWorkspace: 2 }
   );
-  assert.equal(navCalls[navCalls.length - 1].to, '/c/c-forked-1');
+  assert.equal(navCalls.at(-1).to, '/c/$cascadeId');
+  assert.equal(navCalls.at(-1).params.cascadeId, 'c-forked-1');
 
   // 2) Right-click selecting pin-workspace updates storageService pinnedProjectIds
   fixture.result = 'pin-workspace';
@@ -3624,4 +3649,275 @@ test('Main conversation titlebar renders side-question-style status pill (runnin
 
   for (const fn of nativeSandbox.__ag_cleanup_fns || []) fn();
   assert.equal(nativeElementsById.get('ag-main-header-status'), undefined, 'Cleanup must remove #ag-main-header-status');
+});
+
+async function remoteOrganizerFixture() {
+  const f = await createOrganizerMenuFixture();
+  const { mockFeatureRegistry, mockState, mockStorage, sandbox, headers } = f;
+  const changes = new Set();
+  const get = mockFeatureRegistry.get.bind(mockFeatureRegistry);
+  const locations = {
+    locationsProvider: {
+      getState: () => [{ id: 'local' }, { id: 'rc~peer', label: '工作站' }],
+      onDidChange(fn) {
+        changes.add(fn);
+        return { dispose: () => changes.delete(fn) };
+      }
+    },
+    locationIdForProject: () => ''
+  };
+  mockFeatureRegistry.get = key => key === 'conversationLocations' ? locations : get(key);
+  headers.push({ type: 'header', id: 'header-rc~peer~proj', label: '远程项目' });
+  const ts = mockState.trajectorySummaries;
+  ts.summaries['rc~peer~conv'] = { summary: '裸项目对话', trajectoryMetadata: { projectId: 'proj' } };
+  ts.summaries['rc~peer~indexed'] = {
+    annotations: { title: ' 索引归属 ', pinned: true }, trajectoryMetadata: { projectId: 'wrong' }
+  };
+  ts.summaries['rc~peer~archived'] = { summary: '归档孤儿', trajectoryMetadata: { projectId: 'proj' } };
+  ts.summaries['rc~peer~child'] = { summary: '子会话', trajectoryMetadata: { parentConversationId: 'main' } };
+  ts.indexes = {
+    sidebar: { 'c-run': true }, archived: { 'rc~peer~archived': true }, topLevel: { 'rc~peer~conv': true },
+    byProject: { 'rc~peer~proj': { 'rc~peer~indexed': Date.now(), 'rc~peer~child': Date.now() } }
+  };
+  const state = { peers: {
+    other: { deviceId: 'other', displayLabel: '工作站', projectIds: ['unrelated'] },
+    workstation: { deviceId: 'workstation', hostname: 'pc', projectIds: [], config: {
+      viewMode: 'hibernated', categories: [{ id: 'cat_dev', name: '远端研发' }],
+      projectCategory: { proj: 'cat_dev' }, projectNames: { proj: '远程项目' }, projectOrder: ['proj']
+    } }
+  } };
+  sandbox.__ag_on_remote_organizers_sync(state);
+  const select = env => mockStorage.store('projectsFilterBy', JSON.stringify(env ? [env] : []));
+  return { ...f, changes, select, state };
+}
+
+test('远程裸项目与索引对话支持展开、路径解码、高亮及三级导航', async () => {
+  const { organizerBody: body, bar, click, select, sandbox, navCalls, mockRouter, requests, saves, flushMicrotasks } =
+    await remoteOrganizerFixture();
+  select('env:rc~peer');
+  assert.match(body.innerHTML, /云端设备 · 工作站（已同步分类卡）.*远端研发.*远程项目/);
+  sandbox.location.pathname = '/c/rc%7Epeer%7Econv';
+  click(body, 'data-proj-toggle', 'rc~peer~proj');
+  assert.match(body.innerHTML, /data-conv-id="rc~peer~conv" data-active="1"/);
+  assert.match(body.innerHTML, /裸项目对话/);
+  assert.match(body.innerHTML, /data-conv-id="rc~peer~indexed"[^>]*data-pinned="1"[^>]*data-conv-project="rc~peer~proj"[^>]*索引归属/);
+  assert.doesNotMatch(body.innerHTML, /归档孤儿|子会话|核心项目/);
+  sandbox.location.pathname = '/c/rc~peer~indexed';
+  select('env:rc~peer');
+  assert.match(body.innerHTML, /data-conv-id="rc~peer~indexed" data-active="1"/);
+  click(body, 'data-conv-id', 'rc~peer~conv');
+  assert.equal(navCalls.at(-1).to, '/c/$cascadeId');
+  assert.equal(navCalls.at(-1).params.cascadeId, 'rc~peer~conv');
+  mockRouter.navigate = async opts => {
+    navCalls.push(opts);
+    throw new Error('模拟旧路由');
+  };
+  let assigned;
+  sandbox.location.assign = url => { assigned = url; };
+  click(body, 'data-conv-id', 'rc~peer~conv');
+  await flushMicrotasks();
+  assert.equal(navCalls.at(-1).to, '/c/rc~peer~conv');
+  assert.equal(assigned, '/c/rc~peer~conv');
+  click(bar, '#ag-po-refresh-btn');
+  const req = requests.at(-1);
+  assert.deepEqual(req.localProjectIds, ['p1']);
+  assert.deepEqual(req.remoteLocations, [{ id: 'rc~peer', label: '工作站', projectIds: ['proj'] }]);
+  sandbox.__ag_on_project_organizer_data(req.reqId, { ok: true, config: {}, conversations: [] });
+  await flushMicrotasks();
+  assert.match(body.innerHTML, /裸项目对话/);
+  assert.deepEqual(saves.at(-1).projectOrganizer.expandedProjectIds, ['proj']);
+});
+
+test('单设备创建、归类、休眠与恢复均使用原生项目 ID，切回本机保留原配置', async () => {
+  const { organizerBody: body, click, select, bar, makeEl, elementsById, saves } = await remoteOrganizerFixture();
+  select('env:rc~peer');
+  click(bar, '#ag-po-add-cat-btn');
+  const input = makeEl('input');
+  input.setAttribute('id', 'ag-po-create-input');
+  input.value = '设备独立分类';
+  body.dispatch('submit', { target: { id: 'ag-po-create-form' }, preventDefault() {}, stopPropagation() {} });
+  const cat = saves.at(-1).projectOrganizer.categories.at(-1);
+  assert.equal(cat.name, '设备独立分类');
+  click(body, 'data-proj-menu', 'rc~peer~proj');
+  const menu = elementsById.get('ag-po-menu');
+  assert.ok(menu.innerHTML.includes(cat.id));
+  const btn = makeEl('button');
+  btn.setAttribute('data-act', 'assign');
+  btn.setAttribute('data-cat-id', cat.id);
+  btn.closest = () => btn;
+  menu.dispatch('click', { target: btn, stopPropagation() {} });
+  assert.deepEqual(saves.at(-1).projectOrganizer.projectCategory, { proj: cat.id });
+  click(body, 'data-proj-menu', 'rc~peer~proj');
+  click(elementsById.get('ag-po-menu'), 'data-act', 'hibernate');
+  assert.deepEqual(saves.at(-1).projectOrganizer.hibernatedProjectIds, ['proj']);
+  click(bar, 'data-po-tab', 'hibernated');
+  click(body, 'data-proj-restore', 'rc~peer~proj');
+  assert.deepEqual(saves.at(-1).projectOrganizer.hibernatedProjectIds, []);
+  click(bar, 'data-po-tab', 'categories');
+  for (const save of saves) {
+    assert.deepEqual(save.scope, { kind: 'remote', locationId: 'rc~peer', deviceId: 'workstation' });
+    assert.doesNotMatch(JSON.stringify(save.projectOrganizer), /rc~|"p1"/);
+  }
+  select('env:local');
+  assert.match(body.innerHTML, /核心项目/);
+  assert.doesNotMatch(body.innerHTML, /远端研发|设备独立分类|远程项目/);
+  click(body, 'data-proj-toggle', 'p1');
+  assert.deepEqual(saves.at(-1).scope, { kind: 'local' });
+  assert.deepEqual(saves.at(-1).projectOrganizer.projectCategory, { p1: 'cat_dev' });
+  assert.doesNotMatch(JSON.stringify(saves.at(-1)), /rc~|设备独立分类/);
+});
+
+test('全部视图按设备分区，热更新与同名分类隔离，延迟到达的项目和对话触发刷新', async () => {
+  const { organizerBody: body, click, saves, sandbox, state, changes, mockState, timers, reduxListeners, headers } =
+    await remoteOrganizerFixture();
+  assert.match(body.innerHTML, /核心项目.*ag-po-device-heading.*工作站.*远端研发.*远程项目/);
+  click(body, 'data-proj-toggle', 'rc~peer~proj');
+  assert.equal(saves.at(-1).scope.deviceId, 'workstation');
+  assert.match(body.innerHTML, /裸项目对话/);
+  const next = structuredClone(state);
+  next.peers.workstation.config.categories[0].name = '热更新分类';
+  next.peers.workstation.config.expandedProjectIds = ['proj'];
+  sandbox.__ag_on_remote_organizers_sync(next);
+  assert.match(body.innerHTML, /核心项目.*热更新分类.*裸项目对话/);
+  assert.equal(changes.size, 1);
+  headers.push({ type: 'header', id: 'header-rc~peer~late', label: '延迟项目' });
+  for (const fn of changes) fn();
+  assert.match(body.innerHTML, /延迟项目/);
+  const ts = mockState.trajectorySummaries;
+  const count = timers.length;
+  for (const fn of reduxListeners) fn();
+  assert.equal(timers.length, count);
+  ts.summaries['rc~peer~conv'].summary = '延迟对话';
+  mockState.trajectorySummaries = { ...ts };
+  for (const fn of reduxListeners) fn();
+  timers.at(-1).fn();
+  assert.match(body.innerHTML, /延迟对话/);
+  click(body, 'data-proj-menu', 'rc~peer~proj');
+  click(sandbox.document.getElementById('ag-po-menu'), 'data-act', 'hibernate');
+  assert.deepEqual(saves.at(-1).projectOrganizer.hibernatedProjectIds, ['proj']);
+  assert.equal(saves.at(-1).scope.kind, 'remote');
+  click(body, 'data-proj-toggle', 'p1');
+  assert.equal(saves.at(-1).scope.kind, 'local');
+  assert.doesNotMatch(JSON.stringify(saves.at(-1)), /rc~|热更新分类/);
+  for (const cleanup of sandbox.__ag_cleanup_fns) cleanup();
+  assert.equal(changes.size + reduxListeners.size, 0);
+  assert.equal(sandbox.__ag_on_remote_organizers_sync, null);
+});
+
+test('唯一设备名配对、重名回退与本地独立分组，刷新晚到时保留展开状态', async () => {
+  const { organizerBody: body, bar, click, select, sandbox, requests, saves, flushMicrotasks } =
+    await remoteOrganizerFixture();
+  select('env:rc~peer');
+  const peer = { deviceId: 'nameMatch', hostname: ' 工作站 ', config: {
+    categories: [{ id: 'other', name: '按设备名配对' }]
+  } };
+  click(bar, '#ag-po-refresh-btn');
+  sandbox.__ag_on_project_organizer_data(requests.at(-1).reqId, {
+    ok: true, remoteOrganizers: { peers: { nameMatch: peer } }
+  });
+  await flushMicrotasks();
+  assert.match(body.innerHTML, /已同步分类卡.*按设备名配对/);
+  const unmatched = {
+    peers: { nameMatch: peer, second: { ...peer, deviceId: 'second' } },
+    fallbackByLocation: { 'rc~peer': { config: {
+      categories: [{ id: 'solo', name: '独立分类' }], projectCategory: { proj: 'solo' }
+    } } }
+  };
+  sandbox.__ag_on_remote_organizers_sync(structuredClone(unmatched));
+  assert.match(body.innerHTML, /本地独立分组.*独立分类/);
+  click(bar, '#ag-po-refresh-btn');
+  click(body, 'data-proj-toggle', 'rc~peer~proj');
+  assert.deepEqual(saves.at(-1).scope, { kind: 'remote', locationId: 'rc~peer', deviceId: '' });
+  sandbox.__ag_on_project_organizer_data(requests.at(-1).reqId, { ok: true, remoteOrganizers: unmatched });
+  await flushMicrotasks();
+  assert.match(body.innerHTML, /裸项目对话/);
+});
+
+test('全部视图同 ID 分类的折叠和菜单操作绑定所在分区', async () => {
+  const { organizerBody: body, click, makeEl, saves, elementsById } = await remoteOrganizerFixture();
+  const section = makeEl('section');
+  section.setAttribute('data-po-location', 'rc~peer');
+  const target = makeEl('button');
+  for (const attr of ['data-cat-toggle', 'data-cat-menu']) {
+    target.setAttribute(attr, 'cat_dev');
+    target.closest = sel => sel === '[data-po-location]' ? section : sel === '[' + attr + ']' ? target : null;
+    body.dispatch('click', { target, preventDefault() {}, stopPropagation() {} });
+  }
+  assert.equal(saves.at(-1).scope.deviceId, 'workstation');
+  assert.equal(saves.at(-1).projectOrganizer.categories[0].collapsed, true);
+  assert.match(body.innerHTML, /核心项目/);
+  assert.doesNotMatch(body.innerHTML, /远程项目/);
+  click(elementsById.get('ag-po-menu'), 'data-act', 'delete');
+  assert.equal(saves.at(-1).scope.kind, 'remote');
+  assert.deepEqual(saves.at(-1).projectOrganizer.categories, []);
+  assert.match(body.innerHTML, /研发.*核心项目.*未分类.*远程项目/);
+});
+
+test('全部及单设备视图只读浏览 1.5 秒不会写回远端名称和排序', async () => {
+  for (const env of ['', 'env:rc~peer']) {
+    const { headers, select, advanceTimers, saves, click, organizerBody } = await remoteOrganizerFixture();
+    headers.find(h => h.id === 'header-rc~peer~proj').label = '新项目名';
+    headers.push({ type: 'header', id: 'header-rc~peer~new', label: '新发现项目' });
+    select(env);
+    assert.match(organizerBody.innerHTML, /新项目名.*新发现项目/);
+    advanceTimers(1500);
+    assert.ok(saves.every(save => save.scope.kind === 'local'));
+    click(organizerBody, 'data-proj-toggle', 'rc~peer~proj');
+    const edited = saves.at(-1);
+    assert.equal(edited.scope.deviceId, 'workstation');
+    assert.deepEqual(edited.projectOrganizer.projectOrder, ['proj', 'new']);
+    assert.deepEqual(edited.projectOrganizer.projectNames, { proj: '新项目名', new: '新发现项目' });
+  }
+});
+
+test('首次挂载和运行中强刷只刷新本机，轮询期间的手动刷新单独请求云端', async () => {
+  const { requests, advanceTimers, sandbox, click, bar, flushMicrotasks } = await createOrganizerMenuFixture();
+  assert.equal(requests.length, 1);
+  advanceTimers(1500);
+  assert.equal(requests.length, 2);
+  for (const req of requests) {
+    assert.equal(req.force, true);
+    assert.equal(Object.hasOwn(req, 'forceSync'), false);
+  }
+  click(bar, '#ag-po-refresh-btn');
+  sandbox.__ag_on_project_organizer_data(requests[1].reqId, { ok: true });
+  await flushMicrotasks();
+  assert.equal(requests.length, 3);
+  assert.equal(requests[2].forceSync, true);
+});
+
+test('侧栏尚未挂载时恢复窗口可静默读取会话', async () => {
+  const { requests, sandbox, flushMicrotasks } = await createOrganizerMenuFixture({}, { mounted: false });
+  assert.equal(requests.length, 0);
+  sandbox.document.dispatch('visibilitychange', {});
+  await flushMicrotasks();
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].force, true);
+  assert.equal(requests[0].forceSync, undefined);
+  sandbox.__ag_on_project_organizer_data(requests[0].reqId, { ok: true, conversations: [] });
+  await flushMicrotasks();
+});
+
+test('首次配对空设备保留独立分类，交互时迁入设备，已有版本的清空操作优先', async () => {
+  const { sandbox, click, organizerBody, saves, select } = await remoteOrganizerFixture();
+  const fallback = { config: {
+    categories: [{ id: 'offline', name: '离线分组' }], projectCategory: { proj: 'offline' }
+  } };
+  const state = { peers: {}, fallbackByLocation: { 'rc~peer': fallback } };
+  sandbox.__ag_on_remote_organizers_sync(state);
+  select('env:rc~peer');
+  assert.match(organizerBody.innerHTML, /本地独立分组.*离线分组/);
+  const peer = { deviceId: 'pc', projectIds: ['proj'], config: {}, updatedAtMs: 0 };
+  const matched = { ...state, peers: { pc: peer } };
+  sandbox.__ag_on_remote_organizers_sync(matched);
+  assert.match(organizerBody.innerHTML, /已同步分类卡.*离线分组.*远程项目/);
+  assert.equal(saves.length, 0);
+  click(organizerBody, 'data-proj-toggle', 'rc~peer~proj');
+  assert.equal(saves.at(-1).scope.deviceId, 'pc');
+  assert.deepEqual(saves.at(-1).projectOrganizer.projectCategory, { proj: 'offline' });
+  assert.deepEqual(matched.fallbackByLocation, {});
+  sandbox.__ag_on_remote_organizers_sync({
+    fallbackByLocation: { 'rc~peer': fallback }, peers: { pc: { ...peer, updatedAtMs: 1 } }
+  });
+  assert.doesNotMatch(organizerBody.innerHTML, /离线分组/);
 });

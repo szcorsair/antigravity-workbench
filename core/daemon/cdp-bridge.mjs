@@ -471,6 +471,7 @@ export function trimDaemonLogsIfNeeded(runOnce = false) {
 }
 
 export function createCdpManager({
+  familyReporter = null,
   bundleCtrl,
   metricsReader,
   quotaClient = null,
@@ -507,6 +508,88 @@ export function createCdpManager({
   const FAST_WATCH_INTERVAL_MS = 650;
   const NORMAL_SYNC_INTERVAL_MS = 2500;
   const FRAME_ATTACHED_COOLDOWN_MS = 500;
+
+  const organizerIntervalMs = 30000;
+  const organizerRemoteIntervalMs = 6000;
+  const organizerManualCooldownMs = 2500;
+  const organizerDebounceMs = 800;
+  let lastOrganizerSync = 0;
+  let organizerTimer, organizerPending;
+  let localProjectIds = [];
+  let conversationProjectIds = [];
+
+  function remoteState() {
+    try {
+      return bundleCtrl.getRemoteOrganizersState?.();
+    } catch (err) {
+      console.warn('读取远端分类卡失败', err.message);
+      return undefined;
+    }
+  }
+
+  async function broadcastOrganizer(config, remote, exceptId) {
+    const callback = remote ? '__ag_on_remote_organizers_sync' : '__ag_on_project_organizer_sync';
+    const expression = `if (typeof window.${callback} === 'function') { window.${callback}(${escapeJsonForEval(config)}); }`;
+    await Promise.all([...attachedTargets].map(async ([id, entry]) => {
+      if (!entry.hostConfirmed || entry.isSwarmIframe || entry.isSidecarSubtarget) return;
+      try {
+        if (!remote) await entry.updateNewDocScript?.();
+        if (id !== exceptId) await entry.send?.('Runtime.evaluate', { expression, returnByValue: false });
+      } catch (err) {
+        if (attachedTargets.has(id)) console.warn('分类卡窗口刷新失败', err.message);
+      }
+    }));
+  }
+
+  async function exchangeOrganizers(force) {
+    const ownConfig = bundleCtrl.getState().activeConfig.projectOrganizer;
+    const state = bundleCtrl.getRemoteOrganizersState();
+    const ownProjectIds = [...new Set([...localProjectIds, ...conversationProjectIds,
+      ...ownConfig.projectOrder, ...ownConfig.hibernatedProjectIds, ...ownConfig.expandedProjectIds,
+      ...Object.keys(ownConfig.projectCategory), ...Object.keys(ownConfig.projectNames)]
+      .filter(id => typeof id === 'string' && /^[a-zA-Z0-9._:~-]{1,200}$/.test(id) && !id.startsWith('rc~')))];
+    const pendingWrites = Object.values(state.peers).filter(peer => peer.dirty)
+      .map(({ deviceId, config, updatedAtMs }) => ({ targetDeviceId: deviceId, config, updatedAtMs }));
+    const result = await familyReporter.syncOrganizers({
+      ownConfig, ownUpdatedAtMs: ownConfig.updatedAtMs, ownProjectIds, pendingWrites, force
+    });
+    if (!result.ok || closed || superseded) return;
+    // 请求期间可能有窗口保存，必须与最新落盘版本比较。
+    const current = bundleCtrl.getState().activeConfig;
+    if (!current.enabled || current.modules?.projectOrganizer === false) return;
+    const self = result.self;
+    if (self?.config && self.updatedAtMs > current.projectOrganizer.updatedAtMs) {
+      const saved = bundleCtrl.saveProjectOrganizerConfig(self.config, { updatedAtMs: self.updatedAtMs });
+      if (!saved.ok) throw new Error(saved.error);
+      await broadcastOrganizer(saved.projectOrganizer, false);
+    }
+    const merged = bundleCtrl.mergeRemoteOrganizersFromServer(result);
+    if (JSON.stringify(state) !== JSON.stringify(merged)) await broadcastOrganizer(merged, true);
+  }
+
+  function syncOrganizers(force = false, hasRemote = false) {
+    if (!familyReporter?.syncOrganizers || safeMode || closed || superseded || organizerTimer) return;
+    if (organizerPending) return organizerPending;
+    const { activeConfig } = bundleCtrl.getState();
+    if (!activeConfig.enabled || activeConfig.modules?.projectOrganizer === false) return;
+    if (!force && Date.now() - lastOrganizerSync < (hasRemote ? organizerRemoteIntervalMs : organizerIntervalMs)) return;
+    lastOrganizerSync = Date.now();
+    organizerPending = exchangeOrganizers(force)
+      .catch(err => console.warn('分类卡同步失败', err.message))
+      .finally(() => { organizerPending = null; });
+    return organizerPending;
+  }
+
+  function scheduleOrganizerPush() {
+    clearTimeout(organizerTimer);
+    const timer = setTimeout(async () => {
+      await organizerPending;
+      if (closed || organizerTimer !== timer) return;
+      organizerTimer = null;
+      void syncOrganizers(true);
+    }, organizerDebounceMs);
+    organizerTimer = timer;
+  }
 
   function clearImmediateDiscoveryTimer() {
     if (immediateDiscoveryTimer) {
@@ -1360,12 +1443,19 @@ export function createCdpManager({
                     };
                   }
                 }
+                if (Array.isArray(req?.localProjectIds)) localProjectIds = req.localProjectIds;
+                if (convRes.lsAvailable && Array.isArray(convRes.conversations))
+                  conversationProjectIds = convRes.conversations.map(c => c.projectId);
+                // 本机会话强刷独立于云端手动刷新，编辑写回仍走防抖通道。
+                const forceSync = Boolean(req?.forceSync) && Date.now() - lastOrganizerSync >= organizerManualCooldownMs;
+                void syncOrganizers(forceSync, Array.isArray(req?.remoteLocations) && req.remoteLocations.length > 0);
                 const out = {
                   ok: true,
+                  remoteOrganizers: remoteState(),
                   lsAvailable: Boolean(convRes.lsAvailable),
                   fetchedAtMs: Number(convRes.fetchedAtMs || 0),
                   error: String(convRes.error || ''),
-                  config: activeConfig.projectOrganizer,
+                  config: bundleCtrl.getState().activeConfig.projectOrganizer,
                   conversations: Array.isArray(convRes.conversations) ? convRes.conversations : []
                 };
                 if (ws.readyState === WebSocket.OPEN) {
@@ -1389,30 +1479,26 @@ export function createCdpManager({
               const reqId = String(req?.reqId || '');
               const nextPo = req?.projectOrganizer && typeof req.projectOrganizer === 'object' ? req.projectOrganizer : {};
               void (async () => {
-                const writeRes =
-                  typeof bundleCtrl.saveProjectOrganizerConfig === 'function'
-                    ? bundleCtrl.saveProjectOrganizerConfig(nextPo)
-                    : { ok: false, error: 'saveProjectOrganizerConfig unavailable' };
+                const scope = req?.scope ?? { kind: 'local' };
+                const remote = scope.kind === 'remote';
+                const updatedAtMs = Date.now();
+                const writeRes = remote
+                  ? bundleCtrl.saveRemoteOrganizerConfig({ locationId: scope.locationId,
+                      deviceId: scope.deviceId, config: nextPo, updatedAtMs })
+                  : scope.kind === 'local' && bundleCtrl.saveProjectOrganizerConfig
+                    ? bundleCtrl.saveProjectOrganizerConfig(nextPo, { updatedAtMs })
+                    : { ok: false, error: '分类卡保存范围无效' };
                 const { activeConfig } = bundleCtrl.getState();
+                const remoteOrganizers = writeRes.remoteOrganizers ?? remoteState();
                 if (writeRes.ok) {
-                  const syncJson = escapeJsonForEval(activeConfig.projectOrganizer);
-                  for (const [entryId, entry] of attachedTargets.entries()) {
-                    if (!entry.hostConfirmed) continue;
-                    try {
-                      if (entry.updateNewDocScript) await entry.updateNewDocScript();
-                      if (entryId !== target.id && entry.send) {
-                        await entry.send('Runtime.evaluate', {
-                          expression: `if (typeof window.__ag_on_project_organizer_sync === 'function') { window.__ag_on_project_organizer_sync(${syncJson}); }`,
-                          returnByValue: false
-                        });
-                      }
-                    } catch {}
-                  }
+                  scheduleOrganizerPush();
+                  await broadcastOrganizer(remote ? remoteOrganizers : activeConfig.projectOrganizer, remote, target.id);
                 }
                 const out = {
                   ok: Boolean(writeRes.ok),
                   error: String(writeRes.error || ''),
-                  config: activeConfig.projectOrganizer
+                  config: activeConfig.projectOrganizer,
+                  remoteOrganizers
                 };
                 if (ws.readyState === WebSocket.OPEN) {
                   const payloadJson = escapeJsonForEval(out);
@@ -1648,6 +1734,8 @@ export function createCdpManager({
     try {
       if (syncTickCount % 24 === 1) trimDaemonLogsIfNeeded(runOnce);
       const bundleChanged = bundleCtrl.rebuildBundleIfNeeded();
+      if ([...attachedTargets.values()].some(entry => entry.hostConfirmed && !entry.isSwarmIframe && !entry.isSidecarSubtarget))
+        void syncOrganizers();
       if (promptSuggester && typeof promptSuggester.syncState === 'function') {
         promptSuggester.syncState();
       }
@@ -1843,6 +1931,8 @@ export function createCdpManager({
 
   function closeAll() {
     closed = true;
+    clearTimeout(organizerTimer);
+    organizerTimer = null;
     pendingImmediateDiscovery = false;
     clearImmediateDiscoveryTimer();
     if (promptSuggester && typeof promptSuggester.stop === 'function') {

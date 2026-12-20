@@ -194,6 +194,40 @@ export function createFamilyReporter({
     save({ lastSyncMs: Date.now(), backfilledDays: Math.max(state.backfilledDays ?? 0, days) });
   }
 
+  async function syncOrganizers({ ownConfig, ownUpdatedAtMs, ownProjectIds, pendingWrites = [], force = false } = {}) {
+    const skipped = { ok: false, skipped: true };
+    try {
+      if (!fs.existsSync(deviceFile)) return skipped;
+      const device = JSON.parse(fs.readFileSync(deviceFile, 'utf8'));
+      if (device?.status !== 'approved' || !device.deviceId || !device.deviceSecret || device.accountPaused)
+        return skipped;
+      const url = validateReportUrl(env.AG_FAMILY_REPORT_URL || device.reportUrl || settings.reportUrl);
+      if (!url) return skipped;
+      const bound = normalizeEmail(device.boundEmail ?? device.email);
+      const email = quotaClient?.getUserEmail
+        ? normalizeEmail(await quotaClient.getUserEmail({ force })) : bound;
+      if (!dedicated(device.bindMode) && (!email || email !== bound)) return skipped;
+      const send = writes => fetch(url + '/api/organizer/sync', {
+        method: 'POST', redirect: 'error', signal: AbortSignal.timeout(settings.requestTimeoutMs),
+        headers: { 'Content-Type': 'application/json', 'X-Device-Id': device.deviceId,
+          Authorization: 'Bearer ' + device.deviceSecret },
+        body: JSON.stringify({ email: email ?? undefined, ownConfig, ownUpdatedAtMs, ownProjectIds, writes })
+      });
+      let response = await send(pendingWrites.slice(0, 8));
+      // 目标被撤销或转移时，重新拉取有权访问的设备，避免队列一直阻塞。
+      if (response.status === 403 && pendingWrites.length && (await response.json()).status === 'denied')
+        response = await send([]);
+      if (!response.ok) return skipped;
+      const data = await response.json();
+      if (!data.ok || data.status !== 'approved' || data.selfDeviceId !== device.deviceId ||
+          !Array.isArray(data.peers)) return skipped;
+      return { ok: true, selfDeviceId: data.selfDeviceId, self: data.self, peers: data.peers };
+    } catch (err) {
+      log('[family] 分类卡同步跳过 ' + err.name);
+      return skipped;
+    }
+  }
+
   function tick({ force = false } = {}) {
     if (pending) return pending;
     controller = new AbortController();
@@ -220,5 +254,5 @@ export function createFamilyReporter({
     clearTimeout(timer);
     controller?.abort();
   }
-  return { tick, getStatus, start, stop };
+  return { tick, syncOrganizers, getStatus, start, stop };
 }

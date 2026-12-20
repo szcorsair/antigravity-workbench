@@ -137,7 +137,7 @@
       function isValidCascadeId(raw) {
         const s = String(raw || '').trim();
         if (!s || CASCADE_PLACEHOLDER_RE.test(s)) return false;
-        return CASCADE_UUID_RE.test(s) || CASCADE_ID_RE.test(s);
+        return CASCADE_UUID_RE.test(s) || CASCADE_ID_RE.test(s) || /^rc~[\w.:-]+~[\w.:~-]+$/.test(s);
       }
 
       function markDismissed(fp) {
@@ -429,7 +429,7 @@
           const pathStr = String((window.location && window.location.pathname) || '');
           const mRoute = pathStr.match(/\/c\/([^/?#]+)/i);
           if (mRoute && mRoute[1]) {
-            const routeCid = mRoute[1].trim();
+            const routeCid = decodeURIComponent(mRoute[1]).trim();
             if (isValidCascadeId(routeCid)) return routeCid;
           }
           const mainViews = Array.from(document.querySelectorAll(CONV_VIEW_SELECTOR)).filter(

@@ -139,6 +139,7 @@ function scheduleNextSync(overrideDelayMs = null) {
 }
 
 const cdpManager = createCdpManager({
+  familyReporter,
   bundleCtrl,
   metricsReader,
   quotaClient,

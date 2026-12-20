@@ -57,10 +57,51 @@ export const DEFAULT_PROJECT_ORGANIZER = Object.freeze({
   projectNames: {}
 });
 
-const VALID_PO_ID_RE = /^[a-zA-Z0-9._:-]{1,128}$/;
+const VALID_PO_ID_RE = /^[a-zA-Z0-9._:~-]{1,200}$/;
 
-export function normalizeProjectOrganizerConfig(raw) {
+export function parseRemoteControlScopedId(id) {
+  if (typeof id !== 'string' || !VALID_PO_ID_RE.test(id)) return null;
+  const match = /^rc~([^~]+)~(.+)$/.exec(id);
+  if (!match || match[2].startsWith('rc~')) return null;
+  return { locationId: 'rc~' + match[1], peerId: match[1], nativeId: match[2] };
+}
+
+export function isRemoteControlScopedId(id) {
+  return parseRemoteControlScopedId(id) !== null;
+}
+
+export function qualifyRemoteControlId(locationId, nativeId) {
+  if (typeof nativeId !== 'string' || !VALID_PO_ID_RE.test(nativeId)) return '';
+  if (!locationId || locationId === 'local') return nativeId;
+  const id = nativeId.startsWith('rc~') ? nativeId : locationId + '~' + nativeId;
+  return parseRemoteControlScopedId(id)?.locationId === locationId ? id : '';
+}
+
+export function stripRemotePrefixFromOrganizerConfig(raw, locationId) {
+  return normalizeProjectOrganizerConfig(raw, { mapId(id) {
+    if (!id.startsWith('rc~')) return id;
+    const parsed = parseRemoteControlScopedId(id);
+    return parsed && (!locationId || parsed.locationId === locationId) ? parsed.nativeId : '';
+  } });
+}
+
+export function scopeOrganizerConfigToLocation(raw, locationId) {
+  return normalizeProjectOrganizerConfig(raw, { mapId: id => qualifyRemoteControlId(locationId, id) });
+}
+
+export function hasMeaningfulProjectOrganizerContent(cfg) {
+  return Boolean(cfg?.categories?.length || cfg?.projectOrder?.length || cfg?.hibernatedProjectIds?.length ||
+    Object.keys(cfg?.projectCategory ?? {}).length || Object.keys(cfg?.projectNames ?? {}).length);
+}
+
+export function normalizeProjectOrganizerConfig(raw, opts = {}) {
   const src = raw && typeof raw === 'object' ? raw : {};
+  const projectId = rawId => {
+    if (typeof rawId !== 'string') return '';
+    const id = rawId.trim();
+    if (opts.stripRemoteIds && id.startsWith('rc~')) return '';
+    return opts.mapId ? opts.mapId(id) : id;
+  };
   const viewMode = PROJECT_ORGANIZER_VIEW_MODES.includes(src.viewMode) ? src.viewMode : 'categories';
 
   const categories = [];
@@ -81,7 +122,7 @@ export function normalizeProjectOrganizerConfig(raw) {
   if (src.projectCategory && typeof src.projectCategory === 'object' && !Array.isArray(src.projectCategory)) {
     let count = 0;
     for (const [rawPid, rawCid] of Object.entries(src.projectCategory)) {
-      const pid = String(rawPid || '').trim();
+      const pid = projectId(rawPid);
       const cid = String(rawCid || '').trim();
       if (!pid || !VALID_PO_ID_RE.test(pid) || !catIds.has(cid)) continue;
       projectCategory[pid] = cid;
@@ -95,7 +136,7 @@ export function normalizeProjectOrganizerConfig(raw) {
     const seen = new Set();
     if (!Array.isArray(list)) return out;
     for (const rawId of list) {
-      const id = String(rawId || '').trim();
+      const id = projectId(rawId);
       if (!id || !VALID_PO_ID_RE.test(id) || seen.has(id)) continue;
       seen.add(id);
       out.push(id);
@@ -113,7 +154,7 @@ export function normalizeProjectOrganizerConfig(raw) {
   if (src.projectNames && typeof src.projectNames === 'object' && !Array.isArray(src.projectNames)) {
     let count = 0;
     for (const [rawPid, rawName] of Object.entries(src.projectNames)) {
-      const pid = String(rawPid || '').trim();
+      const pid = projectId(rawPid);
       const name = String(rawName || '').trim().slice(0, 120);
       if (!pid || !name || !VALID_PO_ID_RE.test(pid)) continue;
       projectNames[pid] = name;
@@ -123,6 +164,7 @@ export function normalizeProjectOrganizerConfig(raw) {
   }
 
   return {
+    updatedAtMs: Number.isSafeInteger(src.updatedAtMs) && src.updatedAtMs >= 0 ? src.updatedAtMs : 0,
     viewMode,
     categories,
     projectCategory,

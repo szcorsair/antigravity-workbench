@@ -624,6 +624,8 @@ switch (subcommand) {
   case 'pack': {
     if (fs.existsSync(path.join(__dirname, 'user', 'family-device.json')))
       throw new Error('user/family-device.json 含本机设备密钥，请在不含此文件的干净工作区打包。');
+    if (fs.existsSync(path.join(__dirname, 'user', 'remote-organizers.json')))
+      throw new Error('user/remote-organizers.json 含设备私有分类卡，请在不含此文件的干净工作区打包。');
     const packed = buildDistZip(__dirname);
     console.log('Packed & verified dist archive:', packed.zipPath, `(verified ${packed.filesVerified} core files)`);
     break;

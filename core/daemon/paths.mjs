@@ -2,6 +2,7 @@
  * core/daemon/paths.mjs — Cross-Platform Channel Discovery & Dynamic Bundle Builder
  */
 import fs from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
@@ -15,6 +16,9 @@ import {
   normalizeTelemetrySpeedView,
   normalizeTelemetryQuotaDisplay,
   normalizeProjectOrganizerConfig,
+  hasMeaningfulProjectOrganizerContent,
+  stripRemotePrefixFromOrganizerConfig,
+  qualifyRemoteControlId,
   extractJsoncNumberProperty,
   stripUtf8Bom
 } from '../shared.mjs';
@@ -213,7 +217,9 @@ export function sanitizeConfigPatch(currentCfg, patch) {
     base.sshHosts = out;
   }
   if (patch.projectOrganizer && typeof patch.projectOrganizer === 'object') {
-    base.projectOrganizer = normalizeProjectOrganizerConfig(patch.projectOrganizer);
+    base.projectOrganizer = normalizeProjectOrganizerConfig({
+      updatedAtMs: Date.now(), ...patch.projectOrganizer
+    }, { stripRemoteIds: true });
   }
 
   return base;
@@ -499,7 +505,7 @@ export function createBundleController({ safeMode = false, cliChannel = null, ha
 
     const projectOrganizer = safeMode
       ? normalizeProjectOrganizerConfig(DEFAULT_PROJECT_ORGANIZER)
-      : normalizeProjectOrganizerConfig(userCfg.projectOrganizer);
+      : localOrganizer(userCfg.projectOrganizer);
 
     activeConfig = {
       enabled,
@@ -618,12 +624,20 @@ export function createBundleController({ safeMode = false, cliChannel = null, ha
     return true;
   }
 
+  function localOrganizer(raw) {
+    const cfg = normalizeProjectOrganizerConfig(raw, { stripRemoteIds: true });
+    if (raw?.updatedAtMs === undefined && hasMeaningfulProjectOrganizerContent(cfg))
+      cfg.updatedAtMs = Math.floor(fs.statSync(path.join(USER_DIR, 'config.json')).mtimeMs);
+    return cfg;
+  }
+
   function updateUserConfig(patch) {
     if (safeMode) return { ok: false, error: 'safeMode enabled' };
     const cfgPath = path.join(USER_DIR, 'config.json');
     try {
       fs.mkdirSync(USER_DIR, { recursive: true });
-      const current = readJsonSafe(cfgPath, {});
+      const current = fs.existsSync(cfgPath) ? JSON.parse(stripUtf8Bom(fs.readFileSync(cfgPath, 'utf8'))) : {};
+      if (current.projectOrganizer) current.projectOrganizer = localOrganizer(current.projectOrganizer);
       const next = sanitizeConfigPatch(current, patch);
       const serialized = JSON.stringify(next, null, 2) + '\n';
       const tmpPath = `${cfgPath}.tmp.${process.pid}.${Date.now()}`;
@@ -644,37 +658,81 @@ export function createBundleController({ safeMode = false, cliChannel = null, ha
     }
   }
 
-  function saveProjectOrganizerConfig(nextPo) {
-    if (safeMode) return { ok: false, error: 'safeMode enabled' };
-    const cfgPath = path.join(USER_DIR, 'config.json');
+  function saveProjectOrganizerConfig(nextPo, { updatedAtMs = Date.now() } = {}) {
+    if (!Number.isSafeInteger(updatedAtMs) || updatedAtMs < 0) return { ok: false, error: '分类卡时间无效' };
+    const result = updateUserConfig({ projectOrganizer: { ...nextPo, updatedAtMs } });
+    return result.ok ? { ok: true, projectOrganizer: result.config.projectOrganizer } : result;
+  }
+
+  const remotePath = path.join(USER_DIR, 'remote-organizers.json');
+  function getRemoteOrganizersState() {
+    if (safeMode || !fs.existsSync(remotePath)) return { selfDeviceId: null, peers: {}, fallbackByLocation: {} };
+    const state = JSON.parse(fs.readFileSync(remotePath, 'utf8'));
+    if (!state?.peers || !state.fallbackByLocation) throw new Error('远端分类卡缓存格式无效');
+    return state;
+  }
+
+  function writeRemoteState(state) {
+    fs.mkdirSync(USER_DIR, { recursive: true, mode: 0o700 });
+    const tmp = remotePath + '.' + crypto.randomUUID();
     try {
-      fs.mkdirSync(USER_DIR, { recursive: true });
-      const current = readJsonSafe(cfgPath, {});
-      const normalized = normalizeProjectOrganizerConfig(nextPo);
-      const next = Object.assign({}, current, { projectOrganizer: normalized });
-      const serialized = JSON.stringify(next, null, 2) + '\n';
-      const tmpPath = `${cfgPath}.tmp.${process.pid}.${Date.now()}`;
-      fs.writeFileSync(tmpPath, serialized, 'utf8');
-      try {
-        fs.renameSync(tmpPath, cfgPath);
-      } catch {
-        fs.writeFileSync(cfgPath, serialized, 'utf8');
-        try {
-          fs.unlinkSync(tmpPath);
-        } catch {}
-      }
-      cachedBundleSig = '';
-      rebuildBundleIfNeeded(true);
-      return { ok: true, projectOrganizer: activeConfig.projectOrganizer };
-    } catch (err) {
-      return { ok: false, error: err?.message || String(err || 'write failed') };
+      fs.writeFileSync(tmp, JSON.stringify(state), { flag: 'wx', mode: 0o600 });
+      fs.renameSync(tmp, remotePath);
+    } finally {
+      fs.rmSync(tmp, { force: true });
     }
+    return state;
+  }
+
+  function saveRemoteOrganizerConfig({ locationId, deviceId, config, updatedAtMs = Date.now() }) {
+    if (safeMode) return { ok: false, error: 'safeMode enabled' };
+    if (typeof locationId !== 'string' || !locationId.startsWith('rc~') || !qualifyRemoteControlId(locationId, 'p') ||
+        (deviceId && (typeof deviceId !== 'string' || !/^[a-zA-Z0-9_.:-]{1,128}$/.test(deviceId))) ||
+        !Number.isSafeInteger(updatedAtMs) || updatedAtMs < 0)
+      return { ok: false, error: '远端分类卡参数无效' };
+    try {
+      const state = getRemoteOrganizersState();
+      if (deviceId && deviceId === state.selfDeviceId) return { ok: false, error: '不能远程写入本机' };
+      const group = deviceId ? 'peers' : 'fallbackByLocation';
+      const key = deviceId || locationId;
+      const native = stripRemotePrefixFromOrganizerConfig(config, locationId);
+      const entry = { ...state[group][key], locationId, deviceId: deviceId || null,
+        config: { ...native, updatedAtMs }, updatedAtMs, dirty: true };
+      state[group] = { ...state[group], [key]: entry };
+      if (deviceId) delete state.fallbackByLocation[locationId];
+      return { ok: true, remoteOrganizers: writeRemoteState(state) };
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+  }
+
+  function mergeRemoteOrganizersFromServer({ selfDeviceId, peers }) {
+    const current = getRemoteOrganizersState();
+    if (safeMode) return current;
+    // 以服务端成员列表为准，移除已撤销、已转移的设备。
+    const next = { selfDeviceId, fallbackByLocation: current.fallbackByLocation, peers: {} };
+    next.peers = Object.fromEntries(peers.map(peer => {
+      const local = current.peers[peer.deviceId];
+      const config = normalizeProjectOrganizerConfig({ ...peer.config, updatedAtMs: peer.updatedAtMs },
+        { stripRemoteIds: true });
+      const confirmed = local?.dirty && peer.updatedByDeviceId === selfDeviceId && peer.updatedAtMs === local?.updatedAtMs &&
+        isDeepStrictEqual(config, local.config);
+      const keep = local?.dirty && local.updatedAtMs >= peer.updatedAtMs && !confirmed;
+      const entry = { ...peer, config, dirty: false };
+      if (local?.locationId) entry.locationId = local.locationId;
+      if (keep) Object.assign(entry, { config: local.config, updatedAtMs: local.updatedAtMs, dirty: true });
+      return [peer.deviceId, entry];
+    }));
+    return isDeepStrictEqual(current, next) ? current : writeRemoteState(next);
   }
 
   return {
     rebuildBundleIfNeeded,
     updateUserConfig,
     saveProjectOrganizerConfig,
+    getRemoteOrganizersState,
+    saveRemoteOrganizerConfig,
+    mergeRemoteOrganizersFromServer,
     getState: () => ({
       activeConfig,
       cachedInjectScript,

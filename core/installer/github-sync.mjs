@@ -369,7 +369,7 @@ export function copyUserTemplates(src, dest, overwrite = false) {
   if (!fs.existsSync(src)) return;
   fs.mkdirSync(dest, { recursive: true });
   for (const item of fs.readdirSync(src)) {
-    if (item === '.DS_Store' || item.toLowerCase() === 'family-device.json') continue;
+    if (item === '.DS_Store' || ['family-device.json', 'remote-organizers.json'].includes(item.toLowerCase())) continue;
     const from = path.join(src, item);
     const to = path.join(dest, item);
     if (fs.lstatSync(from).isFile() && (overwrite || !fs.existsSync(to))) writeFileAtomicCopy(from, to);

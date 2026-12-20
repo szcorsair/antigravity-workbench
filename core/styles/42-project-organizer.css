@@ -263,6 +263,30 @@ body.dark #ag-po-drop-line {
   user-select: none;
 }
 
+/* 设备名称随侧栏主题切换颜色。 */
+.ag-po-device-sync,
+.ag-po-device-heading {
+  margin: 6px 2px;
+  padding: 6px 8px;
+  color: var(--ag-po-fg-muted);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.ag-po-device-sync {
+  background: var(--ag-po-surface);
+  border-radius: 6px;
+}
+
+.ag-po-device-heading {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--ag-po-border);
+  color: var(--ag-po-fg);
+  font-weight: 600;
+}
+
 /* Inline create/rename form */
 .ag-po-inline-form {
   display: flex;
