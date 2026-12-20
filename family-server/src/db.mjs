@@ -24,6 +24,14 @@ export function openDb(path) {
       email TEXT, display_label TEXT, hostname TEXT, platform TEXT, arch TEXT, sources_json TEXT,
       is_family_dedicated INTEGER, can_report_quota INTEGER, revoked_at_ms INTEGER, approved_at_ms INTEGER,
       last_seen_ms INTEGER, last_ip TEXT, ip_country TEXT);
+    CREATE TABLE IF NOT EXISTS device_organizers(
+      device_id TEXT PRIMARY KEY REFERENCES devices ON DELETE CASCADE,
+      member_id INTEGER NOT NULL REFERENCES members ON DELETE CASCADE,
+      config_json TEXT NOT NULL,
+      project_ids_json TEXT NOT NULL DEFAULT '[]',
+      updated_at_ms INTEGER NOT NULL,
+      updated_by_device_id TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS device_organizers_member ON device_organizers(member_id);
     CREATE TABLE IF NOT EXISTS usage_hourly(
       device_id TEXT REFERENCES devices, source TEXT, hour_bucket TEXT, model TEXT, pool_key TEXT,
       in_tok INTEGER, cache_read INTEGER, cache_write INTEGER, out_tok INTEGER, think_tok INTEGER,
@@ -39,7 +47,6 @@ export function openDb(path) {
       id INTEGER PRIMARY KEY AUTOINCREMENT, pool_key TEXT, cycle_key TEXT, start_ms INTEGER, end_ms INTEGER,
       drop_pct REAL, reported_cost_delta_usd REAL, reported_weighted_delta INTEGER,
       unattributed_pct REAL, reason TEXT, created_at_ms INTEGER);
-    CREATE TABLE IF NOT EXISTS admin_sessions(token_hash TEXT PRIMARY KEY, created_at_ms INTEGER, expires_at_ms INTEGER, ip TEXT);
     CREATE TABLE IF NOT EXISTS app_settings(key TEXT PRIMARY KEY, value_json TEXT, updated_at_ms INTEGER);
   `);
   transaction(db, () => {
@@ -69,7 +76,6 @@ export function transaction(db, fn) {
 
 export function prune(db, now) {
   const cutoff = now - rules.数据保留天数 * 86400000;
-  db.prepare('DELETE FROM admin_sessions WHERE expires_at_ms<=?').run(now);
   db.prepare('DELETE FROM pending_devices WHERE expires_at_ms<=?').run(now);
   db.prepare('DELETE FROM usage_hourly WHERE hour_bucket<?').run(new Date(cutoff).toISOString());
   db.prepare('DELETE FROM quota_snapshots WHERE observed_at_ms<?').run(cutoff);

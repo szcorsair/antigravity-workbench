@@ -1,6 +1,7 @@
 import { createServer } from 'node:http';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { defaults, hostName, rules, verifyAdminPassword } from './config.mjs';
+import { defaults, hostName, rules } from './config.mjs';
+import { CfAccessError, createCfAccessVerifier } from './cf-access.mjs';
 import { devices, members, prune, settings, transaction, upsertUsage } from './db.mjs';
 import { computeWeightedTokens, cycleMs, effectiveRowCostUsd, pools, resolvePoolKey, tolerance } from './analytics.mjs';
 import { overview, recordSnapshot } from './ledger.mjs';
@@ -100,19 +101,119 @@ function validateSnapshot(s,now) {
       count(s.resetAtMs) && s.resetAtMs >= s.observedAtMs && s.resetAtMs <= s.observedAtMs + cycleMs + tolerance));
 }
 
-function report(db,req,b,quota,ip,country,now,limit) {
+function authenticateDevice(db,req,b,now,limit,route) {
   const id = req.headers['x-device-id'];
   const secret = /^Bearer (\S+)$/.exec(req.headers.authorization)?.[1];
   if (!secret || !identifier(id)) deny();
   const d = lookup(db,id);
   if (!d || !timingSafeEqual(sha(secret),Buffer.from(d.secret_hash,'hex'))) deny();
-  if (d.revoked_at_ms) deny('revoked');
-  limit('device:'+id,now,rules.单设备上报次数);
-  only(b,['email',quota ? 'snapshots' : 'buckets']);
+  if (d.revoked_at_ms !== null) deny('revoked');
+  if (route === 'organizer') {
+    limit('org:'+id,now,rules.单设备分类卡同步次数 ?? 180);
+    only(b,['email','ownConfig','ownUpdatedAtMs','ownProjectIds','writes']);
+  } else {
+    limit('device:'+id,now,rules.单设备上报次数);
+    only(b,['email',route === 'quota' ? 'snapshots' : 'buckets']);
+  }
   if (b.email !== undefined) check(typeof b.email === 'string');
   if (!d.is_family_dedicated && email(b.email) !== d.bound_email)
     throw new RequestError(403,minimal(d,'account_mismatch'));
   if (b.email !== undefined) check(email(b.email));
+  return d;
+}
+
+const organizerId = id => typeof id === 'string' && /^[a-zA-Z0-9._:~-]{1,200}$/.test(id);
+function nativeId(id) {
+  check(organizerId(id));
+  return !id.startsWith('rc~');
+}
+function projectIds(ids, max) {
+  check(Array.isArray(ids) && ids.length <= max);
+  return [...new Set(ids.filter(nativeId))];
+}
+
+// 服务端独立部署，只接收分类卡字段，版本以请求外层时间为准。
+function cleanOrganizer(raw) {
+  only(raw,['categories','viewMode','projectCategory','projectOrder','hibernatedProjectIds',
+    'expandedProjectIds','uncategorizedCollapsed','projectNames','updatedAtMs']);
+  const {categories=[],viewMode='categories',projectCategory={},projectNames={},projectOrder=[],
+    hibernatedProjectIds=[],expandedProjectIds=[],uncategorizedCollapsed=false} = raw;
+  check(Array.isArray(categories) && categories.length <= 64 && bool(uncategorizedCollapsed)
+    && ['categories','hibernated','native'].includes(viewMode)
+    && (raw.updatedAtMs === undefined || count(raw.updatedAtMs)));
+  const seen = new Set();
+  const cards = categories.map(item => {
+    only(item,['id','name','collapsed']);
+    const {id,name,collapsed=false} = item;
+    check(organizerId(id) && !seen.has(id) && string(name) && bool(collapsed));
+    seen.add(id);
+    return {id,name:name.trim().slice(0,48),collapsed};
+  });
+  function entries(map) {
+    check(map && typeof map === 'object' && !Array.isArray(map) && Object.keys(map).length <= 512);
+    return Object.entries(map).filter(([id]) => nativeId(id));
+  }
+  return {categories:cards,viewMode,uncategorizedCollapsed,
+    projectCategory:Object.fromEntries(entries(projectCategory).filter(([,cat]) => seen.has(cat))),
+    projectNames:Object.fromEntries(entries(projectNames).map(([id,name]) => {
+      check(string(name));
+      return [id,name.trim().slice(0,120)];
+    })),
+    projectOrder:projectIds(projectOrder,512),hibernatedProjectIds:projectIds(hibernatedProjectIds,256),
+    expandedProjectIds:projectIds(expandedProjectIds,128)};
+}
+
+function syncOrganizers(db,req,b,ip,country,now,limit) {
+  const d = authenticateDevice(db,req,b,now,limit,'organizer');
+  const id = d.device_id;
+  const {ownUpdatedAtMs=0,ownProjectIds=[],writes=[]} = b;
+  check(count(ownUpdatedAtMs) && Array.isArray(writes) && writes.length <= 8);
+  const ids = projectIds(ownProjectIds,Number.MAX_SAFE_INTEGER);
+  const own = cleanOrganizer(b.ownConfig === undefined ? {} : b.ownConfig);
+  const meaningful = own.categories.length || own.projectOrder.length || own.hibernatedProjectIds.length ||
+    Object.keys(own.projectCategory).length || Object.keys(own.projectNames).length;
+  return transaction(db,() => {
+    const put = db.prepare(`INSERT INTO device_organizers
+      (device_id,member_id,config_json,updated_at_ms,updated_by_device_id) VALUES(?,?,?,?,?)
+      ON CONFLICT(device_id) DO UPDATE SET config_json=excluded.config_json,
+      updated_at_ms=excluded.updated_at_ms,updated_by_device_id=excluded.updated_by_device_id
+      WHERE excluded.updated_at_ms > device_organizers.updated_at_ms`);
+    if (meaningful || ids.length || ownUpdatedAtMs > 0)
+      put.run(id,d.member_id,JSON.stringify(own),ownUpdatedAtMs,id);
+    // 项目清单独立刷新，旧版本和空清单都不能抹掉新分类。
+    if (ids.length) {
+      const json = JSON.stringify(ids);
+      db.prepare('UPDATE device_organizers SET project_ids_json=? WHERE device_id=? AND project_ids_json<>?')
+        .run(json,id,json);
+    }
+    for (const write of writes) {
+      only(write,['targetDeviceId','config','updatedAtMs']);
+      const {targetDeviceId,config,updatedAtMs} = write;
+      check(identifier(targetDeviceId) && count(updatedAtMs));
+      const target = lookup(db,targetDeviceId);
+      if (!target || target.revoked_at_ms !== null || target.member_id !== d.member_id) deny();
+      put.run(targetDeviceId,d.member_id,JSON.stringify(cleanOrganizer(config)),updatedAtMs,id);
+    }
+    db.prepare('UPDATE devices SET last_seen_ms=?,last_ip=?,ip_country=? WHERE device_id=?').run(now,ip,country,id);
+    const rows = db.prepare(`SELECT d.device_id deviceId,d.hostname,d.display_label displayLabel,d.platform,
+      o.project_ids_json,o.config_json,o.updated_at_ms updatedAtMs,o.updated_by_device_id updatedByDeviceId
+      FROM devices d LEFT JOIN device_organizers o ON d.device_id=o.device_id AND d.member_id=o.member_id
+      WHERE d.member_id=? AND d.revoked_at_ms IS NULL ORDER BY d.device_id`).all(d.member_id);
+    let self = null;
+    const peers = [];
+    for (const {project_ids_json,config_json,...device} of rows) {
+      const row = {...device,updatedAtMs:device.updatedAtMs ?? 0,
+        projectIds:JSON.parse(project_ids_json ?? '[]'),config:config_json ? JSON.parse(config_json) : null};
+      if (device.deviceId !== id) peers.push(row);
+      else if (config_json) self = row;
+    }
+    return {ok:true,status:'approved',selfDeviceId:id,self,peers};
+  });
+}
+
+function report(db,req,b,quota,ip,country,now,limit) {
+  const d = authenticateDevice(db,req,b,now,limit,quota ? 'quota' : 'report');
+  const id = d.device_id;
   if (quota) {
     if (!d.is_primary && !d.can_report_quota) deny();
     check(list(b.snapshots));
@@ -228,24 +329,26 @@ function manage(db,method,path,b,now,url) {
   }
   db.prepare('UPDATE devices SET member_id=?,email=?,display_label=?,is_family_dedicated=?,can_report_quota=? WHERE device_id=?')
     .run(memberId,member.email,displayLabel,+isFamilyDedicated,+canReportQuota,id);
+  db.prepare('UPDATE device_organizers SET member_id=? WHERE device_id=?').run(memberId,id);
   return ok;
 }
 
 export function createFamilyServer(config, db, options = {}) {
   const { maxLimitKeys = MAX_LIMIT_KEYS } = options;
   if (!count(maxLimitKeys)) throw new RangeError('限流键数上限无效');
+  const verifier = createCfAccessVerifier(config, options.cfAccess);
   const limits = new Map();
   function pruneLimits(now) {
     for (const [key,times] of limits) if (times.at(-1) <= now-windowMs) limits.delete(key);
   }
-  function limit(key, now, max, increment = true) {
+  function limit(key, now, max) {
     if (!limits.has(key) && limits.size >= maxLimitKeys) {
       pruneLimits(now);
       if (limits.size >= maxLimitKeys) fail(429,'rate_limited');
     }
     const times = (limits.get(key) || []).filter(t => t > now - windowMs);
     if (times.length >= max) fail(429,'rate_limited');
-    if (increment) limits.set(key,[...times,now]);
+    limits.set(key,[...times,now]);
   }
 
   prune(db,Date.now());
@@ -278,58 +381,33 @@ export function createFamilyServer(config, db, options = {}) {
         ? rawCountry.toUpperCase() : null;
       if (method === 'GET' && path === '/api/health') return send(200,{ok:true});
       if (!admin) {
-        if (method !== 'POST' || !['/api/enroll','/api/report','/api/quota'].includes(path)) fail(404,'not_found');
+        if (method !== 'POST' || !['/api/enroll','/api/report','/api/quota','/api/organizer/sync'].includes(path)) fail(404,'not_found');
         if (path === '/api/enroll') {
           limit('ip:'+ip,Date.now(),rules.单IP登记次数);
           const body = await readJson(req);
           const result = enroll(db,body,ip,country,Date.now());
           return send(result.status === 'pending' ? 202 : 200,result);
         }
+        if (path === '/api/organizer/sync')
+          return send(200,syncOrganizers(db,req,await readJson(req),ip,country,Date.now(),limit));
         return send(200,report(db,req,await readJson(req),path === '/api/quota',ip,country,Date.now(),limit));
       }
+      const identity = await verifier.verifyRequest(req);
       if (path === '/' && method === 'GET') {
         res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'});
         return res.end(page(nonce));
       }
       if (!path.startsWith('/api/admin/')) fail(404,'not_found');
       const route = path.slice('/api/admin/'.length);
-      const login = route === 'login' && method === 'POST';
-      const token = /(?:^|;\s*)family_session=([a-f0-9]{64})(?:;|$)/.exec(headers.cookie)?.[1];
-      const digest = token && sha(token).toString('hex');
-      const authenticated = () => digest && db.prepare('SELECT 1 FROM admin_sessions WHERE token_hash=? AND expires_at_ms>?').get(digest,Date.now());
-      if (!login && !authenticated()) fail(401,'unauthorized');
       if (method !== 'GET') {
-        const origin = headers.origin;
-        const same = origin !== undefined ? (origin === 'https://'+headers.host.toLowerCase()
-          || config.insecure && origin === 'http://'+headers.host.toLowerCase()) : headers['x-requested-with'] === 'family-admin';
+        const same = headers.origin !== undefined
+          ? headers.origin === 'https://'+headers.host.toLowerCase()
+          : headers['x-requested-with'] === 'family-admin';
         if (!same) fail(403,'csrf');
       }
+      if (route === 'session' && method === 'GET') return send(200,{ok:true,authenticated:true,email:identity.email});
       const body = method === 'GET' ? null : await readJson(req);
       const now = Date.now();
-      const cookie = (value,seconds) => res.setHeader('Set-Cookie',`family_session=${value}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${seconds}${config.insecure ? '' : '; Secure'}`);
-      if (login) {
-        only(body,['password']);
-        check(typeof body.password === 'string');
-        const key = 'login:'+ip;
-        limit(key,now,rules.单IP登录失败次数,false);
-        if (!verifyAdminPassword(body.password,config.passwordHash)) {
-          limit(key,now,rules.单IP登录失败次数);
-          fail(401,'invalid_password');
-        }
-        limits.delete(key);
-        const value = randomBytes(32).toString('hex');
-        const ttl = rules.会话有效小时 * hour;
-        db.prepare('INSERT INTO admin_sessions VALUES(?,?,?,?)').run(sha(value).toString('hex'),now,now+ttl,ip);
-        cookie(value,ttl/1000);
-        return send(200,{ok:true});
-      }
-      if (!authenticated()) fail(401,'unauthorized');
-      if (route === 'session' && method === 'GET') return send(200,{ok:true,authenticated:true});
-      if (route === 'logout' && method === 'POST') {
-        db.prepare('DELETE FROM admin_sessions WHERE token_hash=?').run(digest);
-        cookie('',0);
-        return send(200,{ok:true});
-      }
       const run = () => manage(db,method,route,body,now,new URL(req.url,'http://localhost'));
       if (route === 'export.csv' && method === 'GET') {
         const data = run();
@@ -339,6 +417,13 @@ export function createFamilyServer(config, db, options = {}) {
       }
       send(200,method === 'GET' ? run() : transaction(db,run));
     } catch (err) {
+      if (err instanceof CfAccessError) {
+        if (req.method === 'GET' && req.url.split('?')[0] === '/') {
+          res.writeHead(err.code,{'Content-Type':'text/plain; charset=utf-8','Cache-Control':'no-store'});
+          return res.end(err.error);
+        }
+        return send(err.code,{ok:false,error:err.error});
+      }
       if (err instanceof RequestError) send(err.code,err.body);
       else if (err instanceof URIError) send(400,{ok:false,error:'invalid_path'});
       else {

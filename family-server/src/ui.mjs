@@ -6,16 +6,13 @@ export function page(nonce) {
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Antigravity 家庭组</title>
 <style nonce="${nonce}">${css}</style>
 <div id="error" role="alert"></div>
-<form id="login"><div class="row"><span class="logo">A</span><h1>Antigravity 家庭组</h1></div>
-<input aria-label="管理密码" type="password" autocomplete="current-password" placeholder="管理密码" required>
-<button type="submit">登录</button></form>
-<main hidden><header>
+<main><header>
 <div class="row"><span class="logo">A</span><h1>Antigravity 家庭组</h1><small id="sync"></small>
 <select id="interval" aria-label="自动刷新"><option value="30">30s</option><option value="60">60s</option><option value="0">手动</option></select>
 <button id="refresh" title="刷新">↻</button></div>
 <div class="row filters"><nav id="range" aria-label="统计范围"></nav><nav id="source" aria-label="来源"></nav></div>
 <div class="row"><a id="export" download>导出 CSV</a><button id="theme" aria-label="切换主题"></button>
-<button id="admin" class="primary">家庭组管理</button><button id="logout" class="plain">退出</button></div>
+<button id="admin" class="primary">家庭组管理</button><a id="logout" class="plain" href="/cdn-cgi/access/logout">退出</a></div>
 </header><div id="cards"></div><div class="content">
 <section><div class="head"><h2>成员配额与已上报用量</h2><small>点击成员展开设备明细</small></div>
 <div id="ranking"></div><div id="events"></div></section>
@@ -30,7 +27,7 @@ export function page(nonce) {
 
 function dashboard() {
   const $ = selector => document.querySelector(selector);
-  const login = $('#login'), main = $('main'), drawer = $('dialog'), error = $('#error');
+  const main = $('main'), drawer = $('dialog'), error = $('#error');
   function el(tag,text,cls) {
     const node = document.createElement(tag);
     if (text != null) node.textContent = text;
@@ -59,7 +56,7 @@ function dashboard() {
     document.documentElement.dataset.theme = value;
     $('#theme').textContent = value==='dark'?'☀':'☾';
   }
-  // 浏览器禁用站点存储时，仍可登录和手动切换主题。
+  // 浏览器禁用站点存储时，仍可手动切换主题。
   function storedTheme(value) {
     try {
       if (value) localStorage.setItem('family-theme',value);
@@ -74,34 +71,33 @@ function dashboard() {
     theme(document.documentElement.dataset.theme==='dark'?'light':'dark');
     storedTheme(document.documentElement.dataset.theme);
   };
-  function loggedIn(value) {
-    main.hidden = !value;
-    login.hidden = value;
-    if (!value) {
-      generation++;
-      clearInterval(timer);
-      drawer.close();
-      document.body.prepend(error);
-      expanded.clear();
-      for (const id of ['cards','events','ranking','manage','models','chart','period','tabs','sync']) $('#'+id).replaceChildren();
-      $('#admin').textContent = '家庭组管理';
-    }
+  function showError(e) {
+    if (main.hidden) return;
+    error.textContent = e.message;
+    if (!e.authStatus) return;
+    generation++;
+    clearInterval(timer);
+    drawer.close();
+    document.body.prepend(error);
+    main.hidden = true;
+    if (e.authStatus === 401) error.append(button('重新验证',()=>location.reload()));
   }
   async function api(path,method='GET',body) {
     const response = await fetch('/api/admin/'+path,{method,headers:{
       'X-Requested-With':'family-admin','Content-Type':'application/json'},body:JSON.stringify(body)});
+    const message = {401:'CF 验证会话已过期',403:'当前邮箱无管理权限',503:'身份校验服务暂时不可用'}[response.status];
+    if (message) throw Object.assign(new Error(message),{authStatus:response.status});
     const data = await response.json();
-    if (response.status === 401) loggedIn(false);
-    if (!response.ok) throw new Error(({invalid_password:'密码错误',rate_limited:'尝试次数过多，请稍后再试',
+    if (!response.ok) throw new Error(({rate_limited:'尝试次数过多，请稍后再试',
       member_has_devices:'该成员仍有关联设备，请先转移设备',email_exists:'邮箱已登记',
-      unauthorized:'登录已过期',invalid_request:'请检查输入内容'})[data.error] || '请求未完成，请刷新重试');
+      invalid_request:'请检查输入内容'})[data.error] || '请求未完成，请刷新重试');
     return data;
   }
   function run(fn) {
     return async event => {
       event?.preventDefault();
       $('#error').textContent = '';
-      try { await fn(); } catch (error) { $('#error').textContent = error.message; }
+      try { await fn(); } catch (e) { showError(e); }
     };
   }
   function button(text,fn,cls='') {
@@ -414,7 +410,7 @@ function dashboard() {
     if (delay) timer = setInterval(()=>refresh().catch(e=>{
       $('#sync').className = 'stale';
       $('#sync').textContent = '同步失败';
-      if (main.hidden) error.textContent = e.message;
+      if (e.authStatus) showError(e);
     }),delay*1000);
   }
   async function refresh(nextRange=range,nextSource=source) {
@@ -424,7 +420,6 @@ function dashboard() {
     if (current!==generation) return;
     range = nextRange;
     source = nextSource;
-    loggedIn(true);
     schedule();
     $('#sync').className = '';
     $('#sync').textContent = '同步 '+new Date().toLocaleTimeString('zh-CN',{hour12:false});
@@ -438,16 +433,7 @@ function dashboard() {
     chart(data);
     models(data);
   }
-  login.onsubmit = run(async()=>{
-    await api('login','POST',{password:login.querySelector('input').value});
-    login.reset();
-    await refresh();
-  });
   $('#interval').onchange = schedule;
   $('#refresh').onclick = run(refresh);
-  $('#logout').onclick = run(async()=>{await api('logout','POST');loggedIn(false);});
-  run(async()=>{
-    const res = await fetch('/api/admin/session');
-    if (res.ok) await refresh();
-  })();
+  run(refresh)();
 }

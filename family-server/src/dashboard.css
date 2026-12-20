@@ -21,7 +21,7 @@ nav{padding:3px;border-radius:10px;background:var(--track);gap:2px}
 nav button,.plain{background:none;border:0;padding:5px 10px;color:var(--dim)}
 .active{background:var(--paper);color:var(--ink);box-shadow:0 1px 4px #20161114;font-weight:600}
 .badge{border-radius:16px;background:#bb233f;color:white;padding:1px 6px;margin-left:5px;font-size:11px}
-section,article,#login,dialog{background:var(--paper);border:1px solid var(--line);border-radius:14px;padding:18px;box-shadow:var(--shadow);min-width:0}
+section,article,dialog{background:var(--paper);border:1px solid var(--line);border-radius:14px;padding:18px;box-shadow:var(--shadow);min-width:0}
 #cards,.content,aside{display:grid;gap:14px}
 #cards{grid-template-columns:1.25fr repeat(3,minmax(0,1fr))}
 article{display:flex;flex-direction:column;gap:12px;justify-content:space-between}
@@ -50,7 +50,6 @@ td .bar{margin:6px 0;height:5px}.name{font-weight:600;border:0;padding:0;backgro
 svg{display:block;width:100%;margin-top:14px}svg text{font:12px system-ui;fill:var(--dim)}svg rect:hover{opacity:.7}
 .model{margin-top:16px;overflow-wrap:anywhere}.model .bar{margin:6px 0}.composition{margin-top:18px;border-top:1px solid var(--line);padding-top:14px}
 footer{text-align:center;padding:24px 8px}
-#login{display:grid;gap:16px;max-width:370px;margin:18vh auto;padding:32px;width:92%}#login input,#login button{padding:11px}
 #error{position:fixed;inset:8px auto auto 50%;transform:translateX(-50%);z-index:2}#error:empty{display:none}
 dialog{margin:0 0 0 auto;max-height:none;height:100dvh;width:min(540px,100%);max-width:none;border-radius:16px 0 0 16px;color:inherit;padding:22px}
 dialog[open]{animation:slide .22s ease-out}dialog::backdrop{background:#211b1755;backdrop-filter:blur(2px)}

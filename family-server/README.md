@@ -8,13 +8,13 @@
 umask 077
 cp .env.example .env
 chmod 600 .env
-read -rs -p '管理密码 ' pw
-printf '\n'
-printf '%s\n' "$pw" | node src/set-password.mjs
-unset pw
 ```
 
-没有安装 Node 时，先执行 `docker compose build`，将上面的 `node src/set-password.mjs` 换为 `docker compose run --rm -T family node src/set-password.mjs`。把输出的整行散列填入 .env 的单引号内，防止 Compose 展开美元符号。设置两个不同的域名，不含协议、路径。默认启用 Secure Cookie，仅在本机 HTTP 调试时置 `ALLOW_INSECURE_COOKIE=1`。
+编辑 `.env`，设置两个不同的主机名（不含协议、路径）。升级已有服务时保留原有 `REPORT_HOST` 和数据库路径，移除旧密码散列及本地 Cookie 开关，补齐以下 Access 配置后重启。
+
+- `CF_ACCESS_TEAM_DOMAIN` 必填，使用团队域名，格式为 `<team>.cloudflareaccess.com`，可带 HTTPS 前缀和尾部斜杠。
+- `CF_ACCESS_AUD` 必填，填写管理应用的 Application Audience (AUD) Tag，长度 16–128，仅允许字母、数字、点、下划线和连字符。
+- `CF_ACCESS_ALLOWED_EMAILS` 可选，英文逗号分隔，不区分大小写。留空时允许所有通过该应用 JWT 验证且具有有效邮箱的用户。此名单与设备成员白名单独立。
 
 ## Docker Compose
 
@@ -43,7 +43,11 @@ sudo systemctl status family-telemetry
 
 在宿主机运行 cloudflared。为同一 Tunnel 配置两个公开主机名，均转发至 `http://127.0.0.1:3088`，保留各自原始 Host。不要将两个入口的 HTTP Host Header 重写为相同值。关闭公网直连端口，仅在上游可信且能保证客户端 IP 头来源时设置 `TRUST_PROXY_CF=1`。国家字段只作展示。
 
-为 ADMIN_HOST 的所有路径创建 Access 自托管应用，只允许指定管理员身份，保留站内密码登录。REPORT_HOST 需供客户端直接访问，不套用交互登录。用 `curl -H 'Host: report.example.invalid' http://127.0.0.1:3088/api/health` 验证本机服务，替换为所配上报域名。检查上报域名访问管理路径返回 404，管理域名在外网先经过 Access。
+为 ADMIN_HOST 的所有路径创建 Access 自托管应用，只允许指定管理员身份。退出链接指向 `/cdn-cgi/access/logout`。REPORT_HOST 需供客户端直接访问，不套用交互登录。用 `curl -H 'Host: report.example.invalid' http://127.0.0.1:3088/api/health` 验证本机服务，替换为所配上报域名。检查上报域名访问管理路径返回 404，管理域名在外网先经过 Access。
+
+除 `GET /api/health` 外，管理入口逐请求验证 Access JWT 的 RS256 签名、签发者、受众、时间和邮箱。优先读取 `Cf-Access-Jwt-Assertion`，缺失时读取 `CF_Authorization` Cookie。服务需能通过 HTTPS 访问团队域名的 `/cdn-cgi/access/certs`。公钥缓存、刷新间隔、时钟容差和请求超时见 `config.zh.json`。
+
+本机直连管理入口不带令牌应返回 401。经 Access 登录后，访问 `/api/admin/session` 核对邮箱。邮箱未获授权返回 403，无法取得所需公钥返回 503。
 
 ## 使用与统计口径
 
@@ -60,3 +64,9 @@ sudo systemctl status family-telemetry
 - 价格来自客户端内置模型表，独立部署时读取本目录的 config.zh.json。节省额按各小时缓存读取量乘以输入与缓存读取差价估算，未定价模型不计入。对于历史或未升级客户端上报的 0 美元记录，概览汇总时按参考定价自动补算费用。CSV 同时提供成员汇总和设备明细（含参考美元、参考人民币与分摊订阅费），求和时请筛选单一层级。
 - 「管理 → 价格与阈值」可配置美元兑人民币汇率（默认 `7.2`，允许 `0 < rate <= 1000`）和家庭组月订阅费（人民币，默认 `0` 表示未设置）。设月费后按 `今日 = 月费 / 30`、`本周 = 月费 × 7 / 30`、`近 30 天 = 月费` 折算本期订阅费，并按各成员/设备的上报占比计算分摊订阅费；有参考用量时同时展示零售价倍数。
 - 上报周剩余 100% 且尚未计时时，必须显式传入 resetAtMs 为 null，库内记为 0。可选 remaining5hPct 和 reset5hAtMs 分别表示五小时剩余百分比和重置时间戳（毫秒）。
+
+### 分设备分类卡同步
+
+已批准设备向上报域名的 `POST /api/organizer/sync` 发送项目 ID、名称、分类、排序、展开和休眠状态。同一成员的未撤销设备可互相读取和修改分类卡。转移设备会同时转移其分类卡。服务端仅保存原生项目 ID，每台设备独立比较毫秒时间戳，时间相同时保留服务端版本。空项目清单不清除已有清单。
+
+分类上限为 64，归类、排序和项目名称各 512，休眠 256，展开 128。每次最多写回 8 台设备。默认每台设备每 15 分钟可同步 180 次，独立于用量上报。守护进程挂载窗口后每 30 秒同步，有远控位置的数据请求最短间隔 6 秒，手动刷新可强制同步。连续编辑停止约 800 毫秒后推送。未匹配设备的修改仅保存在本机私有缓存。

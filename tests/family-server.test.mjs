@@ -1,22 +1,37 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import { duplexPair } from 'node:stream';
 import { request } from 'node:http';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, generateKeyPairSync, randomBytes, sign } from 'node:crypto';
 import { mkdtempSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { hashAdminPassword, loadConfig, rules, verifyAdminPassword } from '../family-server/src/config.mjs';
+import { loadConfig, rules } from '../family-server/src/config.mjs';
 import { openDb, prune } from '../family-server/src/db.mjs';
 import { createFamilyServer } from '../family-server/src/server.mjs';
 import { computeWeightedTokens, resolvePoolKey, rangeStart } from '../family-server/src/analytics.mjs';
 
-const password = randomBytes(24).toString('hex');
-const hash = hashAdminPassword(password);
+import { createCfAccessVerifier } from '../family-server/src/cf-access.mjs';
+
 const admin = 'admin.invalid', report = 'report.invalid';
-const env = {REPORT_HOST:report,ADMIN_HOST:admin,ADMIN_PASSWORD_HASH:hash,TRUST_PROXY_CF:'1'};
+const iss = 'https://test-team.cloudflareaccess.com', aud = 'test-aud_123456789';
+const env = {REPORT_HOST:report,ADMIN_HOST:admin,CF_ACCESS_TEAM_DOMAIN:iss,CF_ACCESS_AUD:aud,TRUST_PROXY_CF:'1'};
+const adminAddress = 'admin@example.invalid';
+const seconds = Math.floor(Date.now()/1000);
+function pair(kid) {
+  const {privateKey,publicKey} = generateKeyPairSync('rsa',{modulusLength:2048});
+  return {privateKey,jwk:{...publicKey.export({format:'jwk'}),kid}};
+}
+const first = pair('one'), second = pair('two');
+const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url');
+function jwt(claims={},header={},key=first) {
+  const input = encode({alg:'RS256',kid:key.jwk.kid,...header})+'.'+
+    encode({iss,aud,exp:seconds+7200,email:adminAddress,...claims});
+  return input+'.'+sign('RSA-SHA256',Buffer.from(input),key.privateKey).toString('base64url');
+}
+const assertion = token => ({'cf-access-jwt-assertion':token});
+const ticket = assertion(jwt());
+const fetchCerts = async()=>Response.json({keys:[first.jwk]});
 const secret = randomBytes(32).toString('hex');
 const sha = x => createHash('sha256').update(x).digest('hex');
 const email = 'alice@example.invalid';
@@ -34,7 +49,7 @@ async function fixture(t, overrides={}, options) {
   assert.equal(statSync(path).mode & 0o777,0o600);
   assert.equal(db.prepare('PRAGMA journal_mode').get().journal_mode,'wal');
   assert.equal(db.prepare('PRAGMA foreign_keys').get().foreign_keys,1);
-  const server = createFamilyServer(loadConfig({...env,...overrides}),db,options);
+  const server = createFamilyServer(loadConfig({...env,...overrides}),db,{cfAccess:{fetchCerts},...options});
   // 走 Node 的 HTTP 编解码与服务端连接处理，无须开放监听端口。
   function createConnection() {
     const [client, peer] = duplexPair();
@@ -58,20 +73,12 @@ async function fixture(t, overrides={}, options) {
     req.on('error',reject);
     req.end(body === undefined ? undefined : JSON.stringify(body));
   });
-  let cookie = '';
   const api = (path,method='GET',body,headers={})=>call(admin,'/api/admin/'+path,method,body,
-    {Cookie:cookie,'X-Requested-With':'family-admin',...headers});
-  async function login() {
-    const res = await api('login','POST',{password});
-    assert.equal(res.code,200);
-    cookie = res.headers['set-cookie'][0].split(';')[0];
-    return cookie;
-  }
+    {...ticket,'X-Requested-With':'family-admin',...headers});
   const enroll = (changes={},headers={})=>call(report,'/api/enroll','POST',{...registration,...changes},headers);
   const send = (body,headers=auth,path='report')=>call(report,'/api/'+path,'POST',body,headers);
   const quota = (snapshots,headers=auth)=>send({email,snapshots},headers,'quota');
   async function member() {
-    await login();
     const result = await api('members','POST',{displayName:'甲',email:email.toUpperCase()});
     assert.equal(result.code,200);
     return result.body.id;
@@ -83,13 +90,31 @@ async function fixture(t, overrides={}, options) {
     assert.equal(res.code,200);
     return {id,body:res.body};
   }
-  return {db,call,api,login,enroll,send,quota,member,approve};
+  return {db,call,api,enroll,send,quota,member,approve};
 }
 
-test('配置、模型归组、加权、北京时间周一及密码校验',()=>{
+test('Access 配置规范化、邮箱去重与 SSRF 拦截',()=>{
   assert.throws(()=>loadConfig({...env,ADMIN_HOST:report.toUpperCase()}));
-  assert.equal(verifyAdminPassword(password,hash),true);
-  assert.equal(verifyAdminPassword('bad',hash),false);
+  const load = changes => loadConfig({...env,...changes});
+  for (const domain of [iss.toUpperCase()+'/',iss.slice(8),iss.slice(8)+'/']) {
+    const config = load({CF_ACCESS_TEAM_DOMAIN:domain,CF_ACCESS_AUD:' '+aud+' ',
+      CF_ACCESS_ALLOWED_EMAILS:' ADMIN@EXAMPLE.INVALID, '+adminAddress+',owner+ops@example.invalid '});
+    assert.equal(config.cfAccessTeamDomain,iss);
+    assert.equal(config.cfAccessAud,aud);
+    assert.deepEqual(config.cfAccessAllowedEmails,[adminAddress,'owner+ops@example.invalid']);
+  }
+  for (const domain of [undefined,'','http://test-team.cloudflareaccess.com','127.0.0.1',iss+':443',iss+'/x',
+    iss+'@localhost',iss+'.invalid',iss+'?x',iss+'#x','a.b.cloudflareaccess.com','-x.cloudflareaccess.com',
+    'x-.cloudflareaccess.com','a'.repeat(64)+'.cloudflareaccess.com'])
+    assert.throws(()=>load({CF_ACCESS_TEAM_DOMAIN:domain}),/CF_ACCESS_TEAM_DOMAIN/);
+  for (const value of [undefined,' ','short',aud+'@','a'.repeat(129)])
+    assert.throws(()=>load({CF_ACCESS_AUD:value}),/CF_ACCESS_AUD/);
+  for (const value of [undefined,'  ']) assert.deepEqual(load({CF_ACCESS_ALLOWED_EMAILS:value}).cfAccessAllowedEmails,[]);
+  for (const value of ['bad','a@b','a@b..invalid',adminAddress+',','a b@example.invalid',adminAddress+',bad'])
+    assert.throws(()=>load({CF_ACCESS_ALLOWED_EMAILS:value}),/CF_ACCESS_ALLOWED_EMAILS/);
+});
+
+test('模型归组、加权、北京时间周一',()=>{
   assert.equal(computeWeightedTokens(bucket),146);
   assert.equal(resolvePoolKey('gpt-5'),'claude');
   assert.equal(resolvePoolKey('argon'),'gemini');
@@ -121,27 +146,47 @@ test('白名单、待批幂等、队列容量、过期与 IP 限流',async t=>{
   assert.equal((await enroll({deviceId:'d1'},headers)).code,429);
 });
 
-test('登录限流、会话散列、CSRF、管理页及登出',async t=>{
-  const {call,db,api,login} = await fixture(t);
-  for (const path of ['session','overview','devices','members','config','unknown'])
-    assert.equal((await api(path)).code,401);
-  assert.equal((await call(admin,'/api/admin/login','POST',{password})).code,403);
-  const headers = {'cf-connecting-ip':'failed'};
-  for (let i=0;i<5;i++) assert.equal((await api('login','POST',{password:'wrong'},headers)).code,401);
-  assert.equal((await api('login','POST',{password},headers)).code,429);
-  const res = await call(admin,'/api/admin/login','POST',{password},{Origin:'https://'+admin});
-  const cookie = res.headers['set-cookie'][0];
-  for (const flag of ['HttpOnly','SameSite=Lax','Path=/','Secure']) assert.ok(cookie.includes(flag));
-  assert.equal(db.prepare('SELECT token_hash FROM admin_sessions').get().token_hash,sha(cookie.slice(15,79)));
-  const c = await login();
-  assert.equal((await api('session')).code,200);
-  assert.equal((await call(admin,'/api/admin/members','POST',{}, {Cookie:c})).code,403);
-  assert.equal((await api('config','PATCH',{minDropPct:4},{Origin:'https://'+report})).code,403);
+test('管理全路径先验签，拒绝裸邮箱、旧 Cookie 和冲突凭据',async t=>{
+  const {call,db} = await fixture(t);
+  assert.equal(db.prepare("SELECT 1 FROM sqlite_master WHERE name='admin_sessions'").get(),undefined);
+  assert.equal((await call(admin,'/api/health')).code,200);
+  for (const path of ['/','/unknown',...['session','overview','devices','members','config','export.csv','unknown'].map(x=>'/api/admin/'+x)]) {
+    const res = await call(admin,path);
+    assert.equal(res.code,401);
+    if (path==='/') assert.equal(res.body,'unauthorized');
+    else assert.deepEqual(res.body,{ok:false,error:'unauthorized'});
+  }
+  const token = jwt({email:' ADMIN@example.invalid ',aud:['other',aud],type:'app'});
+  const cookie = {Cookie:'x=1; CF_Authorization='+token+'; y=2'};
+  for (const headers of [cookie,assertion(token),assertion([token,token]),{...assertion(token),Cookie:'CF_Authorization=invalid'}]) {
+    const res = await call(admin,'/api/admin/session','GET',undefined,headers);
+    assert.deepEqual(res.body,{ok:true,authenticated:true,email:adminAddress});
+    assert.equal(res.headers['set-cookie'],undefined);
+  }
+  for (const headers of [{'cf-access-authenticated-user-email':adminAddress},{Cookie:'family_session='+'a'.repeat(64)},
+    {...cookie,...assertion('bad')},assertion([token,jwt()])])
+    assert.equal((await call(admin,'/','GET',undefined,headers)).code,401);
+});
+
+test('CSRF、管理页 CSP 与 Access 退出',async t=>{
+  const {call,api} = await fixture(t);
+  for (const path of ['login','logout']) assert.equal((await api(path,'POST',{})).code,404);
+  const patch = headers=>call(admin,'/api/admin/config','PATCH',{minDropPct:2},{...ticket,...headers});
+  for (const headers of [{},{Origin:'https://'+report},{Origin:'http://'+admin},{Origin:'https://'+report,'X-Requested-With':'family-admin'}])
+    assert.deepEqual((await patch(headers)).body,{ok:false,error:'csrf'});
+  assert.equal((await patch({Origin:'https://'+admin})).code,200);
+  assert.equal((await patch({'X-Requested-With':'family-admin'})).code,200);
   assert.equal((await api('config','PATCH',{minDropPct:4,explainTolerance:2})).code,400);
   assert.equal((await api('config')).body.config.minDropPct,2);
   assert.equal((await api('config','PATCH',{minDropPct:3})).body.config.minDropPct,3);
   await api('members','POST',{email,displayName:'<script>alert(1)</script>'});
-  const html = await call(admin,'/');
+  const html = await call(admin,'/','GET',undefined,ticket);
+  assert.equal(html.headers['x-content-type-options'],'nosniff');
+  assert.equal(html.headers['referrer-policy'],'no-referrer');
+  assert.ok(html.body.includes('<a id="logout" class="plain" href="/cdn-cgi/access/logout">退出</a>'));
+  assert.doesNotMatch(html.body,/id="login"|password|<main hidden|<[^>]+\son\w+=/);
+  for (const text of ['重新验证','location.reload()','当前邮箱无管理权限','身份校验服务暂时不可用'])
+    assert.ok(html.body.includes(text));
   assert.equal(html.headers['x-frame-options'],'DENY');
   assert.match(html.headers['content-security-policy'],/default-src 'self'/);
   assert.doesNotMatch(html.body,/alert\(1\)|innerHTML|example\.invalid/);
@@ -151,11 +196,6 @@ test('登录限流、会话散列、CSRF、管理页及登出',async t=>{
   assert.ok(html.body.includes('<style nonce="'+script[1]+'">'));
   assert.doesNotMatch(html.body,/\sstyle\s*=|insertAdjacentHTML|document\.write/);
   assert.doesNotThrow(()=>new Function(script[2]));
-  assert.equal((await api('logout','POST')).code,200);
-  assert.equal((await api('session')).code,401);
-  await login();
-  db.exec('UPDATE admin_sessions SET expires_at_ms=0');
-  assert.equal((await api('session')).code,401);
 });
 
 test('审批、Host 隔离、设备认证、整批白名单与独立高水位',async t=>{
@@ -170,7 +210,7 @@ test('审批、Host 隔离、设备认证、整批白名单与独立高水位',a
   }
   assert.equal((await call('unknown.invalid','/api/health')).code,404);
   assert.equal((await call(report.toUpperCase()+':3088','/api/health')).code,200);
-  assert.equal((await call(admin,'/api/report','POST',{},auth)).code,404);
+  assert.equal((await call(admin,'/api/report','POST',{},{...auth,...ticket})).code,404);
   const valid = {email,buckets:[bucket]};
   assert.equal((await send(valid,{...auth,Authorization:'Bearer invalid'})).code,403);
   for (const address of [undefined,'other@example.invalid']) {
@@ -270,10 +310,8 @@ test('零活动、专用设备免邮箱、多成员分摊及设备限流',async 
   assert.equal((await api('members/'+second.body.id,'DELETE')).code,409);
 });
 
-test('代理默认不可信、本地 Cookie 例外、历史清理与阈值持久化',async t=>{
-  const {db,api,send,approve,quota} = await fixture(t,{TRUST_PROXY_CF:'0',ALLOW_INSECURE_COOKIE:'1'});
-  const login = await api('login','POST',{password},{Origin:'http://'+admin});
-  assert.doesNotMatch(login.headers['set-cookie'][0],/; Secure/);
+test('代理默认不可信、历史清理与阈值持久化',async t=>{
+  const {db,api,send,approve,quota} = await fixture(t,{TRUST_PROXY_CF:'0'});
   await approve({canReportQuota:true});
   await api('config','PATCH',{minDropPct:5});
   const now = Date.now();
@@ -285,7 +323,7 @@ test('代理默认不可信、本地 Cookie 例外、历史清理与阈值持久
   await send({email,buckets:[bucket]},{...auth,'cf-connecting-ip':'spoofed'});
   assert.equal((await api('devices')).body.devices[0].lastIp,'127.0.0.1');
   prune(db,now+183*24*hour);
-  for (const table of ['admin_sessions','usage_hourly','drop_events','quota_snapshots'])
+  for (const table of ['usage_hourly','drop_events','quota_snapshots'])
     assert.equal(db.prepare('SELECT count(*) n FROM '+table).get().n,0);
   assert.equal(db.prepare('SELECT count(*) n FROM devices').get().n,1);
   assert.equal(db.prepare('SELECT value_json FROM app_settings').get().value_json,'5');
@@ -304,34 +342,18 @@ test('仅信任已启用 CF 代理的两字母国家码，统一转大写',async
   }
 });
 
-test('限流键满时拒绝新键，保留已锁定的登录 IP',async t=>{
-  const {api,enroll} = await fixture(t,{}, {maxLimitKeys:2});
-  const login = (ip,password)=>api('login','POST',{password},{'cf-connecting-ip':ip});
-  for (let i=0;i<rules.单IP登录失败次数;i++) assert.equal((await login('192.0.2.1','wrong')).code,401);
-  assert.equal((await login('192.0.2.2','wrong')).code,401);
-  const res = await enroll();
-  assert.equal(res.code,429);
-  assert.equal(res.body.error,'rate_limited');
-  assert.equal((await login('192.0.2.2',password)).code,200);
-  assert.equal((await login('192.0.2.1',password)).code,429);
-});
-
-test('限流键满时先回收过期键',async t=>{
-  const {api} = await fixture(t,{}, {maxLimitKeys:1});
+test('限流键满时拒绝新键，保留已锁定的登记 IP，过期后回收',async t=>{
+  const {enroll} = await fixture(t,{}, {maxLimitKeys:2});
   const now = Date.now();
   const clock = t.mock.method(Date,'now',()=>now);
-  assert.equal((await api('login','POST',{password:'wrong'})).code,401);
+  const attempt = ip=>enroll({},{'cf-connecting-ip':ip});
+  for (let i=0;i<rules.单IP登记次数;i++) assert.equal((await attempt('192.0.2.1')).code,403);
+  assert.equal((await attempt('192.0.2.2')).code,403);
+  assert.equal((await attempt('192.0.2.3')).code,429);
+  assert.equal((await attempt('192.0.2.1')).body.error,'rate_limited');
+  assert.equal((await attempt('192.0.2.2')).code,403);
   clock.mock.mockImplementation(()=>now+rules.限流窗口分钟*60000);
-  assert.equal((await api('login','POST',{password},{'cf-connecting-ip':'192.0.2.3'})).code,200);
-});
-
-test('密码脚本读取一行后输出有效 scrypt 哈希并退出，无需等待 EOF',async()=>{
-  const script = fileURLToPath(new URL('../family-server/src/set-password.mjs',import.meta.url));
-  const result = await new Promise((resolve,reject)=>{
-    const child = execFile(process.execPath,[script],{timeout:5000},(err,stdout)=>err ? reject(err) : resolve(stdout));
-    child.stdin.write(password+'\n');
-  });
-  assert.ok(verifyAdminPassword(password,result.trim()));
+  assert.equal((await attempt('192.0.2.3')).code,403);
 });
 
 test('双周期额度、满额待计时、可选字段和严格校验',async t=>{
@@ -390,10 +412,10 @@ test('按来源筛选概览、相邻日、北京时间节律、模型定价及�
   assert.equal((await api('overview?source=other')).code,400);
 });
 
-test('导出需要管理员会话并隔离 Host，转义 CSV 公式、引号和换行',async t=>{
+test('导出需要管理员 JWT并隔离 Host，转义 CSV 公式、引号和换行',async t=>{
   const {api,call,approve,send} = await fixture(t);
   const route = 'export.csv?range=week&source=cli';
-  assert.equal((await api(route)).code,401);
+  assert.equal((await call(admin,'/api/admin/'+route)).code,401);
   assert.equal((await call(report,'/api/admin/'+route)).code,404);
   const {id} = await approve({displayLabel:'@x,"y"\nnext'});
   await api('members/'+id,'PATCH',{displayName:'=SUM(1,2)'});
@@ -438,7 +460,9 @@ test('旧库重复打开保留数据及 NOT NULL 约束，兼容待计时写入'
   const path = join(dir,'legacy.db');
   t.after(()=>rmSync(dir,{recursive:true}));
   const legacy = new DatabaseSync(path);
-  legacy.exec(`CREATE TABLE members(id INTEGER PRIMARY KEY,display_name TEXT,email TEXT,is_primary INTEGER,notes TEXT,created_at_ms INTEGER,updated_at_ms INTEGER);
+  legacy.exec(`CREATE TABLE admin_sessions(token_hash TEXT PRIMARY KEY,created_at_ms INTEGER,expires_at_ms INTEGER,ip TEXT);
+    INSERT INTO admin_sessions VALUES('legacy',1,2,'local');
+    CREATE TABLE members(id INTEGER PRIMARY KEY,display_name TEXT,email TEXT,is_primary INTEGER,notes TEXT,created_at_ms INTEGER,updated_at_ms INTEGER);
     INSERT INTO members VALUES(5,'甲','a@example.invalid',1,'保留',1,2);
     CREATE TABLE quota_snapshots(id INTEGER PRIMARY KEY,pool_key TEXT,cycle_key TEXT,cycle_start_ms INTEGER,
       reset_at_ms INTEGER NOT NULL,remaining_pct REAL,used_pct REAL,reported_cost_usd REAL,reported_weighted_tok INTEGER,
@@ -448,6 +472,8 @@ test('旧库重复打开保留数据及 NOT NULL 约束，兼容待计时写入'
   openDb(path).close();
   const db = openDb(path);
   t.after(()=>db.close());
+  prune(db,1000);
+  assert.equal(db.prepare('SELECT token_hash FROM admin_sessions').get().token_hash,'legacy');
   const member = db.prepare('SELECT * FROM members WHERE id=5').get();
   assert.equal(member.notes,'保留');
   assert.equal(member.quota_limit_pct,null);
@@ -557,4 +583,150 @@ test('服务端对历史 0 美元上报自动补算费用并归池（含 helium 
   assert.ok(Math.abs(snap.reported_cost_usd - 18.15) < 1e-9);
   const drops = (await api('overview?range=today')).body.pools.gemini.dropEvents;
   assert.equal(drops.filter(e => e.reason === 'no_usage_reported').length,0);
+});
+
+test('RS256 签名、格式、声明类型和时间容差边界',async t=>{
+  const {api} = await fixture(t,{}, {cfAccess:{fetchCerts,now:()=>seconds*1000}});
+  const skew = rules.CF令牌时钟容差秒;
+  const [head,,signature] = jwt().split('.');
+  const changed = jwt({sub:'changed'}).split('.')[1];
+  const bad = ['a.b', 'a.b.c.d','a.*.b','a'.repeat(8193),head+'.'+changed+'.'+signature,
+    jwt({},{kid:first.jwk.kid},second),jwt({},{alg:'none'}),jwt({},{alg:'HS256'}),
+    ...['',' ',null,12,'x'.repeat(129)].map(kid=>jwt({},{kid})),
+    ...[{iss:iss+'/'},{aud:'other'},{aud:['other']},{aud:null},{exp:seconds-skew},{exp:undefined},{exp:'123'},
+      {nbf:seconds+skew+1},{nbf:null},{iat:seconds+skew+1},{iat:'0'},{type:'meta'},{type:null},
+      {email:undefined},{email:'bad'},{email:42}].map(claims=>jwt(claims))];
+  for (const token of bad) {
+    const res = await api('session','GET',undefined,assertion(token));
+    assert.equal(res.code,401);
+    assert.deepEqual(res.body,{ok:false,error:'unauthorized'});
+  }
+  const verifier = createCfAccessVerifier(loadConfig(env),{fetchCerts,now:()=>seconds*1000});
+  const exp = seconds-skew+1;
+  assert.deepEqual(await verifier.verifyRequest({headers:assertion(jwt({exp,iat:seconds+skew,nbf:seconds+skew}))}),
+    {email:adminAddress,sub:null,exp});
+  assert.equal((await verifier.verifyRequest({headers:assertion(jwt({sub:'subject'}))})).sub,'subject');
+});
+
+test('邮箱白名单拒绝和公钥故障均不返回看板，健康检查与上报独立',async t=>{
+  for (const [code,error,overrides,options] of [
+    [403,'forbidden',{CF_ACCESS_ALLOWED_EMAILS:email},{}],
+    [503,'auth_unavailable',{}, {cfAccess:{fetchCerts:async()=>new Response(null,{status:502})}}]
+  ]) {
+    const {call,api,enroll} = await fixture(t,overrides,options);
+    const root = await call(admin,'/','GET',undefined,{...ticket,'cf-access-authenticated-user-email':email});
+    assert.equal(root.code,code);
+    assert.equal(root.body,error);
+    assert.equal(root.headers['x-frame-options'],'DENY');
+    const res = await api('overview');
+    assert.equal(res.code,code);
+    assert.deepEqual(res.body,{ok:false,error});
+    for (const host of [admin,report]) assert.equal((await call(host,'/api/health')).code,200);
+    assert.equal((await enroll()).code,403);
+  }
+  const {api} = await fixture(t,{CF_ACCESS_ALLOWED_EMAILS:adminAddress.toUpperCase()});
+  assert.equal((await api('session')).code,200);
+});
+
+test('公钥并发合并、未知 kid 冷却、轮换及过期后禁止沿用旧钥',async()=>{
+  let time = seconds*1000, calls = 0, keys = [first.jwk];
+  const cooldown = rules.CF公钥刷新最小间隔秒*1000;
+  const verifier = createCfAccessVerifier(loadConfig(env),{now:()=>time,fetchCerts:async(url,options)=>{
+    calls++;
+    assert.equal(url,iss+'/cdn-cgi/access/certs');
+    assert.ok(options.signal instanceof AbortSignal);
+    assert.equal(options.redirect,'error');
+    if (!keys) throw new Error('offline');
+    return Response.json({keys});
+  }});
+  const check = headers=>verifier.verifyRequest({headers});
+  const burst = headers=>Promise.all(Array.from({length:10},()=>check(headers)));
+  const rotated = assertion(jwt({},{},second));
+  await burst(ticket);
+  assert.equal(calls,1);
+  keys = [second.jwk];
+  time += cooldown-1;
+  for (let i=0;i<10;i++) await assert.rejects(check(assertion(jwt({},{kid:'unknown'+i}))),{code:401});
+  assert.equal(calls,1);
+  time++;
+  await burst(rotated);
+  assert.equal(calls,2);
+  await assert.rejects(check(ticket),{code:401});
+  keys = null;
+  time += cooldown;
+  await assert.rejects(check(ticket),{code:503,error:'auth_unavailable'});
+  await check(rotated);
+  assert.equal(calls,3);
+  time += rules.CF公钥缓存分钟*60000-cooldown;
+  for (let i=0;i<5;i++) await assert.rejects(check(rotated),{code:503,error:'auth_unavailable'});
+  assert.equal(calls,4);
+  time += cooldown;
+  keys = [second.jwk];
+  await check(rotated);
+  assert.equal(calls,5);
+});
+
+test('JWKS 异常、空值及不适用的公钥不能通过验证',async()=>{
+  for (const response of [new Response('bad'),Response.json({}),Response.json({keys:{}}),
+    Response.json({keys:[null,{kty:'EC'}, {...first.jwk,kid:''},{kty:'RSA',kid:'one'}]})]) {
+    const verifier = createCfAccessVerifier(loadConfig(env),{fetchCerts:async()=>response});
+    await assert.rejects(verifier.verifyRequest({headers:ticket}),{code:503,error:'auth_unavailable'});
+  }
+});
+
+test('分类卡同步鉴权、同成员写回、版本冲突及设备转移隔离', async t => {
+  const {api,db,send,approve,enroll} = await fixture(t);
+  const {id} = await approve();
+  const sync = (body={},headers=auth) => send({email,...body},headers,'organizer/sync');
+  assert.equal((await sync({},{})).code,403);
+  assert.equal((await sync({},{...auth,Authorization:'Bearer invalid'})).code,403);
+  assert.equal((await sync({email:'other@example.invalid'})).body.status,'account_mismatch');
+  assert.equal((await sync({ownConfig:{},ownUpdatedAtMs:0})).body.self,null);
+  for (const deviceId of ['peer','pending']) assert.equal((await enroll({deviceId})).code,202);
+  await api('pending/peer/approve','POST',{});
+  const peerAuth = {...auth,'X-Device-Id':'peer'};
+  const config = {categories:[{id:'cat',name:'分类'}],projectOrder:['a','rc~pc~a'],
+    projectCategory:{a:'cat','rc~pc~b':'cat'},projectNames:{a:'本地','rc~pc~b':'远端'},
+    hibernatedProjectIds:['rc~pc~a'],expandedProjectIds:['rc~pc~b']};
+  const write = {targetDeviceId:'peer',config,updatedAtMs:20};
+  const result = await sync({ownConfig:config,ownUpdatedAtMs:10,ownProjectIds:['a','rc~pc~b'],writes:[write]});
+  assert.equal(result.code,200);
+  assert.equal(result.body.selfDeviceId,'mac');
+  assert.deepEqual(result.body.self.projectIds,['a']);
+  assert.deepEqual(result.body.peers.map(p=>p.deviceId),['peer']);
+  assert.doesNotMatch(JSON.stringify(result.body),/rc~/);
+  const old = await sync({ownUpdatedAtMs:8,ownConfig:{},ownProjectIds:['b'],writes:[{...write,config:{}}]});
+  assert.deepEqual(old.body.self.projectIds,['b']);
+  assert.deepEqual(old.body.self.config.projectOrder,['a']);
+  const peer = (await sync({ownConfig:{},ownUpdatedAtMs:19},peerAuth)).body.self;
+  assert.equal(peer.updatedByDeviceId,'mac');
+  assert.equal(peer.updatedAtMs,20);
+  assert.deepEqual(peer.config.projectNames,{a:'本地'});
+  assert.equal((await sync({writes:[{...write,targetDeviceId:'pending'}]})).code,403);
+  const other = (await api('members','POST',{displayName:'乙',email:'other@example.invalid'})).body.id;
+  assert.equal((await api('devices/peer','PATCH',{memberId:other})).code,200);
+  assert.equal(db.prepare("SELECT member_id FROM device_organizers WHERE device_id='peer'").get().member_id,other);
+  assert.equal((await sync({ownUpdatedAtMs:99,writes:[write]})).body.status,'denied');
+  const after = (await sync()).body;
+  assert.equal(after.self.updatedAtMs,10);
+  assert.deepEqual(after.peers,[]);
+  await api('devices/peer','PATCH',{memberId:id});
+  await api('devices/peer/revoke','POST');
+  assert.equal((await sync({writes:[write]})).code,403);
+  assert.equal((await sync({},peerAuth)).body.status,'revoked');
+  assert.deepEqual((await sync()).body.peers,[]);
+});
+
+test('分类卡字段白名单、数量与时间边界', async t => {
+  const {approve,send} = await fixture(t);
+  await approve({isFamilyDedicated:true});
+  const sync = body => send(body,auth,'organizer/sync');
+  assert.equal((await sync({})).code,200);
+  const write = {targetDeviceId:'mac',config:{},updatedAtMs:0};
+  for (const body of [{unexpected:true},{ownUpdatedAtMs:-1},{ownUpdatedAtMs:null},
+    {ownUpdatedAtMs:Number.MAX_SAFE_INTEGER+1},{writes:[{...write,updatedAtMs:1.5}]},
+    {writes:Array(9).fill(write)},{ownConfig:{categories:Array(65).fill({})}},
+    {ownConfig:{projectOrder:Array(513).fill('a')}},{ownConfig:{expandedProjectIds:Array(129).fill('a')}},
+    {ownConfig:{hibernatedProjectIds:Array(257).fill('a')}},{ownConfig:{projectNames:[]}}])
+    assert.equal((await sync(body)).code,400);
 });
