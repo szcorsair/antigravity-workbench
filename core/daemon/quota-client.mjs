@@ -1180,6 +1180,28 @@ export function createQuotaClient({
     return lost;
   }
 
+  let emailExpiresAt = 0;
+  let cachedEmail = null;
+
+  async function getUserEmail({ force = false } = {}) {
+    if (!force && nowFn() < emailExpiresAt) return cachedEmail;
+    const server = await discover(force);
+    let email = null;
+    if (server) {
+      try {
+        const res = await rpcFn(server, 'GetUserStatus', {});
+        const raw = res?.userStatus?.email;
+        const value = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+        if (/^[^@\s]+@[^@\s.]+(?:\.[^@\s.]+)+$/.test(value)) email = value;
+      } catch (err) {
+        invalidateIfEndpointLost(server, err);
+      }
+    }
+    cachedEmail = email;
+    emailExpiresAt = nowFn() + 60000;
+    return email;
+  }
+
   async function refreshQuota({ force = false, activeModel = '' } = {}) {
     const now = nowFn();
     if (!force && cachedQuota && now - quotaFetchedAt < quotaTtlMs) {
@@ -1439,6 +1461,8 @@ export function createQuotaClient({
   }
 
   function stop() {
+    cachedEmail = null;
+    emailExpiresAt = 0;
     hostContextCache.clear();
     hostContextFailedAt.clear();
     hostContextPending.clear();
@@ -1450,6 +1474,7 @@ export function createQuotaClient({
 
   return {
     discover,
+    getUserEmail,
     refreshQuota,
     getCachedQuota,
     fetchHostContextComposition,

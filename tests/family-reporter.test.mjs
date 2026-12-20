@@ -1,0 +1,395 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import http from 'node:http';
+import { duplexPair } from 'node:stream';
+import { randomUUID, createHash } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
+import { applyStagedWorkspaceSync, copyUserTemplates } from '../core/installer/github-sync.mjs';
+import { buildManifest } from '../core/installer/manifest.mjs';
+import { createFamilyScanner } from '../core/daemon/family-scanner.mjs';
+import { createFamilyReporter, validateReportUrl } from '../core/daemon/family-reporter.mjs';
+import { createQuotaClient } from '../core/daemon/quota-client.mjs';
+
+const fields = ['source', 'hourBucket', 'model', 'inTok', 'cacheRead', 'cacheWrite', 'outTok', 'thinkTok', 'calls', 'estCostUsd'];
+const now = Math.floor(Date.now() / 3600000) * 3600000;
+const email = 'alice@example.test';
+const secrets = 'PRIVATE_PROMPT PRIVATE_CODE PRIVATE_TITLE /home/private/path PRIVATE_REPLY PRIVATE_ERROR';
+const hourBucket = new Date(now).toISOString().replace('.000Z', 'Z');
+const sample = { source: 'cli', hourBucket, model: 'gemini-4-neon', inTok: 10, cacheRead: 5,
+  cacheWrite: 4, outTok: 7, thinkTok: 2, calls: 1, estCostUsd: 0.00014775 };
+
+function temp(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'family-test-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const sources = ['desktop', 'ide', 'cli'].map(source => ({ source, dir: path.join(dir, source) }));
+  for (const item of sources) fs.mkdirSync(item.dir);
+  return { dir, sources, cacheFile: path.join(dir, 'cache.json'), deviceFile: path.join(dir, 'user/device.json') };
+}
+
+function vint(n) {
+  const bytes = [];
+  while (n >= 128) { bytes.push((n & 127) | 128); n = Math.floor(n / 128); }
+  return Buffer.from([...bytes, n]);
+}
+function field(k, value) {
+  if (typeof value === 'number') return Buffer.concat([vint(k * 8), vint(value)]);
+  const b = Buffer.from(value);
+  return Buffer.concat([vint(k * 8 + 2), vint(b.length), b]);
+}
+function database(dir, id, steps, parent) {
+  const file = path.join(dir, id + '.db');
+  const db = new DatabaseSync(file);
+  db.exec(`CREATE TABLE steps(idx INTEGER, metadata BLOB, step_payload TEXT, title TEXT);
+    CREATE TABLE gen_metadata(idx INTEGER, data BLOB);
+    CREATE TABLE parent_references(data BLOB);
+    CREATE TABLE trajectory_metadata_blob(data BLOB)`);
+  db.prepare('INSERT INTO trajectory_metadata_blob VALUES (?)').run(field(2, field(1, now / 1000)));
+  if (parent) db.prepare('INSERT INTO parent_references VALUES (?)')
+    .run(Buffer.concat([field(6, parent), field(2, 2)]));
+  for (const [idx, ms] of steps) {
+    db.prepare('INSERT INTO steps VALUES (?,?,?,?)').run(idx, ms ? field(1, field(1, ms / 1000)) : null, secrets, secrets);
+    const usage = Buffer.concat([field(2, 10), field(3, 7), field(4, 4), field(5, 5), field(9, 2)]);
+    const chat = Buffer.concat([field(4, usage), field(19, sample.model), field(21, 'Gemini 4 Neon (High)'),
+      field(17, field(3, secrets))]);
+    db.prepare('INSERT INTO gen_metadata VALUES (?,?)').run(idx, idx == null ? field(1, chat) : Buffer.concat([field(1, chat), field(2, idx)]));
+  }
+  db.close();
+  return file;
+}
+
+async function mock(t, respond) {
+  const requests = [];
+  const server = http.createServer(async (req, res) => {
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    requests.push({ url: req.url, headers: req.headers, body: JSON.parse(raw) });
+    const [code, response] = respond(req.url);
+    res.writeHead(code, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(response));
+  });
+  // 在内存流上走完整 HTTP 编解码，无须监听端口。
+  t.mock.method(globalThis, 'fetch', (input, options) => new Promise((resolve, reject) => {
+    const req = http.request(input, {
+      method: options.method, headers: options.headers, signal: options.signal,
+      createConnection() {
+        const [client, peer] = duplexPair();
+        server.emit('connection', peer);
+        return client;
+      }
+    }, async res => {
+      let body = '';
+      for await (const chunk of res) body += chunk;
+      resolve(new Response(body, { status: res.statusCode }));
+    });
+    req.on('error', reject);
+    req.end(options.body);
+  }));
+  t.after(() => server.close());
+  return { requests, env: { AG_FAMILY_REPORT_URL: 'http://127.0.0.1:12345' } };
+}
+
+test('three sources, newest UUID, foreign fork, timestamp fallback and cache invalidation', async t => {
+  const opts = temp(t);
+  const [desktop, ide, cli] = opts.sources.map(s => s.dir);
+  const parent = randomUUID();
+  const parentFile = database(desktop, parent, [[1, now], [2, now + 1000]]);
+  database(cli, randomUUID(), [[1, now], [2, now], [3, now], [4, now - 3600000]], parent);
+  const id = randomUUID();
+  const older = database(desktop, id, [[1, now], [2, now]]);
+  fs.utimesSync(older, 1, 1);
+  database(ide, id, [[1, null]]);
+  const scanner = createFamilyScanner(opts);
+  const buckets = await scanner.scan({ sinceMs: now });
+  assert.deepEqual(buckets.map(b => [b.source, b.calls]).sort(), [['cli', 1], ['desktop', 2], ['ide', 1]]);
+  assert.deepEqual(buckets.find(b => b.source === 'cli'), sample);
+  for (const b of buckets) assert.deepEqual(Object.keys(b).sort(), [...fields].sort());
+  assert.equal(fs.statSync(opts.cacheFile).mode & 0o777, 0o600);
+  assert.doesNotMatch(fs.readFileSync(opts.cacheFile, 'utf8'), /PRIVATE|home\/private/);
+  assert.equal((await createFamilyScanner(opts).scan()).length, 4);
+  assert.deepEqual((await scanner.scan({ sinceMs: now + 1 })).map(b => b.calls), [1]);
+  fs.unlinkSync(parentFile);
+  assert.equal((await scanner.scan({ sinceMs: now })).find(b => b.source === 'cli').calls, 3);
+});
+
+test('pending -> approved, hashed enrollment, authenticated private aggregates, account pause and revocation', async t => {
+  const opts = temp(t);
+  const id = randomUUID();
+  database(opts.sources[0].dir, id, [[1, now]]);
+  let current = email, pending = true, refusal;
+  const { requests, env } = await mock(t, route => {
+    if (pending) return [202, { status: 'pending', deviceSecret: 'ignored' }];
+    if (refusal && route === '/api/report') return [403, { status: refusal }];
+    return [200, { status: 'approved', bindMode: 'quota_primary', syncIntervalSec: 301, extra: secrets }];
+  });
+  const logs = [];
+  const quotaClient = { getUserEmail: async () => current, getCachedQuota: () => ({
+    fetchedAtMs: Date.now(), pools: Object.fromEntries(['gemini', 'claude', 'argon'].map(k =>
+      [k, { weekly: { available: true, remainingPct: 42, resetAtMs: Date.now() + 60000, private: secrets } }]))
+  }) };
+  const reporter = createFamilyReporter({ ...opts, env, quotaClient, log: msg => logs.push(msg) });
+  assert.equal((await reporter.tick()).status, 'pending');
+  assert.equal(requests.length, 1);
+  const state = () => JSON.parse(fs.readFileSync(opts.deviceFile));
+  const { deviceId, deviceSecret } = state();
+  assert.match(deviceSecret, /^[a-f0-9]{64}$/);
+  assert.equal(fs.statSync(opts.deviceFile).mode & 0o777, 0o600);
+  assert.equal(fs.statSync(path.dirname(opts.deviceFile)).mode & 0o777, 0o700);
+  assert.equal(requests[0].body.deviceSecretHash, createHash('sha256').update(deviceSecret).digest('hex'));
+  assert.equal(requests[0].headers.authorization, undefined);
+  assert.equal(Object.hasOwn(requests[0].body, 'deviceSecret'), false);
+  pending = false;
+  assert.equal((await reporter.tick()).status, 'approved');
+  assert.equal(state().boundEmail, email);
+  assert.equal(state().syncIntervalSec, 301);
+  assert.equal(state().extra, undefined);
+  assert.deepEqual(requests.map(r => r.url), ['/api/enroll', '/api/enroll', '/api/report', '/api/quota']);
+  assert.deepEqual(requests[2].body, { email, buckets: [{ ...sample, source: 'desktop' }] });
+  for (const r of requests.slice(2)) {
+    assert.equal(r.headers.authorization, 'Bearer ' + deviceSecret);
+    assert.equal(r.headers['x-device-id'], deviceId);
+  }
+  assert.deepEqual(requests[3].body.snapshots.map(s => s.poolKey), ['gemini', 'claude']);
+  for (const s of requests[3].body.snapshots)
+    assert.deepEqual(Object.keys(s).sort(), ['observedAtMs', 'poolKey', 'remainingPct', 'resetAtMs']);
+  const json = JSON.stringify(requests.map(r => r.body));
+  for (const value of [...secrets.split(' '), id, opts.dir, deviceSecret]) assert.ok(!json.includes(value));
+  for (const value of [deviceSecret, email]) assert.ok(!JSON.stringify([logs, reporter.getStatus()]).includes(value));
+  const lastSync = state().lastSyncMs;
+  refusal = 'account_mismatch';
+  assert.equal((await reporter.tick()).status, 'paused');
+  assert.equal(requests.length, 5);
+  assert.equal(state().accountPaused, true);
+  assert.equal(state().accountPausedFromMs, lastSync);
+  for (current of ['personal@example.test', null]) {
+    assert.equal((await reporter.tick({ force: true })).status, 'paused');
+    assert.equal(requests.length, 5);
+  }
+  current = email;
+  refusal = 'revoked';
+  const resumed = createFamilyReporter({ ...opts, env, quotaClient, scanner: { scan: () => [sample] }, log: () => {} });
+  assert.equal((await resumed.tick()).status, 'revoked');
+  await resumed.tick();
+  assert.equal(requests.length, 6);
+  assert.equal(state().status, 'revoked');
+});
+
+test('headless fallback, LS priority, non-primary chunking and whitelist rejection', async t => {
+  const opts = temp(t);
+  const { requests, env } = await mock(t, () => [200, { status: 'approved', bindMode: 'family_dedicated' }]);
+  env.AG_FAMILY_EMAIL = email;
+  let current = null;
+  let buckets = Array.from({ length: 401 }, (_, i) => ({ ...sample, model: 'gemini-' + i }));
+  const reporter = createFamilyReporter({ ...opts, env, allowStaticEmailFallback: true,
+    config: { isFamilyDedicated: true }, log: () => {}, scanner: { scan: () => buckets },
+    quotaClient: { getUserEmail: () => current, getCachedQuota: () => assert.fail('non-primary') } });
+  assert.equal((await reporter.tick()).status, 'approved');
+  assert.equal(requests[0].body.isFamilyDedicated, true);
+  assert.equal(requests[0].body.email, email);
+  assert.deepEqual(requests.slice(1).map(r => r.body.buckets.length), [200, 200, 1]);
+  current = 'other@example.test';
+  buckets = [sample];
+  await reporter.tick();
+  assert.equal(requests.at(-1).body.email, current);
+  for (const bad of [{ title: secrets }, { inTok: NaN }, { model: '/home/private/path' }]) {
+    buckets = [{ ...sample, ...bad }];
+    assert.equal((await reporter.tick()).status, 'error');
+  }
+  assert.equal(requests.length, 5);
+});
+
+test('local GetUserStatus normalization, TTL, force and failure', async () => {
+  let time = 0, calls = 0, value = ' Alice@EXAMPLE.test ';
+  const client = createQuotaClient({ nowFn: () => time,
+    discoverProcessesFn: async () => [{ pid: 4321, ports: [4567] }],
+    resolveCredentialFn: async () => ({ source: 'ls-daemon-json', pid: 4321, port: 4567 }),
+    rpcFn: async (server, method) => {
+      calls++;
+      assert.equal(server.port, 4567);
+      assert.equal(method, 'GetUserStatus');
+      if (!value) throw new Error('offline');
+      return { userStatus: { email: value } };
+    } });
+  assert.equal(await client.getUserEmail(), email);
+  time = 59999;
+  assert.equal(await client.getUserEmail(), email);
+  assert.equal(calls, 1);
+  time++;
+  value = 'bad';
+  assert.equal(await client.getUserEmail(), null);
+  value = null;
+  assert.equal(await client.getUserEmail({ force: true }), null);
+  assert.equal(calls, 3);
+});
+
+test('empty endpoint stays idle, desktop ignores static email, remote HTTP blocked', async t => {
+  const opts = temp(t);
+  for (const host of ['example.test', 'localhost.evil.test', '192.168.0.1', 'localhost@evil.test'])
+    assert.throws(() => validateReportUrl('http://' + host));
+  for (const host of ['localhost', '127.0.0.1', '[::1]']) assert.ok(validateReportUrl('http://' + host));
+  assert.ok(validateReportUrl('https://example.test'));
+  const env = { AG_FAMILY_EMAIL: email };
+  const reporter = createFamilyReporter({ ...opts, env, config: { reportUrl: '' } });
+  assert.equal((await reporter.tick()).status, 'idle');
+  assert.ok(!fs.existsSync(opts.deviceFile));
+  env.AG_FAMILY_REPORT_URL = 'http://example.test';
+  assert.equal((await reporter.tick()).status, 'error');
+  assert.ok(!fs.existsSync(opts.deviceFile));
+  env.AG_FAMILY_REPORT_URL = 'http://localhost:1';
+  assert.equal((await reporter.tick()).status, 'paused');
+});
+
+test('newer WAL wins across directories and cached results track WAL updates', async t => {
+  const opts = temp(t);
+  const id = randomUUID();
+  const file = database(opts.sources[0].dir, id, [[1, now]]);
+  const other = database(opts.sources[1].dir, id, [[1, now], [2, now]]);
+  const writer = new DatabaseSync(file);
+  t.after(() => writer.close());
+  writer.exec('PRAGMA journal_mode=WAL; UPDATE steps SET title=NULL');
+  fs.utimesSync(file, 1, 1);
+  fs.utimesSync(other, 2, 2);
+  const scanner = createFamilyScanner(opts);
+  const [bucket] = await scanner.scan();
+  assert.equal(bucket.source, 'desktop');
+  assert.equal(bucket.calls, 1);
+  writer.exec('INSERT INTO gen_metadata SELECT * FROM gen_metadata');
+  assert.equal((await scanner.scan())[0].calls, 2);
+});
+
+test('state URL, dedicated primary, invalid weekly snapshots and denial backoff', async t => {
+  const opts = temp(t);
+  const { requests, env } = await mock(t, () => [403, { status: 'denied' }]);
+  fs.mkdirSync(path.dirname(opts.deviceFile));
+  fs.writeFileSync(opts.deviceFile, JSON.stringify({
+    reportUrl: env.AG_FAMILY_REPORT_URL, status: 'approved', bindMode: 'family_dedicated_primary',
+    deviceId: randomUUID(), deviceSecret: 'a'.repeat(64), emailOverride: email
+  }));
+  const snapshot = { available: true, resetAtMs: Date.now() + 60000, remainingPct: 101 };
+  const reporter = createFamilyReporter({ ...opts, env: {}, config: { reportUrl: 'http://example.test' },
+    log: () => {}, allowStaticEmailFallback: true, quotaClient: {
+      getUserEmail: async () => null, getCachedQuota: () => ({ fetchedAtMs: Date.now(),
+        pools: { gemini: { weekly: snapshot }, claude: { weekly: { ...snapshot, available: false } } } })
+    } });
+  assert.equal((await reporter.tick()).status, 'approved');
+  assert.equal(requests.length, 0);
+  snapshot.remainingPct = 0;
+  assert.equal((await reporter.tick()).status, 'denied');
+  assert.equal((await reporter.tick()).status, 'denied');
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].url, '/api/quota');
+  assert.equal(requests[0].body.snapshots.length, 1);
+});
+
+test('quota accepts missing timers only for unused buckets and reports optional 5h data', async t => {
+  const opts = temp(t);
+  const { env, requests } = await mock(t, () => [200, { status: 'approved', bindMode: 'quota_primary' }]);
+  const observedAtMs = Date.now();
+  const reset5hAtMs = observedAtMs + 60000;
+  const pools = {
+    gemini: { weekly: { available: true, remainingPct: 100, resetAtMs: null },
+      '5h': { available: true, remainingPct: 60, resetAtMs: reset5hAtMs } },
+    claude: { weekly: { available: true, remainingPct: 80, resetAtMs: null } }
+  };
+  const reporter = createFamilyReporter({ ...opts, env, log: () => {}, quotaClient: {
+    getUserEmail: () => email, getCachedQuota: () => ({ fetchedAtMs: observedAtMs, pools })
+  } });
+  const unused = { poolKey: 'gemini', remainingPct: 100, resetAtMs: null, observedAtMs };
+  await reporter.tick();
+  delete pools.gemini['5h'];
+  pools.claude.weekly = { available: true, remainingPct: 100 };
+  pools.claude['5h'] = { available: true, remainingPct: 100 };
+  await reporter.tick();
+  assert.deepEqual(requests.filter(r => r.url === '/api/quota').map(r => r.body.snapshots), [
+    [{ ...unused, remaining5hPct: 60, reset5hAtMs }],
+    [unused, { ...unused, poolKey: 'claude', remaining5hPct: 100, reset5hAtMs: null }]
+  ]);
+});
+
+test('offline desktop pauses only this tick and refreshes primary quota before reading it', async t => {
+  const opts = temp(t);
+  const { env, requests } = await mock(t, () => [200, { status: 'approved', bindMode: 'quota_primary' }]);
+  let current = email;
+  const calls = [];
+  const reporter = createFamilyReporter({ ...opts, env, log: () => {}, quotaClient: {
+    getUserEmail: () => current,
+    refreshQuota: async ({ force }) => { await Promise.resolve(); calls.push(force); },
+    getCachedQuota: () => { calls.push('read'); }
+  } });
+  assert.equal((await reporter.tick()).status, 'approved');
+  const before = fs.readFileSync(opts.deviceFile, 'utf8');
+  for (current of [null, '']) {
+    assert.equal((await reporter.tick()).status, 'paused');
+    assert.equal(fs.readFileSync(opts.deviceFile, 'utf8'), before);
+  }
+  database(opts.sources[0].dir, randomUUID(), [[1, now]]);
+  current = email;
+  assert.equal((await reporter.tick({ force: true })).status, 'approved');
+  assert.deepEqual(calls, [false, 'read', true, 'read']);
+  assert.deepEqual(requests.map(r => r.url), ['/api/enroll', '/api/report']);
+  assert.equal(requests[1].body.buckets[0].calls, 1);
+});
+
+test('same UTC hour retains family usage on both sides of an inclusive account exclusion', async t => {
+  const opts = temp(t);
+  const { env, requests } = await mock(t, () => [200, { status: 'approved', bindMode: 'shared_device' }]);
+  let current = email, time = now + 10000;
+  t.mock.method(Date, 'now', () => time);
+  const scanner = createFamilyScanner(opts);
+  const reporter = createFamilyReporter({ ...opts, env, scanner, log: () => {},
+    quotaClient: { getUserEmail: () => current } });
+  database(opts.sources[2].dir, randomUUID(), [[1, now]]);
+  await reporter.tick();
+  current = 'personal@example.test';
+  time = now + 20000;
+  assert.equal((await reporter.tick()).status, 'paused');
+  const state = () => JSON.parse(fs.readFileSync(opts.deviceFile));
+  assert.equal(state().accountPausedFromMs, now + 10000);
+  database(opts.sources[2].dir, randomUUID(), [[1, now + 10000], [2, time], [3, now + 30000]]);
+  assert.equal((await scanner.scan())[0].calls, 4);
+  time = now + 30000;
+  current = email;
+  assert.equal((await reporter.tick()).status, 'approved');
+  assert.deepEqual(state().excludeRanges, [[now + 10000, time]]);
+  assert.equal(state().accountPausedFromMs, undefined);
+  assert.deepEqual(requests.at(-1).body.buckets, [sample]);
+  time += 10000;
+  database(opts.sources[2].dir, randomUUID(), [[1, time]]);
+  await reporter.tick();
+  const [bucket] = requests.at(-1).body.buckets;
+  assert.equal(bucket.hourBucket, hourBucket);
+  assert.equal(bucket.calls, 2);
+  assert.equal(bucket.inTok, 20);
+  assert.equal((await scanner.scan())[0].calls, 5);
+});
+
+test('non-forked usage without step_indices falls back to trajectory time', async t => {
+  const opts = temp(t);
+  database(opts.sources[2].dir, randomUUID(), [[null, null]]);
+  assert.deepEqual(await createFamilyScanner(opts).scan(), [sample]);
+});
+
+test('GitHub sync and install --sync-user skip device secrets while copying templates', t => {
+  const { dir } = temp(t);
+  const src = path.join(dir, 'staged'), dest = path.join(dir, 'workspace');
+  const user = path.join(src, 'user'), target = path.join(dest, 'user');
+  const identity = path.join(target, 'family-device.json');
+  fs.mkdirSync(user, { recursive: true });
+  fs.mkdirSync(path.join(src, 'core'));
+  for (const file of ['install.mjs', 'package.json', 'core/daemon.mjs'])
+    fs.writeFileSync(path.join(src, file), '{}');
+  buildManifest(src);
+  fs.writeFileSync(path.join(user, 'family-device.json'), 'foreign');
+  fs.writeFileSync(path.join(user, 'config.json'), 'default');
+  applyStagedWorkspaceSync(src, dest);
+  assert.deepEqual(fs.readdirSync(target), ['config.json']);
+  copyUserTemplates(user, target, true);
+  assert.ok(!fs.existsSync(identity));
+  fs.writeFileSync(identity, 'local');
+  fs.writeFileSync(path.join(user, 'config.json'), 'updated');
+  copyUserTemplates(user, target, true);
+  assert.equal(fs.readFileSync(identity, 'utf8'), 'local');
+  assert.equal(fs.readFileSync(path.join(target, 'config.json'), 'utf8'), 'updated');
+});

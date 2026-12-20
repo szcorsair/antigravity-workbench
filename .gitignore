@@ -5,3 +5,4 @@
 *.app/
 .workbench-*/
 .DS_Store
+/user/family-device.json

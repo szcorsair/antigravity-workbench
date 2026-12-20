@@ -1,0 +1,22 @@
+[Unit]
+Description=Family telemetry service
+After=network.target
+
+[Service]
+Type=simple
+User=family-telemetry
+Group=family-telemetry
+WorkingDirectory=/opt/family-telemetry
+EnvironmentFile=/opt/family-telemetry/.env
+ExecStart=/usr/bin/node /opt/family-telemetry/src/index.mjs
+Restart=on-failure
+UMask=0077
+MemoryMax=128M
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/opt/family-telemetry/data
+
+[Install]
+WantedBy=multi-user.target

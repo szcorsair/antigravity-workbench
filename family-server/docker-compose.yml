@@ -1,0 +1,14 @@
+services:
+  family:
+    build: .
+    restart: unless-stopped
+    mem_limit: 128m
+    ports:
+      - "127.0.0.1:3088:3088"
+    env_file: .env
+    environment:
+      BIND_HOST: "0.0.0.0"
+      PORT: "3088"
+      DB_PATH: /data/family.db
+    volumes:
+      - ./data:/data

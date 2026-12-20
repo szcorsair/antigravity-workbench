@@ -365,6 +365,17 @@ function swapCoreDirectoryAtomic(stagedCoreDir, workspaceDir) {
   }
 }
 
+export function copyUserTemplates(src, dest, overwrite = false) {
+  if (!fs.existsSync(src)) return;
+  fs.mkdirSync(dest, { recursive: true });
+  for (const item of fs.readdirSync(src)) {
+    if (item === '.DS_Store' || item.toLowerCase() === 'family-device.json') continue;
+    const from = path.join(src, item);
+    const to = path.join(dest, item);
+    if (fs.lstatSync(from).isFile() && (overwrite || !fs.existsSync(to))) writeFileAtomicCopy(from, to);
+  }
+}
+
 export function applyStagedWorkspaceSync(stagedDir, workspaceDir, { allowGitWorkspace = false } = {}) {
   const resolvedWs = path.resolve(workspaceDir);
   if (isGitCheckoutDir(resolvedWs) && !allowGitWorkspace) {
@@ -416,19 +427,7 @@ export function applyStagedWorkspaceSync(stagedDir, workspaceDir, { allowGitWork
   }
 
   // Seed default user/ templates ONLY when missing; never overwrite existing local user/ files.
-  const srcUserDir = path.join(stagedDir, 'user');
-  const destUserDir = path.join(resolvedWs, 'user');
-  if (fs.existsSync(srcUserDir)) {
-    fs.mkdirSync(destUserDir, { recursive: true });
-    for (const item of fs.readdirSync(srcUserDir)) {
-      if (item === '.DS_Store') continue;
-      const s = path.join(srcUserDir, item);
-      const d = path.join(destUserDir, item);
-      if (fs.lstatSync(s).isFile() && !fs.existsSync(d)) {
-        writeFileAtomicCopy(s, d);
-      }
-    }
-  }
+  copyUserTemplates(path.join(stagedDir, 'user'), path.join(resolvedWs, 'user'));
 
   return {
     filesSynced,

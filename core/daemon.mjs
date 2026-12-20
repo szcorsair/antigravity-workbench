@@ -95,12 +95,20 @@ const usageAnalyticsReader = usageAnalyticsMod
     })
   : null;
 
+const familyMod = cliOpts.runOnce ? null : await loadOptionalModule('daemon/family-reporter.mjs');
+const familyReporter = DatabaseSync && familyMod?.createFamilyReporter?.({
+  DatabaseSync, quotaClient,
+  deviceFile: path.resolve(__dirname, '../user/family-device.json'),
+  cacheFile: path.join(os.homedir(), '.gemini', 'antigravity', 'cache', 'workbench-theme', 'family-scan-cache.json')
+});
+
 let activePidLock = null;
 let syncTimer = null;
 let daemonStopping = false;
 
 function stopSyncLoop() {
   daemonStopping = true;
+  familyReporter?.stop();
   if (syncTimer) {
     clearTimeout(syncTimer);
     syncTimer = null;
@@ -236,6 +244,7 @@ export async function startDaemon() {
     cdpManager.closeAll();
     process.exit(0);
   } else {
+    familyReporter?.start();
     scheduleNextSync();
   }
 }

@@ -55,6 +55,7 @@ import {
   uninstallSystemService
 } from './core/installer/service.mjs';
 import {
+  copyUserTemplates,
   DEFAULT_GITHUB_REPO,
   DEFAULT_GITHUB_BRANCH,
   readGithubSyncSummary,
@@ -297,14 +298,7 @@ async function runInstall() {
       }
     }
 
-    fs.mkdirSync(targetUser, { recursive: true });
-    for (const item of fs.readdirSync(srcUser)) {
-      const s = path.join(srcUser, item);
-      const d = path.join(targetUser, item);
-      if (syncUser || !fs.existsSync(d)) {
-        fs.copyFileSync(s, d);
-      }
-    }
+    copyUserTemplates(srcUser, targetUser, syncUser);
 
     for (const docFile of ['package.json', 'install.mjs', 'SKILL.md', 'README.md', 'LICENSE']) {
       const s = path.join(__dirname, docFile);
@@ -626,6 +620,8 @@ switch (subcommand) {
     break;
   }
   case 'pack': {
+    if (fs.existsSync(path.join(__dirname, 'user', 'family-device.json')))
+      throw new Error('user/family-device.json 含本机设备密钥，请在不含此文件的干净工作区打包。');
     const packed = buildDistZip(__dirname);
     console.log('Packed & verified dist archive:', packed.zipPath, `(verified ${packed.filesVerified} core files)`);
     break;

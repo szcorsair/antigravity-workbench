@@ -1,0 +1,7 @@
+{
+  "reportUrl": "https://family-report.woslxo938.shop",
+  "defaultSyncIntervalSec": 300,
+  "initialLookbackDays": 180,
+  "incrementalLookbackDays": 3,
+  "requestTimeoutMs": 10000
+}
