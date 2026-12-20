@@ -458,3 +458,103 @@ test('旧库重复打开保留数据及 NOT NULL 约束，兼容待计时写入'
   const row = db.prepare("SELECT * FROM quota_snapshots WHERE pool_key='gemini'").get();
   assert.deepEqual([row.reset_at_ms,row.remaining_5h_pct,row.reset_5h_at_ms],[0,84,null]);
 });
+
+test('人民币汇率换算、月订阅费分摊、配置校验与 CSV 新增两列',async t=>{
+  const {api,approve,send,enroll} = await fixture(t);
+  await approve();
+  const second = await api('members','POST',{email:'b@example.invalid',displayName:'乙'});
+  await enroll({deviceId:'win'});
+  await api('pending/win/approve','POST',{memberId:second.body.id,displayLabel:'工作站',isFamilyDedicated:true});
+  const cli = {...bucket,model:'gemini-4-neon',cacheRead:1000000,estCostUsd:3};
+  const winBucket = {...bucket,estCostUsd:1};
+  await send({email,buckets:[cli]});
+  await send({buckets:[winBucket]},{...auth,'X-Device-Id':'win'});
+
+  // 默认汇率 7.2、未设月费
+  const initial = (await api('overview?range=today')).body;
+  assert.equal(initial.summary.usdCnyRate,7.2);
+  assert.equal(initial.summary.monthlyPlanCostCny,0);
+  assert.equal(initial.summary.periodPlanCostCny,null);
+  assert.equal(initial.summary.valueMultiple,null);
+  assert.ok(Math.abs(initial.summary.costCny - 4 * 7.2) < 1e-9);
+  assert.ok(Math.abs(initial.summary.cacheSavedCny - initial.summary.cacheSavedUsd * 7.2) < 1e-9);
+  assert.equal(initial.members[0].planCostCny,null);
+  assert.equal(initial.members[0].devices[0].planCostCny,null);
+
+  // 非法汇率校验
+  for (const badRate of [0,-1,1001]) {
+    assert.equal((await api('config','PATCH',{usdCnyRate:badRate})).code,400);
+  }
+  assert.equal((await api('config','PATCH',{monthlyPlanCostCny:-10})).code,400);
+
+  // 修改汇率与月订阅费
+  const patched = await api('config','PATCH',{usdCnyRate:7.5,monthlyPlanCostCny:1800});
+  assert.equal(patched.code,200);
+  assert.equal(patched.body.config.usdCnyRate,7.5);
+  assert.equal(patched.body.config.monthlyPlanCostCny,1800);
+
+  const expectedPeriod = {today:60,week:420,'30d':1800};
+  for (const [range,periodPlan] of Object.entries(expectedPeriod)) {
+    const data = (await api('overview?range='+range)).body;
+    assert.equal(data.summary.usdCnyRate,7.5);
+    assert.equal(data.summary.monthlyPlanCostCny,1800);
+    assert.ok(Math.abs(data.summary.periodPlanCostCny - periodPlan) < 1e-9);
+    assert.ok(Math.abs(data.summary.costCny - 4 * 7.5) < 1e-9);
+    assert.ok(Math.abs(data.summary.valueMultiple - (30 / periodPlan)) < 1e-9);
+    assert.ok(Math.abs(data.members[0].planCostCny - periodPlan * 0.75) < 1e-9);
+    assert.ok(Math.abs(data.members[1].planCostCny - periodPlan * 0.25) < 1e-9);
+    assert.ok(Math.abs(data.members[0].devices[0].planCostCny - periodPlan * 0.75) < 1e-9);
+    assert.ok(Math.abs(data.members[1].devices[0].planCostCny - periodPlan * 0.25) < 1e-9);
+    assert.ok(Math.abs(data.modelBreakdown[0].costCny - data.modelBreakdown[0].costUsd * 7.5) < 1e-9);
+  }
+
+  // CSV 导出新增两列
+  const csv = (await api('export.csv?range=30d&source=all')).body;
+  const lines = csv.replace(/^\uFEFF/,'').trim().split('\r\n');
+  assert.ok(lines[0].endsWith(',"参考美元","参考人民币","分摊订阅费(人民币)"'));
+  assert.ok(lines.some(line => line.includes('"22.5000","1350"')));
+  assert.ok(lines.some(line => line.includes('"7.5000","450"')));
+});
+
+test('服务端对历史 0 美元上报自动补算费用并归池（含 helium / gpt-6.3-astra）',async t=>{
+  const {db,api,approve,send,quota} = await fixture(t);
+  await approve({canReportQuota:true});
+  const baseBucket = {source:'cli',hourBucket:new Date().toISOString().slice(0,13)+':00:00Z',
+    inTok:1_000_000,cacheRead:1_000_000,cacheWrite:0,outTok:1_000_000,thinkTok:0,calls:1,estCostUsd:0};
+  const h1 = {...baseBucket,model:'gemini-4-helium'};
+  const h2 = {...baseBucket,model:'gemini-helium-tiered-xhigh'};
+  const g1 = {...baseBucket,model:'gpt-6.3-astra'};
+  assert.equal(resolvePoolKey('gemini-4-helium'),'gemini');
+  assert.equal(resolvePoolKey('gemini-helium-tiered-xhigh'),'gemini');
+  assert.equal(resolvePoolKey('gpt-6.3-astra'),'claude');
+  assert.equal((await send({email,buckets:[h1,h2,g1]})).code,200);
+
+  // 旧客户端上报时直接以补算后的真实金额入库
+  const storedH1 = db.prepare("SELECT est_cost_usd FROM usage_hourly WHERE model='gemini-4-helium'").get();
+  const storedG1 = db.prepare("SELECT est_cost_usd FROM usage_hourly WHERE model='gpt-6.3-astra'").get();
+  assert.ok(Math.abs(storedH1.est_cost_usd - 9.075) < 1e-9);
+  assert.ok(Math.abs(storedG1.est_cost_usd - 24.2) < 1e-9);
+
+  const data = (await api('overview?range=today')).body;
+  // helium: 1.5 + 0.075 + 7.5 = 9.075 each (x2 = 18.15)
+  // gpt-6.3-astra: 4 + 0.2 + 20 = 24.2
+  // total = 42.35
+  assert.ok(Math.abs(data.summary.costUsd - 42.35) < 1e-9);
+  assert.ok(Math.abs(data.summary.costCny - 42.35 * 7.2) < 1e-9);
+  assert.ok(Math.abs(data.members[0].poolBreakdown.gemini.costUsd - 18.15) < 1e-9);
+  assert.ok(Math.abs(data.members[0].poolBreakdown.claude.costUsd - 24.2) < 1e-9);
+  assert.ok(Math.abs(data.rhythm24h.at(-1).totalCostUsd - 42.35) < 1e-9);
+  assert.ok(Math.abs(data.dailySeries.at(-1).totalCostUsd - 42.35) < 1e-9);
+
+  // 模拟历史已落库 est_cost_usd = 0 的记录，触发额度快照时不误报 no_usage_reported
+  db.prepare("UPDATE usage_hourly SET est_cost_usd=0 WHERE model='gemini-4-helium' OR model='gemini-helium-tiered-xhigh'").run();
+  const now = Date.now();
+  const bucketStart = Date.parse(bucket.hourBucket);
+  const s1 = {poolKey:'gemini',remainingPct:99,resetAtMs:now+165*hour,observedAtMs:bucketStart-60000};
+  const s2 = {poolKey:'gemini',remainingPct:95,resetAtMs:now+165*hour,observedAtMs:now};
+  assert.equal((await quota([s1,s2])).code,200);
+  const snap = db.prepare("SELECT reported_cost_usd FROM quota_snapshots WHERE pool_key='gemini' ORDER BY observed_at_ms DESC LIMIT 1").get();
+  assert.ok(Math.abs(snap.reported_cost_usd - 18.15) < 1e-9);
+  const drops = (await api('overview?range=today')).body.pools.gemini.dropEvents;
+  assert.equal(drops.filter(e => e.reason === 'no_usage_reported').length,0);
+});

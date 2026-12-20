@@ -6,6 +6,7 @@
  *   node install.mjs status       [--channel auto|stable|insiders] [--target-dir <dir>]
  *   node install.mjs sync         [--repo owner/repo] [--branch main] [--workspace <dir>] [--target-dir <dir>] [--check-only] [--force] [--no-deploy] [--allow-git-workspace]
  *   node install.mjs install      [--channel auto|stable|insiders] [--preset codex-pure-white|codex-dark] [--only <features>] [--without <features>] [--minimal] [--with-launcher] [--target-dir <dir>] [--sync-user]
+ *   node install.mjs update-console [--check-only|--prepare|--apply] --current-version <ver> [--repo <owner/repo>] [--app-path <path>] [--pid <pid>] [--updates-dir <dir>]
  *   node install.mjs update-client [--check-only] [--reinstall] [--force] [--target-dir <dir>]
  *   node install.mjs relaunch     [--channel auto|stable|insiders] [--force] [--target-dir <dir>]
  *   node install.mjs doctor       [--channel auto|stable|insiders] [--target-dir <dir>]
@@ -35,6 +36,7 @@ import {
   compareWorkspaceWithTarget,
   buildDistZip
 } from './core/installer/manifest.mjs';
+import { checkConsoleUpdate, prepareConsoleUpdate, applyConsoleUpdate } from './core/installer/console-update.mjs';
 import { updateOfficialClient } from './core/installer/client-update.mjs';
 import { detectEnvironment, inspectLiveWindow } from './core/installer/env.mjs';
 import {
@@ -638,6 +640,22 @@ switch (subcommand) {
   case 'install':
     await runInstall();
     break;
+  case 'update-console': {
+    const modes = ['--check-only', '--prepare', '--apply'].filter(hasFlag);
+    const run = hasFlag('--apply') ? applyConsoleUpdate : hasFlag('--prepare') ? prepareConsoleUpdate : checkConsoleUpdate;
+    const result = modes.length > 1
+      ? { ok: false, reason: 'invalid_mode', error: '只能选择一种控制台更新模式' }
+      : await run({
+          currentVersion: getArg('--current-version'),
+          repo: getArg('--repo', DEFAULT_GITHUB_REPO),
+          appPath: getArg('--app-path'),
+          parentPid: Number(getArg('--pid', '0')),
+          updatesDir: getArg('--updates-dir')
+        });
+    console.log(JSON.stringify(result));
+    process.exitCode = result.ok ? 0 : 1;
+    break;
+  }
   case 'update-client': {
     const { exitCode, payload } = await updateOfficialClient({
       checkOnly: hasFlag('--check-only'),
@@ -680,6 +698,7 @@ switch (subcommand) {
   node install.mjs status         [--channel auto|stable|insiders] [--target-dir <dir>]
   node install.mjs sync           [--repo owner/repo] [--branch main] [--workspace <dir>] [--target-dir <dir>] [--check-only] [--force] [--no-deploy] [--allow-git-workspace]
   node install.mjs install        [--channel auto|stable|insiders] [--preset codex-pure-white|codex-dark] [--only theme,i18n,metrics,fixes,suggest,analytics] [--without <list>] [--minimal] [--with-launcher] [--target-dir <dir>] [--sync-user]
+  node install.mjs update-console [--check-only|--prepare|--apply] --current-version <ver> [--repo <owner/repo>] [--app-path <path>] [--pid <pid>] [--updates-dir <dir>]
   node install.mjs update-client [--check-only] [--reinstall] [--force] [--target-dir <dir>]
   node install.mjs relaunch       [--channel auto|stable|insiders] [--force]
   node install.mjs doctor         [--channel auto|stable|insiders]

@@ -614,6 +614,43 @@ inline bool parse_status_report(const std::string& raw_json, StatusReport& out, 
     return true;
 }
 
+struct ConsoleUpdateReport {
+    bool ok = false;
+    std::optional<std::string> status, current_version, latest_version;
+    bool update_available = false, ready_to_apply = false, can_auto_replace = false;
+    std::optional<std::string> replace_blocked_reason, reason, error;
+};
+
+inline bool parse_console_update_report(const std::string& json, ConsoleUpdateReport& out, std::string& err) {
+    JsonValue root;
+    JsonParser parser(json);
+    if (!parser.parse(root, err)) return false;
+    const auto* ok = root.get("ok");
+    if (!ok || !ok->is_bool()) {
+        err = "update-console 缺少布尔字段 ok";
+        return false;
+    }
+    auto text = [&](const char* key) {
+        const auto* field = root.get(key);
+        return field ? field->as_opt_string() : std::nullopt;
+    };
+    auto flag = [&](const char* key) {
+        const auto* field = root.get(key);
+        return field && field->is_bool() && field->bool_val;
+    };
+    out.ok = ok->bool_val;
+    out.status = text("status");
+    out.current_version = text("currentVersion");
+    out.latest_version = text("latestVersion");
+    out.update_available = flag("updateAvailable");
+    out.ready_to_apply = flag("readyToApply");
+    out.can_auto_replace = flag("canAutoReplace");
+    out.replace_blocked_reason = text("replaceBlockedReason");
+    out.reason = text("reason");
+    out.error = text("error");
+    return true;
+}
+
 struct ClientUpdateReport {
     bool ok = false;
     std::optional<std::string> status, current_version, latest_version, after_version;
@@ -929,6 +966,8 @@ struct DashboardLayout {
     Rect gh_auto_update_chk;
     Rect gh_config_btn;
     Rect gh_sync_btn;
+    Rect console_update_strip;
+    Rect console_update_btn;
     Rect client_update_strip;
     Rect client_check_btn;
     Rect client_update_btn;
@@ -960,7 +999,8 @@ inline DashboardLayout compute_dashboard_layout(
     int client_h,
     bool show_logs,
     float dpi_scale,
-    bool show_self_install = false) {
+    bool show_self_install = false,
+    bool show_console_update = false) {
     auto sc = [dpi_scale](int px) {
         return std::max(1, static_cast<int>(std::lround(px * dpi_scale)));
     };
@@ -1022,6 +1062,14 @@ inline DashboardLayout compute_dashboard_layout(
     L.gh_config_btn = {gx - gh_cfg_w, gh_btn_y, gh_cfg_w, gh_btn_h}; gx -= gh_cfg_w + sc(10);
     L.gh_auto_update_chk = {gx - gh_chk_w, L.github_strip.y + (gh_h - gh_chk_h) / 2, gh_chk_w, gh_chk_h};
     y = L.github_strip.bottom() + gap;
+
+    if (show_console_update) {
+        L.console_update_strip = {pad, y, content_w, gh_h};
+        const int width = sc(172);
+        L.console_update_btn = {L.console_update_strip.right() - sc(12) - width,
+                                y + (gh_h - gh_btn_h) / 2, width, gh_btn_h};
+        y = L.console_update_strip.bottom() + gap;
+    }
 
     L.client_update_strip = {pad, y, content_w, gh_h};
     const int client_btn_y = y + (gh_h - gh_btn_h) / 2;

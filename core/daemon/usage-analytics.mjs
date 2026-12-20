@@ -51,7 +51,7 @@ export function resolveQuotaPoolKey(modelName, hasArgonPool = false) {
   ) {
     return 'claude';
   }
-  if (/gemini|hydrogen|carbon|neon|orchestrator/i.test(s)) {
+  if (/gemini|hydrogen|helium|carbon|neon|orchestrator/i.test(s)) {
     return 'gemini';
   }
   return null;
@@ -71,18 +71,21 @@ const JAN_1_2027_UTC = Date.UTC(2027, 0, 1, 0, 0, 0);
 export function resolveModelPricingUsd(modelName, ms = Date.now()) {
   let fam = canonicalModelFamily(modelName);
   if (!fam) return null;
-  fam = fam.replace(/(?:-(?:thinking|preview|latest|\d{8}))+$/i, '');
+  fam = fam.replace(/(?:-(?:tiered|extra-high|xhigh|high|medium|low|minimal|max|n|thinking|preview|latest|\d{8}))+$/i, '');
   const hasTs = Number.isFinite(ms) && ms > 0;
-  if (fam === 'gemini-4-carbon' || fam === 'gemini-4-argon') {
+  if (fam === 'gemini-4-carbon' || fam === 'gemini-4-argon' || fam === 'orchestrator-carbon') {
     return hasTs && ms < DEC_1_2026_UTC
       ? { in: 2.0, cacheWrite: 2.0, cacheRead: 0.10, out: 10.0, provider: 'google', tier: 'promo' }
       : { in: 4.0, cacheWrite: 4.0, cacheRead: 0.20, out: 20.0, provider: 'google', tier: 'standard' };
   }
-  if (fam === 'gemini-4-neon') {
+  if (fam === 'gemini-4-neon' || fam === 'orchestrator-neon') {
     return { in: 3.0, cacheWrite: 3.0, cacheRead: 0.15, out: 15.0, provider: 'google', tier: 'standard' };
   }
-  if (fam === 'gemini-4-hydrogen') {
+  if (fam === 'gemini-4-hydrogen' || fam === 'gemini-4-helium' || fam === 'gemini-helium') {
     return { in: 1.5, cacheWrite: 1.5, cacheRead: 0.075, out: 7.5, provider: 'google', tier: 'standard' };
+  }
+  if (fam === 'gemini-3-5-flash-lite') {
+    return { in: 0.3, cacheWrite: 0.3, cacheRead: 0.03, out: 2.5, provider: 'google', tier: 'standard' };
   }
   if (fam === 'gemini-3-8-flash' || fam === 'gemini-3-6-flash') {
     return hasTs && ms < JAN_1_2027_UTC
@@ -103,6 +106,24 @@ export function resolveModelPricingUsd(modelName, ms = Date.now()) {
   }
   if (fam === 'claude-haiku-4-5') {
     return { in: 1.0, cacheWrite: 1.25, cacheRead: 0.10, out: 5.0, provider: 'anthropic', tier: 'standard' };
+  }
+  if (fam === 'gpt-6-3-astra' || fam === 'gpt-6-3') {
+    return { in: 4.0, cacheWrite: 4.0, cacheRead: 0.20, out: 20.0, provider: 'openai', tier: 'standard' };
+  }
+  if (fam === 'gpt-5-4') {
+    return { in: 2.5, cacheWrite: 2.5, cacheRead: 0.25, out: 15.0, provider: 'openai', tier: 'standard' };
+  }
+  if (fam === 'gpt-5') {
+    return { in: 1.25, cacheWrite: 1.25, cacheRead: 0.125, out: 10.0, provider: 'openai', tier: 'standard' };
+  }
+  if (fam === 'gpt-5-mini') {
+    return { in: 0.25, cacheWrite: 0.25, cacheRead: 0.025, out: 2.0, provider: 'openai', tier: 'standard' };
+  }
+  if (fam === 'gpt-5-nano') {
+    return { in: 0.05, cacheWrite: 0.05, cacheRead: 0.005, out: 0.4, provider: 'openai', tier: 'standard' };
+  }
+  if (fam === 'gpt-oss-120b') {
+    return { in: 0.15, cacheWrite: 0.15, cacheRead: 0.075, out: 0.6, provider: 'openai', tier: 'standard' };
   }
   return null;
 }
@@ -448,7 +469,7 @@ export function canonicalModelFamily(raw) {
   let s = String(raw || '').trim().toLowerCase();
   if (!s) return '';
   s = s.replace(/\s*\((?:extra[\s_-]*high|x[\s_-]*high|high|medium|low|minimal|max)\)\s*$/i, '');
-  s = s.replace(/[.\s_]+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '');
+  s = s.replace(/[().\s_]+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '');
   s = s.replace(/(?:-(?:tiered|extra-high|xhigh|high|medium|low|minimal|max|n))+$/i, '');
   return s;
 }

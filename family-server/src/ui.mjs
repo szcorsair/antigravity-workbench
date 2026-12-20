@@ -45,11 +45,12 @@ function dashboard() {
   const time = ms => ms ? new Date(ms).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}) : '暂无';
   const pct = v => v == null ? '—' : Number(v.toFixed(1))+'%';
   const money = v => '$'+v.toFixed(2);
+  const cny = v => '¥'+v.toFixed(2);
   const tok = n => n>=1e6 ? (n/1e6).toFixed(2)+'M' : n>=1000 ? (n/1000).toFixed(1)+'k' : String(n);
   const names = {gemini:'Gemini',claude:'Claude'};
   const sourceNames = {all:'全部',desktop:'桌面',ide:'IDE',cli:'CLI'};
   const ranges = {today:'今日',week:'本周','30d':'近 30 天'};
-  const tabs = ['待批准设备','家庭白名单','已登记设备','检测阈值'];
+  const tabs = ['待批准设备','家庭白名单','已登记设备','价格与阈值'];
   const colors = ['#E85A3C','#5087DA','#28A38D','#9970D7','#E2A33E','#D36692','#5AA6BD','#96A34D'];
   const color = m => colors[m.colorIndex%colors.length];
   const expanded = new Set();
@@ -167,8 +168,11 @@ function dashboard() {
     const delta = s.deltaTokensPct;
     const badge = delta==null ? el('small','上期无用量') :
       el('mark',(delta>0?'↑ +':delta<0?'↓ ':'')+pct(delta)+' 较上期',delta<=0?'ok':'');
+    const planNote = s.periodPlanCostCny != null
+      ? ' · 本期订阅 '+cny(s.periodPlanCostCny)+'（月费 ¥'+Number(s.monthlyPlanCostCny.toFixed(2))+(s.valueMultiple != null ? '，约 '+s.valueMultiple.toFixed(1)+'× 零售价' : '')+'）'
+      : ' · 未设月费（管理 → 价格与阈值可配置）';
     card(ranges[range]+'家庭总用量',times.length?'最近重置 '+countdown(Math.min(...times)):'',box('',total,badge),
-      s.calls.toLocaleString()+' 轮 · 参考 '+money(s.costUsd));
+      s.calls.toLocaleString()+' 轮 · 参考 '+money(s.costUsd)+'（约 '+cny(s.costCny)+'）'+planNote);
     const alerts = [];
     if (s.totalDropEvents) alerts.push('未归因 '+pct(s.totalUnattributedPct)+' · '+s.totalDropEvents+' 次');
     if (s.overLimitCount) alerts.push(s.overLimitCount+' 人超限');
@@ -178,11 +182,12 @@ function dashboard() {
       '按同模型池上报用量估算个人份额');
     const mix = Object.entries(s.sourceMix).map(([k,v])=>sourceNames[k]+' '+Math.round(v.pct)+'%');
     card('缓存命中与端侧',mix.join(' · '),el('div',s.cacheHitPct.toFixed(1)+'%','big'),
-      '省约参考 '+(s.unpricedCacheRead && s.unpricedCacheRead===s.cacheRead?'—':money(s.cacheSavedUsd))+
+      '省约参考 '+(s.unpricedCacheRead && s.unpricedCacheRead===s.cacheRead?'—':money(s.cacheSavedUsd)+'（约 '+cny(s.cacheSavedCny)+'）')+
       (s.unpricedCacheRead?'（仅已定价）':'')+' · 思考 '+tok(s.thinkTok));
   }
-  function ranking({members,pools}) {
+  function ranking({members,pools,summary:s}) {
     const hasQuota = Object.values(pools).some(p=>p.lastObservedAtMs);
+    const hasPlan = s.periodPlanCostCny != null;
     const root = $('#ranking'), legend = box('legend','已上报用量占比');
     const stack = members.map(m=>[m.reportedSharePct,color(m),m.displayName+' '+pct(m.reportedSharePct)]);
     for (const [,fill,text] of stack) {
@@ -201,7 +206,7 @@ function dashboard() {
       }
       return tr;
     }
-    row(['家庭成员','估算份额与进度','已上报用量占比 ↓','Tokens / 轮次','主要模型与端'],'th');
+    row(['家庭成员','估算份额与进度','占比与换算金额 ↓','Tokens / 轮次','主要模型与端'],'th');
     for (const m of members) {
       const name = el('button',null,'name');
       const limit = m.quotaLimitPct, used = m.estimatedWeeklyPoolPct;
@@ -210,8 +215,12 @@ function dashboard() {
       progress.title = Object.entries(m.poolBreakdown).map(([k,v])=>names[k]+' '+pct(v.estimatedPoolPct)).join(' · ');
       if (m.overLimitRatio) progress.append(el('small','超限 · '+m.overLimitRatio.toFixed(1)+'×','danger'));
       const mix = Object.entries(m.sourceMix).filter(([,v])=>v>0).map(([k,v])=>sourceNames[k.slice(0,-3)]+' '+pct(v));
+      const shareCell = box('',el('b',pct(m.reportedSharePct)),el('small',money(m.costUsd)+' · '+cny(m.costCny)));
+      if (hasPlan && m.planCostCny != null) shareCell.append(el('small','摊订阅 '+cny(m.planCostCny)));
+      shareCell.title = '占比 '+pct(m.reportedSharePct)+' · 参考 '+money(m.costUsd)+'（约 '+cny(m.costCny)+'）'+
+        (hasPlan && m.planCostCny != null?' · 摊订阅 '+cny(m.planCostCny):'');
       const tr = row([box('',name,el('small',m.maskedEmail)),progress,
-        box('',el('b',pct(m.reportedSharePct)),el('small',money(m.costUsd))),
+        shareCell,
         box('',el('b',tok(m.totalTokens)),el('small',m.calls+' 轮')),
         box('',el('b',m.topModel?m.topModel+' '+pct(m.topModelPct):'—'),el('small',mix.join(' · ')))]);
       tr.className = 'member';
@@ -219,7 +228,8 @@ function dashboard() {
       const list = box('');
       for (const d of m.devices) {
         list.append(box('device',box('head',el('b',d.label+(d.revokedAtMs?' · 已撤销':'')),
-          el('span',tok(d.totalTokens)+' Tokens · '+d.calls+' 轮 · '+money(d.costUsd))),
+          el('span',tok(d.totalTokens)+' Tokens · '+d.calls+' 轮 · '+money(d.costUsd)+' / '+cny(d.costCny)+
+            (hasPlan && d.planCostCny != null?' · 摊订阅 '+cny(d.planCostCny):''))),
           el('small',[d.platform,d.arch,d.maskedIp,d.ipCountry,d.sources.join('/'),'最后在线 '+time(d.lastSeenMs)].filter(Boolean).join(' · '))));
       }
       if (!m.devices.length) list.append(el('p','尚未登记设备','device'));
@@ -282,7 +292,8 @@ function dashboard() {
         const height = part.sharePct*1.4;
         bottom -= height;
         const rect = svg('rect',{x:x+step*.14,y:bottom,width:step*.72,height,rx:1.5,fill:color(m)});
-        rect.append(svg('title',{},[label,m.displayName,pct(part.sharePct),part.tokens+' Tokens',money(part.costUsd)].join(' · ')));
+        const rate = data.summary.usdCnyRate || 7.2;
+        rect.append(svg('title',{},[label,m.displayName,pct(part.sharePct),part.tokens+' Tokens',money(part.costUsd)+' / '+cny(part.costUsd*rate)].join(' · ')));
         plot.append(rect);
       }
     });
@@ -294,7 +305,7 @@ function dashboard() {
     root.replaceChildren();
     if (!modelBreakdown.length) root.append(el('p','暂无模型用量','empty'));
     for (const m of modelBreakdown) {
-      root.append(box('model',box('head',el('b',m.model),el('b',pct(m.sharePct)+' ('+money(m.costUsd)+')')),
+      root.append(box('model',box('head',el('b',m.model),el('b',pct(m.sharePct)+' ('+money(m.costUsd)+' / '+cny(m.costCny)+')')),
         bar([[m.sharePct,m.poolKey==='gemini'?colors[1]:colors[0]]]),
         box('head',el('small',tok(m.totalTokens)+' · '+m.calls+' 轮'),el('small',m.pricingLabel || '暂无定价'))));
     }
@@ -333,6 +344,7 @@ function dashboard() {
         input.min = '0';
         input.required = !['notes','displayLabel','quotaLimitPct'].includes(key);
         if (key==='quotaLimitPct') { input.min='1'; input.max='100'; }
+        if (key==='usdCnyRate') { input.min='0.01'; input.max='1000'; }
         input.value = value ?? '';
       }
       inputs[key] = () => typeof value === 'boolean' ? input.checked : (typeof value === 'number' || input.type==='number') ? (input.value===''?null:Number(input.value)) : input.value;
@@ -361,7 +373,7 @@ function dashboard() {
           ['quotaLimitPct','限额 %',m.quotaLimitPct],['notes','备注',m.notes]],m.id?'保存':'新增',b=>save(path,m.id?'PATCH':'POST',b),'删除成员',m.id && (()=>save(path,'DELETE')));
       }
     } else if (tab === 3) {
-      editor(root,'',Object.entries(config.config).map(([k,v])=>[k,config.labels[k],v]),'保存阈值',b=>save('config','PATCH',b));
+      editor(root,'',Object.entries(config.config).map(([k,v])=>[k,config.labels[k],v]),'保存设置',b=>save('config','PATCH',b));
     } else {
       const pending = tab === 0;
       const list = pending ? devices.pending : devices.devices;

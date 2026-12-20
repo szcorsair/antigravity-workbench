@@ -262,6 +262,18 @@ int main() {
     assert(!parse_client_update_report("{", client, err));
 
     // 2. Banner state coverage
+    ConsoleUpdateReport console;
+    assert(parse_console_update_report(R"({"ok":true,"status":"ready","currentVersion":"1.5.3","latestVersion":"2.0.0","updateAvailable":true,"readyToApply":true,"canAutoReplace":false,"replaceBlockedReason":"只读"})", console, err));
+    assert(console.ok && console.status == "ready" && console.current_version == "1.5.3" && console.latest_version == "2.0.0");
+    assert(console.update_available && console.ready_to_apply && !console.can_auto_replace);
+    assert(console.replace_blocked_reason == "只读");
+    assert(parse_console_update_report(R"({"ok":false,"reason":"checksum_mismatch","error":"校验失败"})", console, err));
+    assert(!console.ok && !console.ready_to_apply && !console.latest_version && console.reason == "checksum_mismatch" && console.error == "校验失败");
+    assert(parse_console_update_report(R"({"ok":true,"status":"applying"})", console, err));
+    assert(console.ok && console.status == "applying" && !console.error);
+    assert(!parse_console_update_report(R"({"ok":"true"})", console, err));
+    assert(!parse_console_update_report("{", console, err));
+
     auto b_ok = compute_banner_summary(r, "", "");
     assert(b_ok.tone == Tone::Green);
     auto b_boot = compute_banner_summary(std::nullopt, "", "", true, "szcorsair/antigravity-workbench", "main");
@@ -304,16 +316,25 @@ int main() {
     for (float s : scales) {
         for (auto [bw, bh] : sizes) {
             int cw = static_cast<int>(bw * s);
-            for (bool logs : {false, true}) {
-              int ch = static_cast<int>((logs && bh < 800 ? bh + 160 : bh) * s);
+            for (bool logs : {false, true}) for (bool update : {false, true}) {
+              int ch = static_cast<int>(((logs && bh < 800 ? bh + 160 : bh) + (update ? 64 : 0)) * s);
               for (bool self_inst : {false, true}) {
-                auto L = compute_dashboard_layout(cw, ch, logs, s, self_inst);
+                auto L = compute_dashboard_layout(cw, ch, logs, s, self_inst, update);
                 assert(L.banner.valid());
                 assert(L.card_client.valid() && L.card_daemon.valid() && L.card_live.valid() && L.card_sync.valid());
                 assert(L.github_strip.valid());
                 const auto& strip = L.client_update_strip;
                 assert(strip.valid() && strip.x >= 0 && strip.right() <= cw && strip.bottom() <= ch);
                 assert(strip.y > L.github_strip.bottom());
+                const auto& notice = L.console_update_strip;
+                const auto& upgrade = L.console_update_btn;
+                assert(notice.valid() == update && upgrade.valid() == update);
+                if (update) {
+                    assert(notice.y > L.github_strip.bottom() && notice.bottom() < strip.y);
+                    assert(notice.x >= 0 && notice.right() <= cw);
+                    assert(upgrade.x > notice.x && upgrade.right() < notice.right());
+                    assert(upgrade.y > notice.y && upgrade.bottom() < notice.bottom());
+                }
                 for (const auto& btn : {L.client_check_btn, L.client_update_btn}) {
                     assert(btn.valid() && btn.x >= strip.x && btn.right() <= strip.right());
                     assert(btn.y >= strip.y && btn.bottom() <= strip.bottom());

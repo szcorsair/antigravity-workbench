@@ -14,6 +14,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { upsertSha256SumsFile } from '../core/installer/console-update.mjs';
 import { buildManifest, verifyCoreIntegrity } from '../core/installer/manifest.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -106,6 +107,9 @@ if (skipBuild) {
 const peInfo = verifyPe64Gui(outExePath);
 const importedDlls = verifyNoMinGwDllImports(outExePath);
 const exeSha256 = crypto.createHash('sha256').update(fs.readFileSync(outExePath)).digest('hex');
+const checksumsPath = upsertSha256SumsFile(
+  path.join(distDir, `SHA256SUMS-v${version}.txt`), path.basename(outExePath), exeSha256
+);
 
 console.log(
   JSON.stringify(
@@ -114,6 +118,7 @@ console.log(
       exePath: outExePath,
       bytes: peInfo.bytes,
       sha256: exeSha256,
+      checksumsPath,
       version: manifest.version,
       exeVerified: peInfo,
       importedDllsCount: importedDlls.length

@@ -45,29 +45,21 @@ const resourcesDir = path.join(contentsDir, 'Resources');
 const tmpBuildDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-control-build-'));
 
 function generateIcns(destIcnsPath) {
-  const iconsetDir = path.join(tmpBuildDir, 'AppIcon.iconset');
-  fs.mkdirSync(iconsetDir, { recursive: true });
   const iconScript = path.join(tmpBuildDir, 'make_icon.swift');
   fs.writeFileSync(
     iconScript,
     `import AppKit
 import CoreGraphics
 
-let outDir = CommandLine.arguments[1]
-let sizes: [(Int, String)] = [
-    (16, "icon_16x16.png"),
-    (32, "icon_16x16@2x.png"),
-    (32, "icon_32x32.png"),
-    (64, "icon_32x32@2x.png"),
-    (128, "icon_128x128.png"),
-    (256, "icon_128x128@2x.png"),
-    (256, "icon_256x256.png"),
-    (512, "icon_256x256@2x.png"),
-    (512, "icon_512x512.png"),
-    (1024, "icon_512x512@2x.png")
-]
+import ImageIO
 
-for (px, name) in sizes {
+let output = URL(fileURLWithPath: CommandLine.arguments[1])
+let sizes = [16, 32, 128, 256, 512]
+let destination = CGImageDestinationCreateWithURL(output as CFURL, "com.apple.icns" as CFString, sizes.count * 2, nil)!
+
+for size in sizes {
+  for scale in [1, 2] {
+    let px = size * scale
     let rep = NSBitmapImageRep(
         bitmapDataPlanes: nil,
         pixelsWide: px,
@@ -120,14 +112,16 @@ for (px, name) in sizes {
     ctx.fillEllipse(in: CGRect(x: center.x - dotR, y: center.y - dotR, width: dotR * 2, height: dotR * 2))
 
     NSGraphicsContext.restoreGraphicsState()
-    let png = rep.representation(using: .png, properties: [:])!
-    try! png.write(to: URL(fileURLWithPath: outDir).appendingPathComponent(name))
+    let dpi = 72 * scale
+    let properties = [kCGImagePropertyDPIWidth: dpi, kCGImagePropertyDPIHeight: dpi] as CFDictionary
+    CGImageDestinationAddImage(destination, rep.cgImage!, properties)
+  }
 }
+guard CGImageDestinationFinalize(destination) else { fatalError("生成 AppIcon.icns 失败") }
 `,
     'utf8'
   );
-  execFileSync('/usr/bin/swift', [iconScript, iconsetDir], { stdio: 'inherit' });
-  execFileSync('/usr/bin/iconutil', ['-c', 'icns', iconsetDir, '-o', destIcnsPath], { stdio: 'inherit' });
+  execFileSync('/usr/bin/swift', [iconScript, destIcnsPath], { stdio: 'inherit' });
 }
 
 try {
@@ -141,6 +135,7 @@ try {
   fs.writeFileSync(
     buildConfigSwift,
     `enum BuildConfig {
+    static let appVersion = ${JSON.stringify(APP_VERSION)}
     static let defaultWorkspacePath = ${JSON.stringify(defaultWorkspacePath)}
     static let defaultGithubRepo = ${JSON.stringify(defaultGithubRepo)}
     static let defaultGithubBranch = ${JSON.stringify(defaultGithubBranch)}

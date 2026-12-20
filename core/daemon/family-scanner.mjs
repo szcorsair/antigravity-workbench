@@ -49,7 +49,7 @@ function inventory(sources) {
       if (!stat) continue;
       const wal = fs.statSync(file + '-wal', { throwIfNoEntry: false });
       const mtimeMs = Math.max(stat.mtimeMs, wal?.mtimeMs ?? 0);
-      const sig = ['v2', stat.ino, stat.size, stat.mtimeMs, wal?.size, wal?.mtimeMs].join(':');
+      const sig = ['v3', stat.ino, stat.size, stat.mtimeMs, wal?.size, wal?.mtimeMs].join(':');
       if (!files.has(id) || mtimeMs > files.get(id).mtimeMs) files.set(id, { id, file, source, sig, mtimeMs });
     }
   }

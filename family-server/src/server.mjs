@@ -2,7 +2,7 @@ import { createServer } from 'node:http';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { defaults, hostName, rules, verifyAdminPassword } from './config.mjs';
 import { devices, members, prune, settings, transaction, upsertUsage } from './db.mjs';
-import { computeWeightedTokens, cycleMs, pools, resolvePoolKey, tolerance } from './analytics.mjs';
+import { computeWeightedTokens, cycleMs, effectiveRowCostUsd, pools, resolvePoolKey, tolerance } from './analytics.mjs';
 import { overview, recordSnapshot } from './ledger.mjs';
 import { page } from './ui.mjs';
 
@@ -127,8 +127,13 @@ function report(db,req,b,quota,ip,country,now,limit) {
       for (const s of b.snapshots.sort((a,b) => a.observedAtMs-b.observedAtMs)) recordSnapshot(db,s,id,now,config);
     } else {
       const stmt = db.prepare(upsertUsage);
-      for (const row of b.buckets) stmt.run(id,row.source,row.hourBucket,row.model,resolvePoolKey(row.model),
-        ...counters.map(k => row[k]),row.estCostUsd,computeWeightedTokens(row),now);
+      for (const row of b.buckets) {
+        const estCostUsd = row.estCostUsd === 0
+          ? effectiveRowCostUsd({ ...row, costUsd: row.estCostUsd }, Date.parse(row.hourBucket))
+          : row.estCostUsd;
+        stmt.run(id,row.source,row.hourBucket,row.model,resolvePoolKey(row.model),
+          ...counters.map(k => row[k]),estCostUsd,computeWeightedTokens(row),now);
+      }
     }
     db.prepare('UPDATE devices SET last_seen_ms=?,last_ip=?,ip_country=? WHERE device_id=?').run(now,ip,country,id);
   });
@@ -159,7 +164,8 @@ function manage(db,method,path,b,now,url) {
   if (path === 'config' && method === 'PATCH') {
     only(b,Object.keys(defaults));
     for (const [key,value] of Object.entries(b)) {
-      check(amount(value) && (!key.endsWith('Pct') || value <= 100) && (key !== 'explainTolerance' || value <= 1));
+      check(amount(value) && (!key.endsWith('Pct') || value <= 100) && (key !== 'explainTolerance' || value <= 1)
+        && (key !== 'usdCnyRate' || value > 0 && value <= 1000));
       db.prepare('INSERT OR REPLACE INTO app_settings VALUES(?,?,?)').run(key,JSON.stringify(value),now);
     }
     return {...ok,config:settings(db)};
@@ -350,11 +356,13 @@ function exportCsv({members,range,source}) {
     const text = String(value ?? '');
     return '"' + (/^[\s\uFEFF]*[=+@\t\r\n-]/.test(text) ? "'" : '') + text.replaceAll('"','""') + '"';
   }
-  const lines = [['范围','来源','成员','邮箱','层级','设备','平台','IP','Tokens','输入','缓存读','缓存写','输出','思考','轮次','参考美元']];
+  const lines = [['范围','来源','成员','邮箱','层级','设备','平台','IP','Tokens','输入','缓存读','缓存写','输出','思考','轮次','参考美元','参考人民币','分摊订阅费(人民币)']];
   for (const m of members) {
     for (const item of [m,...m.devices]) {
       lines.push([range,source,m.displayName,m.maskedEmail,item===m?'成员':'设备',item.label,item.platform,item.maskedIp,
-        item.totalTokens,item.inTok,item.cacheRead,item.cacheWrite,item.outTok,item.thinkTok,item.calls,item.costUsd]);
+        item.totalTokens,item.inTok,item.cacheRead,item.cacheWrite,item.outTok,item.thinkTok,item.calls,item.costUsd,
+        item.costCny != null ? item.costCny.toFixed(4) : '',
+        item.planCostCny != null ? Number(item.planCostCny.toFixed(4)) : '']);
     }
   }
   return '\uFEFF'+lines.map(row=>row.map(cell).join(',')).join('\r\n')+'\r\n';

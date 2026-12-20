@@ -40,7 +40,7 @@ mark,.danger{color:var(--bad)}mark{display:inline-block;background:var(--rose);b
 table{width:100%;border-collapse:collapse;text-align:left;white-space:nowrap}
 th,td{padding:14px 10px;border-block:1px solid var(--line)}th{padding-block:9px;background:var(--bg)}
 td:first-child,th:first-child{padding-left:18px}td:last-child,th:last-child{padding-right:18px}
-td b,td small,.name{display:block;max-width:170px;overflow:hidden;text-overflow:ellipsis}
+td b,td small,.name{display:block;max-width:210px;overflow:hidden;text-overflow:ellipsis}
 td .bar{margin:6px 0;height:5px}.name{font-weight:600;border:0;padding:0;background:none}
 .member{cursor:pointer}.member:hover,.devices{background:var(--bg)}
 .devices td{padding-block:0;border:none}.fold{display:grid;grid-template-rows:0fr;transition:grid-template-rows .2s}.open{grid-template-rows:1fr}.fold>div{overflow:hidden}

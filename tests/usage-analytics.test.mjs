@@ -660,11 +660,17 @@ test('createCdpManager handles __agRequestUsageAnalytics via resolveCurrentQuota
 test('resolveQuotaPoolKey & computeWeightedTokens map pools accurately and compute transparent weighted units', () => {
   assert.equal(resolveQuotaPoolKey('Gemini 4 Neon (Extra High)'), 'gemini');
   assert.equal(resolveQuotaPoolKey('Gemini 4 Carbon (High)'), 'gemini');
+  assert.equal(resolveQuotaPoolKey('Gemini 4 Helium (High)'), 'gemini');
+  assert.equal(resolveQuotaPoolKey('gemini-helium-tiered-xhigh'), 'gemini');
+  assert.equal(resolveQuotaPoolKey('Orchestrator (Neon)'), 'gemini');
+  assert.equal(resolveQuotaPoolKey('Orchestrator (Carbon)'), 'gemini');
   assert.equal(resolveQuotaPoolKey('Gemini 4 Argon (High)', false), 'gemini');
   assert.equal(resolveQuotaPoolKey('Gemini 4 Argon (High)', true), 'argon');
   assert.equal(resolveQuotaPoolKey('Claude Opus 5.5 (Medium)'), 'claude');
   assert.equal(resolveQuotaPoolKey('Claude Sonnet 5.5 (High)'), 'claude');
   assert.equal(resolveQuotaPoolKey('GPT-5.2'), 'claude');
+  assert.equal(resolveQuotaPoolKey('GPT-6.3 Astra'), 'claude');
+  assert.equal(resolveQuotaPoolKey('gpt-oss-120b'), 'claude');
   assert.equal(resolveQuotaPoolKey('Unknown'), null);
 
   assert.equal(
@@ -848,6 +854,47 @@ test('resolveModelPricingUsd & estimateRequestCostUsd apply official USD rates, 
   // Gemini 3.8 Flash promo -> standard on Jan 1, 2027
   assert.equal(resolveModelPricingUsd('Gemini 3.8 Flash (High)', beforeJan27).in, 0.75);
   assert.equal(resolveModelPricingUsd('Gemini 3.8 Flash (High)', onJan27).in, 1.5);
+
+  // Newly added Gemini Helium, 3.5 Flash Lite, Orchestrator & OpenAI models
+  assert.equal(canonicalModelFamily('Orchestrator (Neon)'), 'orchestrator-neon');
+  assert.equal(canonicalModelFamily('Orchestrator (Carbon)'), 'orchestrator-carbon');
+  assert.equal(canonicalModelFamily('Gemini Helium (Extra High)'), 'gemini-helium');
+  assert.equal(canonicalModelFamily('gemini-helium-tiered-xhigh'), 'gemini-helium');
+  assert.equal(canonicalModelFamily('GPT-6.3 Astra'), 'gpt-6-3-astra');
+
+  assert.deepEqual(resolveModelPricingUsd('gemini-4-helium', onDec1), {
+    in: 1.5, cacheWrite: 1.5, cacheRead: 0.075, out: 7.5, provider: 'google', tier: 'standard'
+  });
+  assert.deepEqual(resolveModelPricingUsd('gemini-helium-tiered-xhigh', onDec1), {
+    in: 1.5, cacheWrite: 1.5, cacheRead: 0.075, out: 7.5, provider: 'google', tier: 'standard'
+  });
+  assert.deepEqual(resolveModelPricingUsd('gemini-3.5-flash-lite', onDec1), {
+    in: 0.3, cacheWrite: 0.3, cacheRead: 0.03, out: 2.5, provider: 'google', tier: 'standard'
+  });
+  assert.deepEqual(resolveModelPricingUsd('Orchestrator (Neon)', onDec1), {
+    in: 3.0, cacheWrite: 3.0, cacheRead: 0.15, out: 15.0, provider: 'google', tier: 'standard'
+  });
+  assert.deepEqual(resolveModelPricingUsd('Orchestrator (Carbon)', beforeDec), {
+    in: 2.0, cacheWrite: 2.0, cacheRead: 0.1, out: 10.0, provider: 'google', tier: 'promo'
+  });
+  assert.deepEqual(resolveModelPricingUsd('Orchestrator (Carbon)', onDec1), {
+    in: 4.0, cacheWrite: 4.0, cacheRead: 0.2, out: 20.0, provider: 'google', tier: 'standard'
+  });
+  assert.deepEqual(resolveModelPricingUsd('GPT-6.3 Astra', onDec1), {
+    in: 4.0, cacheWrite: 4.0, cacheRead: 0.2, out: 20.0, provider: 'openai', tier: 'standard'
+  });
+  assert.deepEqual(resolveModelPricingUsd('gpt-5.4', onDec1), {
+    in: 2.5, cacheWrite: 2.5, cacheRead: 0.25, out: 15.0, provider: 'openai', tier: 'standard'
+  });
+  assert.deepEqual(resolveModelPricingUsd('gemini-helium-tiered-preview', onDec1), {
+    in: 1.5, cacheWrite: 1.5, cacheRead: 0.075, out: 7.5, provider: 'google', tier: 'standard'
+  });
+  assert.deepEqual(resolveModelPricingUsd('gpt-5-mini-high-20261001', onDec1), {
+    in: 0.25, cacheWrite: 0.25, cacheRead: 0.025, out: 2.0, provider: 'openai', tier: 'standard'
+  });
+  assert.deepEqual(resolveModelPricingUsd('gpt-oss-120b', onDec1), {
+    in: 0.15, cacheWrite: 0.15, cacheRead: 0.075, out: 0.6, provider: 'openai', tier: 'standard'
+  });
 
   // Claude 5.5 family
   assert.deepEqual(resolveModelPricingUsd('Claude Opus 5.5 (Medium)', onDec1), {

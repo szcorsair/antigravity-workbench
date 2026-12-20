@@ -155,6 +155,13 @@ private final class StderrReader: @unchecked Sendable {
     }
 }
 
+struct ConsoleUpdateReport: Decodable {
+    let ok: Bool
+    let status, currentVersion, latestVersion: String?
+    let updateAvailable, readyToApply, canAutoReplace: Bool?
+    let replaceBlockedReason, reason, error: String?
+}
+
 struct CommandExecResult {
     let exitCode: Int32
     let stdout: String
@@ -182,7 +189,9 @@ final class WorkbenchController: ObservableObject {
         ("~/.gemini/antigravity/workbench-source" as NSString).expandingTildeInPath
     }
 
-    @Published var workspacePath: String
+    @Published var workspacePath: String {
+        didSet { if workspacePath != oldValue { resetConsoleUpdate() } }
+    }
     @Published var nodePath: String?
     @Published var report: StatusReport?
     @Published var errorMessage: String?
@@ -198,13 +207,17 @@ final class WorkbenchController: ObservableObject {
 
     @Published var isCheckingClientUpdate = false
     @Published var officialLatestVersion: String?
-    @Published var officialUpdateAvailable = false
+    @Published var officialUpdateAvailable = false {
+        didSet { AppDelegate.shared?.updateBadge() }
+    }
     @Published var officialUpdateNote = "尚未检查官网版本"
     @Published var officialUpdateError: String?
     @Published var lastOfficialCheckAt: String?
 
     // GitHub sync state
-    @Published var githubRepo: String
+    @Published var githubRepo: String {
+        didSet { if githubRepo != oldValue { resetConsoleUpdate() } }
+    }
     @Published var githubBranch: String
     @Published var autoUpdateFromGithub: Bool {
         didSet {
@@ -220,6 +233,20 @@ final class WorkbenchController: ObservableObject {
     @Published var githubSyncError: String?
     @Published var showGithubConfigSheet = false
 
+    @Published var isCheckingConsoleUpdate = false
+    @Published var isApplyingConsoleUpdate = false
+    @Published var consoleLatestVersion: String?
+    @Published var consoleUpdateAvailable = false
+    @Published var consoleUpdateReady = false {
+        didSet { AppDelegate.shared?.updateBadge() }
+    }
+    @Published var consoleCanAutoReplace = false
+    @Published var consoleReplaceBlockedReason: String?
+    @Published var consoleUpdateNote = ""
+    @Published var consoleUpdateError: String?
+    private var consoleUpdateTimer: Timer?
+    private var officialClientTimer: Timer?
+    private var startupCheckPending = true
     private var timer: Timer?
     private var githubSyncTimer: Timer?
 
@@ -269,6 +296,17 @@ final class WorkbenchController: ObservableObject {
         self.needsBootstrap = !fm.fileExists(atPath: (resolvedWorkspace as NSString).appendingPathComponent("install.mjs"))
 
         if !needsBootstrap { checkOfficialClientUpdate(manual: false) }
+        // 窗口隐藏时仍每 15 分钟检查控制台，每 30 分钟检查官方客户端。
+        consoleUpdateTimer = Timer.scheduledTimer(withTimeInterval: 900, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.checkConsoleUpdate() }
+        }
+        officialClientTimer = Timer.scheduledTimer(withTimeInterval: 1800, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.checkOfficialClientUpdate(manual: false) }
+        }
+        Task {
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            if startupCheckPending { checkConsoleUpdate() }
+        }
         startAutoRefreshTimer()
         restartGithubAutoUpdateTimer()
 
@@ -446,7 +484,7 @@ final class WorkbenchController: ObservableObject {
     }
 
     func syncFromGithub(manual: Bool, force: Bool = false) async {
-        guard !isSyncingGithub && activeActionLabel == nil else { return }
+        guard !isSyncingGithub && !isApplyingConsoleUpdate && activeActionLabel == nil else { return }
         if nodePath == nil {
             nodePath = Self.resolveNodeExecutable()
         }
@@ -468,6 +506,7 @@ final class WorkbenchController: ObservableObject {
             return
         }
 
+        let wasBootstrap = needsBootstrap
         var shouldAutoRelaunch = false
 
         do {
@@ -632,10 +671,84 @@ final class WorkbenchController: ObservableObject {
                 githubSyncNote = "首次初始化完成；可点击「以 CDP 启动/重启客户端」完成接入"
             }
         }
+        if manual || wasBootstrap || startupCheckPending { checkConsoleUpdate() }
+        if wasBootstrap { checkOfficialClientUpdate(manual: false) }
+    }
+
+    var consoleBusy: Bool {
+        needsBootstrap || isSyncingGithub || activeActionLabel != nil || isCheckingConsoleUpdate || isApplyingConsoleUpdate
+    }
+
+    private func consoleArguments(_ mode: String) -> [String] {
+        ["install.mjs", "update-console", mode, "--current-version", BuildConfig.appVersion,
+         "--repo", githubRepo, "--app-path", Bundle.main.bundlePath]
+    }
+
+    private func resetConsoleUpdate() {
+        consoleLatestVersion = nil
+        consoleUpdateAvailable = false
+        consoleUpdateReady = false
+        consoleUpdateError = nil
+        consoleReplaceBlockedReason = nil
+        Task { checkConsoleUpdate() }
+    }
+
+    func checkConsoleUpdate() {
+        guard !consoleBusy, let node = nodePath else { return }
+        startupCheckPending = false
+        isCheckingConsoleUpdate = true
+        let workspace = workspacePath, repo = githubRepo
+        let args = consoleArguments(isCurrentWorkspaceGitRepo ? "--check-only" : "--prepare")
+        Task {
+            let res = await Self.runProcess(executable: node, arguments: args, cwd: workspace)
+            isCheckingConsoleUpdate = false
+            guard workspace == workspacePath, repo == githubRepo else {
+                checkConsoleUpdate()
+                return
+            }
+            let r = try? JSONDecoder().decode(ConsoleUpdateReport.self, from: Data(res.stdout.utf8))
+            let success = res.exitCode == 0 && r?.ok == true
+            consoleLatestVersion = r?.latestVersion
+            consoleUpdateAvailable = success && r?.updateAvailable == true
+            consoleUpdateReady = success && r?.readyToApply == true
+            consoleCanAutoReplace = r?.canAutoReplace == true
+            consoleReplaceBlockedReason = r?.replaceBlockedReason
+            consoleUpdateError = nil
+            consoleUpdateNote = consoleUpdateReady ? "已通过安全校验，点击右侧按钮重启并自动升级"
+                : "开发仓仅检查版本，请切换至托管目录以自动下载"
+        }
+    }
+
+    func applyConsoleUpdate() {
+        guard !consoleBusy, consoleUpdateReady else { return }
+        guard consoleCanAutoReplace else {
+            consoleUpdateError = consoleReplaceBlockedReason ?? "当前目录无写入权限，请先将应用移至应用程序目录后再更新"
+            return
+        }
+        guard let node = nodePath else {
+            commandLog = "未找到可用的 Node.js"
+            consoleUpdateError = commandLog
+            return
+        }
+        isApplyingConsoleUpdate = true
+        let args = consoleArguments("--apply") + ["--pid", String(ProcessInfo.processInfo.processIdentifier)]
+        let workspace = workspacePath
+        Task {
+            let res = await Self.runProcess(executable: node, arguments: args, cwd: workspace)
+            let r = try? JSONDecoder().decode(ConsoleUpdateReport.self, from: Data(res.stdout.utf8))
+            if res.exitCode == 0, r?.ok == true, r?.status == "applying" {
+                AppDelegate.shared?.quitForUpdate()
+                return
+            }
+            isApplyingConsoleUpdate = false
+            let message = r?.error ?? r?.reason ?? "无法启动控制台升级助手（退出码 \(res.exitCode)）"
+            consoleUpdateError = message
+            commandLog = "[\(Self.currentHms())] \(message)\n\(res.stderr)"
+        }
     }
 
     func checkOfficialClientUpdate(manual: Bool) {
-        guard !needsBootstrap, !isCheckingClientUpdate, activeActionLabel == nil, !isSyncingGithub else { return }
+        guard !needsBootstrap, !isApplyingConsoleUpdate, !isCheckingClientUpdate, activeActionLabel == nil, !isSyncingGithub else { return }
         guard let node = nodePath else {
             officialUpdateError = "未找到可用的 Node.js"
             return
@@ -681,7 +794,7 @@ final class WorkbenchController: ObservableObject {
     }
 
     func runOfficialClientUpdate(reinstall: Bool = false, force: Bool = false) {
-        guard !needsBootstrap, !isCheckingClientUpdate, activeActionLabel == nil, !isSyncingGithub else { return }
+        guard !needsBootstrap, !isApplyingConsoleUpdate, !isCheckingClientUpdate, activeActionLabel == nil, !isSyncingGithub else { return }
         if !officialUpdateAvailable, !reinstall, !force, let latest = officialLatestVersion {
             if confirmDialog(title: "官方客户端更新", message: "本机已是官网最新版本 v\(latest)，是否重新下载并覆盖安装？", confirmTitle: "覆盖安装") {
                 runOfficialClientUpdate(reinstall: true)
@@ -981,6 +1094,7 @@ struct BannerSummary {
 }
 
 struct DashboardView: View {
+    let delegate: AppDelegate
     @ObservedObject var vm: WorkbenchController
 
     private var banner: BannerSummary {
@@ -1062,6 +1176,9 @@ struct DashboardView: View {
     var body: some View {
         VStack(spacing: 12) {
             headerBanner
+            if vm.consoleUpdateReady || vm.consoleUpdateAvailable || vm.consoleUpdateError != nil {
+                consoleUpdateStrip
+            }
             cardsGrid
             githubSyncStrip
             clientUpdateStrip
@@ -1072,6 +1189,8 @@ struct DashboardView: View {
             footerBar
         }
         .padding(18)
+        .disabled(vm.isApplyingConsoleUpdate)
+        .background(WindowAccessor(delegate: delegate, controller: vm))
         .frame(minWidth: 760, minHeight: vm.showLogs ? 760 : 580)
         .sheet(isPresented: $vm.showGithubConfigSheet) {
             GithubConfigSheet(vm: vm)
@@ -1096,6 +1215,7 @@ struct DashboardView: View {
 
             Spacer()
 
+            Text("v\(BuildConfig.appVersion)").font(.caption.monospacedDigit()).foregroundColor(.secondary)
             Toggle("本地刷新", isOn: $vm.autoRefresh)
                 .toggleStyle(.switch)
                 .controlSize(.small)
@@ -1329,8 +1449,29 @@ struct DashboardView: View {
         )
     }
 
+    private var consoleUpdateStrip: some View {
+        let title = vm.consoleLatestVersion.map { "控制台新版本 v\($0)（当前 v\(BuildConfig.appVersion)）" } ?? "控制台更新"
+        let subtitle = vm.consoleUpdateError ?? vm.consoleReplaceBlockedReason ?? vm.consoleUpdateNote
+        return HStack(spacing: 10) {
+            Circle().fill(Color.red).frame(width: 8, height: 8)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.system(size: 12.5, weight: .semibold))
+                Text(subtitle).font(.system(size: 11)).foregroundColor(.secondary).lineLimit(2).help(subtitle)
+            }
+            Spacer()
+            if let latest = vm.consoleLatestVersion {
+                Button("重启升级至 v\(latest)") { vm.applyConsoleUpdate() }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(vm.consoleBusy || !vm.consoleCanAutoReplace || !vm.consoleUpdateReady)
+            }
+        }
+        .padding(.horizontal, 13).padding(.vertical, 10)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Color(nsColor: .controlBackgroundColor)))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.red.opacity(0.35)))
+    }
+
     private var clientUpdateStrip: some View {
-        let color: Color = vm.officialUpdateError == nil ? .accentColor : .orange
+        let color: Color = vm.officialUpdateAvailable ? .red : (vm.officialUpdateError == nil ? .accentColor : .orange)
         let subtitle = vm.activeActionLabel == clientUpdateLabel
             ? (vm.activeActionProgress ?? "正在下载并更新官方客户端，请稍候…")
             : vm.needsBootstrap ? "请先从 GitHub 拉取源码" :
@@ -1340,7 +1481,10 @@ struct DashboardView: View {
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundColor(color)
             VStack(alignment: .leading, spacing: 2) {
-                Text("官方客户端更新").font(.system(size: 12.5, weight: .semibold))
+                HStack(spacing: 5) {
+                    if vm.officialUpdateAvailable { Circle().fill(Color.red).frame(width: 8, height: 8) }
+                    Text("官方客户端更新").font(.system(size: 12.5, weight: .semibold))
+                }
                 Text(subtitle).font(.system(size: 11)).lineLimit(1)
                     .foregroundColor(vm.officialUpdateError == nil ? Color.secondary : .orange)
                     .help(subtitle)
@@ -1349,6 +1493,7 @@ struct DashboardView: View {
             Button("检查官网") { vm.checkOfficialClientUpdate(manual: true) }
                 .help(vm.lastOfficialCheckAt.map { "上次检查 \($0)" } ?? "检查官网版本")
             if vm.officialUpdateAvailable, let latest = vm.officialLatestVersion {
+                Circle().fill(Color.red).frame(width: 8, height: 8)
                 Button("更新至 v\(latest)") { vm.runOfficialClientUpdate() }.buttonStyle(.borderedProminent)
             } else {
                 Button("更新官方客户端") { vm.runOfficialClientUpdate() }
@@ -1573,8 +1718,9 @@ struct DashboardView: View {
 
 struct GithubConfigSheet: View {
     @ObservedObject var vm: WorkbenchController
-    @State private var draftRepo: String = ""
-    @State private var draftBranch: String = ""
+    private typealias DraftState = SwiftUI.State<String>
+    @DraftState private var draftRepo = ""
+    @DraftState private var draftBranch = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -1700,15 +1846,148 @@ struct InfoRow: View {
 
 // MARK: - App Lifecycle
 
-final class AppDelegate: NSObject, NSApplicationDelegate {
-    func applicationDidFinishLaunching(_ notification: Notification) {
-        NSApplication.shared.setActivationPolicy(.regular)
-        NSApplication.shared.activate(ignoringOtherApps: true)
+// 仅拦截关闭请求。尺寸、布局及其余窗口事件仍交给 SwiftUI 的代理。
+private final class WindowCloseProxy: NSObject, NSWindowDelegate {
+    weak var original: NSWindowDelegate?
+
+    override func responds(to selector: Selector!) -> Bool {
+        super.responds(to: selector) || original?.responds(to: selector) == true
     }
 
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        true
+    override func forwardingTarget(for selector: Selector!) -> Any? {
+        if original?.responds(to: selector) == true { return original }
+        return super.forwardingTarget(for: selector)
     }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        if AppDelegate.shared?.allowTerminate == true { return true }
+        sender.orderOut(nil)
+        return false
+    }
+}
+
+private struct WindowAccessor: NSViewRepresentable {
+    let delegate: AppDelegate
+    let controller: WorkbenchController
+
+    final class AccessorView: NSView {
+        weak var owner: AppDelegate?
+        private let proxy = WindowCloseProxy()
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard let window, let owner else { return }
+            owner.mainWindow = window
+            if window.delegate !== proxy {
+                proxy.original = window.delegate
+                window.delegate = proxy
+            }
+        }
+    }
+
+    func makeNSView(context: Context) -> AccessorView {
+        let view = AccessorView()
+        view.owner = delegate
+        delegate.controller = controller
+        delegate.updateBadge()
+        return view
+    }
+
+    func updateNSView(_ nsView: AccessorView, context: Context) {}
+}
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    private final class Badge: NSView {
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+    private let badge = Badge()
+
+    func updateBadge() {
+        badge.isHidden = controller?.consoleUpdateReady != true && controller?.officialUpdateAvailable != true
+    }
+
+    static weak var shared: AppDelegate?
+    weak var controller: WorkbenchController?
+    weak var mainWindow: NSWindow?
+    var statusItem: NSStatusItem?
+    var allowTerminate = false
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        Self.shared = self
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate(ignoringOtherApps: true)
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        item.button?.image = NSImage(systemSymbolName: "slider.horizontal.3", accessibilityDescription: "Antigravity 控制台")
+        item.button?.image?.isTemplate = true
+        if let button = item.button {
+            badge.wantsLayer = true
+            badge.layer?.backgroundColor = NSColor.systemRed.cgColor
+            badge.layer?.cornerRadius = 3
+            badge.translatesAutoresizingMaskIntoConstraints = false
+            button.addSubview(badge)
+            NSLayoutConstraint.activate([
+                badge.widthAnchor.constraint(equalToConstant: 6),
+                badge.heightAnchor.constraint(equalToConstant: 6),
+                badge.trailingAnchor.constraint(equalTo: button.trailingAnchor, constant: -3),
+                badge.topAnchor.constraint(equalTo: button.topAnchor, constant: 3)
+            ])
+            updateBadge()
+        }
+        let menu = NSMenu()
+        menu.delegate = self
+        menu.autoenablesItems = false
+        item.menu = menu
+        statusItem = item
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        func add(_ title: String, _ action: Selector?, key: String = "") {
+            let item = menu.addItem(withTitle: title, action: action, keyEquivalent: key)
+            item.target = self
+            item.isEnabled = action != nil
+        }
+        add("打开 Antigravity 控制台", #selector(showMainWindow))
+        add("控制台 v\(BuildConfig.appVersion) · 后台运行中", nil)
+        if let vm = controller {
+            if vm.consoleUpdateReady, let version = vm.consoleLatestVersion {
+                add("重启升级控制台至 v\(version)", #selector(upgrade))
+                menu.items.last?.isEnabled = !vm.consoleBusy && vm.consoleCanAutoReplace
+            }
+            if vm.officialUpdateAvailable, let version = vm.officialLatestVersion {
+                add("发现官方客户端 v\(version)（点击查看）", #selector(showMainWindow))
+            }
+        }
+        menu.addItem(.separator())
+        add("退出 Antigravity 控制台", #selector(quitApplication), key: "q")
+    }
+
+    @objc func upgrade() { controller?.applyConsoleUpdate() }
+
+    @objc func showMainWindow() {
+        mainWindow?.deminiaturize(nil)
+        mainWindow?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        showMainWindow()
+        return false
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        allowTerminate = true
+        return .terminateNow
+    }
+
+    @objc func quitApplication() {
+        allowTerminate = true
+        NSApp.terminate(nil)
+    }
+
+    func quitForUpdate() { quitApplication() }
 }
 
 @main
@@ -1717,8 +1996,8 @@ struct AntigravityControlApp: App {
     @StateObject private var controller = WorkbenchController()
 
     var body: some Scene {
-        WindowGroup("Antigravity 控制台") {
-            DashboardView(vm: controller)
+        Window("Antigravity 控制台", id: "main") {
+            DashboardView(delegate: appDelegate, vm: controller)
         }
         .windowResizability(.contentMinSize)
         .commands {

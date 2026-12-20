@@ -18,6 +18,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { upsertSha256SumsFile } from '../core/installer/console-update.mjs';
 import { buildManifest, verifyCoreIntegrity } from '../core/installer/manifest.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -132,6 +133,9 @@ try {
 
   const dmgStat = fs.statSync(outDmgPath);
   const dmgSha256 = crypto.createHash('sha256').update(fs.readFileSync(outDmgPath)).digest('hex');
+  const checksumsPath = upsertSha256SumsFile(
+    path.join(distDir, `SHA256SUMS-v${version}.txt`), path.basename(outDmgPath), dmgSha256
+  );
 
   console.log(
     JSON.stringify(
@@ -140,6 +144,7 @@ try {
         dmgPath: outDmgPath,
         bytes: dmgStat.size,
         sha256: dmgSha256,
+        checksumsPath,
         version: manifest.version,
         appVerified: true,
         applicationsLinkVerified: true

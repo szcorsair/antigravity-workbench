@@ -1,4 +1,4 @@
-import { rules } from './config.mjs';
+import { defaults, rules } from './config.mjs';
 
 export const pools = ['gemini', 'claude'];
 const day = 86400000;
@@ -8,7 +8,7 @@ export const tolerance = rules.重置时间容差分钟 * 60000;
 export function resolvePoolKey(model) {
   if (/(?:^|[^a-z])argon(?:$|[^a-z])/i.test(model)) return 'gemini';
   if (/claude|sonnet|opus|haiku|anthropic|gpt|openai|perplexity|fable|(?:^|[^a-z0-9])o[134](?:$|[^a-z0-9])|^3p(?:$|[-_])/i.test(model)) return 'claude';
-  return /gemini|hydrogen|carbon|neon|orchestrator/i.test(model) ? 'gemini' : null;
+  return /gemini|hydrogen|helium|carbon|neon|orchestrator/i.test(model) ? 'gemini' : null;
 }
 
 export function computeWeightedTokens({ inTok, cacheWrite, cacheRead, outTok }) {
@@ -67,10 +67,11 @@ function share(part,total) {
 }
 
 function pricing(model,ms) {
-  const key = model.toLowerCase().replace(/[._-]+/g,'-')
+  const key = model.toLowerCase().replace(/[()._\s-]+/g,'-').replace(/^-|-$/g,'')
     .replace(/(?:-(?:tiered|extra-high|xhigh|high|medium|low|minimal|max|n|thinking|preview|latest|\d{8}))+$/,'');
-  const rates = rules.参考定价[key];
-  const until = rules.半价截止日[key];
+  const rates = Object.hasOwn(rules.参考定价,key) ? rules.参考定价[key] : undefined;
+  if (!rates) return undefined;
+  const until = Object.hasOwn(rules.半价截止日,key) ? rules.半价截止日[key] : undefined;
   return until && ms < Date.parse(until) ? rates.map(x=>x/2) : rates;
 }
 const maskEmail = email => email.replace(/^([^@]{1,2})[^@]*@/u,'$1***@');
@@ -79,6 +80,20 @@ function maskIp(ip) {
   const v4 = /^(?:::ffff:)?(\d+\.\d+)\.\d+\.\d+$/i.exec(ip);
   if (v4) return v4[1]+'.*.*';
   return ip.includes(':') ? ip.split(':').slice(0,2).join(':')+':*:*' : '***';
+}
+
+export function effectiveRowCostUsd(row, ms = Date.parse(row.hourBucket)) {
+  const costUsd = row.costUsd ?? row.estCostUsd ?? 0;
+  if (costUsd !== 0) return costUsd;
+  const rates = pricing(row.model, ms);
+  if (!rates) return costUsd;
+  const inTok = row.inTok ?? 0;
+  const cacheWrite = row.cacheWrite ?? 0;
+  const cacheRead = row.cacheRead ?? 0;
+  const outTok = row.outTok ?? 0;
+  if (!(inTok || cacheWrite || cacheRead || outTok)) return costUsd;
+  const cwRate = /claude|sonnet|opus|haiku|anthropic/i.test(row.model) ? rates[0] * 1.25 : rates[0];
+  return (inTok * rates[0] + cacheWrite * cwRate + cacheRead * rates[2] + outTok * rates[1]) / 1e6;
 }
 
 export function windowBounds(range,now) {
@@ -105,7 +120,12 @@ function finish({totalTokens,totalCostUsd,parts},label) {
   return {...label,totalTokens,totalCostUsd,byMember};
 }
 
-export function buildOverview({range,source,now,bounds,cards,members,devices,rows,pendingCount}) {
+export function buildOverview({range,source,now,bounds,cards,members,devices,rows,pendingCount,config=defaults}) {
+  const usdCnyRate = config?.usdCnyRate > 0 ? config.usdCnyRate : 7.2;
+  const monthlyPlanCostCny = config?.monthlyPlanCostCny > 0 ? config.monthlyPlanCostCny : 0;
+  const periodPlanCostCny = monthlyPlanCostCny > 0
+    ? (range === '30d' ? monthlyPlanCostCny : range === 'week' ? monthlyPlanCostCny * 7 / 30 : monthlyPlanCostCny / 30)
+    : null;
   const all = breakdown(), models = new Map(), byDevice = new Map();
   const hours = series(24), days = series(bounds.days);
   const approved = devices.filter(d=>!d.revokedAtMs);
@@ -114,7 +134,9 @@ export function buildOverview({range,source,now,bounds,cards,members,devices,row
     ...totals(),poolBreakdown:breakdown(),lastActiveMs:null,devices:[],deviceCount:0,
     models:new Map(),sourceMix:mix()
   }]));
-  const summary = {...totals(),prevPeriodTokens:0,cacheSavedUsd:0,unpricedCacheRead:0,sourceMix:mix(),
+  const summary = {...totals(),prevPeriodTokens:0,cacheSavedUsd:0,unpricedCacheRead:0,
+    usdCnyRate,monthlyPlanCostCny,periodPlanCostCny,costCny:0,cacheSavedCny:0,valueMultiple:null,
+    sourceMix:mix(),
     approvedDevices:approved.length,onlineDevices:approved.filter(d=>d.lastSeenMs>=now-rules.在线时长小时*hour).length,
     pendingCount,overLimitCount:0,totalUnattributedPct:0,totalDropEvents:0,
     primaryEmailMasked:[...byMember.values()].find(m=>m.isPrimary)?.maskedEmail ?? null};
@@ -133,26 +155,27 @@ export function buildOverview({range,source,now,bounds,cards,members,devices,row
   for (const row of rows) {
     const ms = Date.parse(row.hourBucket);
     const d = byDevice.get(row.deviceId), m = byMember.get(d.memberId);
-    row.totalTokens = row.inTok+row.cacheRead+row.cacheWrite+row.outTok;
-    if (ms >= bounds.firstHour) accumulate(hours[(ms-bounds.firstHour)/hour],m.memberId,row);
-    if (ms >= bounds.firstDay) accumulate(days[Math.floor((ms-bounds.firstDay)/day)],m.memberId,row);
+    const rates = pricing(row.model,ms);
+    const costUsd = effectiveRowCostUsd(row,ms);
+    const item = {...row,costUsd,totalTokens:row.inTok+row.cacheRead+row.cacheWrite+row.outTok};
+    if (ms >= bounds.firstHour) accumulate(hours[(ms-bounds.firstHour)/hour],m.memberId,item);
+    if (ms >= bounds.firstDay) accumulate(days[Math.floor((ms-bounds.firstDay)/day)],m.memberId,item);
     if (ms < bounds.start) {
-      if (ms >= bounds.previous) summary.prevPeriodTokens += row.totalTokens;
+      if (ms >= bounds.previous) summary.prevPeriodTokens += item.totalTokens;
       continue;
     }
-    const rates = pricing(row.model,ms);
-    if (rates) summary.cacheSavedUsd += row.cacheRead*(rates[0]-rates[2])/1e6;
-    else summary.unpricedCacheRead += row.cacheRead;
-    if (!models.has(row.model)) models.set(row.model,{model:row.model,poolKey:row.pool,...totals(),prices:new Set()});
-    const model = models.get(row.model);
+    if (rates) summary.cacheSavedUsd += item.cacheRead*(rates[0]-rates[2])/1e6;
+    else summary.unpricedCacheRead += item.cacheRead;
+    if (!models.has(item.model)) models.set(item.model,{model:item.model,poolKey:item.pool,...totals(),prices:new Set()});
+    const model = models.get(item.model);
     if (rates) model.prices.add(rates.map(x=>'$'+x).join('/'));
-    if (!m.models.has(row.model)) m.models.set(row.model,{model:row.model,...totals()});
-    const src = d.bySource[row.source] ??= totals();
-    for (const target of [summary,d,m,src,d.poolBreakdown[row.pool],m.poolBreakdown[row.pool],all[row.pool],model,m.models.get(row.model)])
-      add(target,row);
+    if (!m.models.has(item.model)) m.models.set(item.model,{model:item.model,...totals()});
+    const src = d.bySource[item.source] ??= totals();
+    for (const target of [summary,d,m,src,d.poolBreakdown[item.pool],m.poolBreakdown[item.pool],all[item.pool],model,m.models.get(item.model)])
+      add(target,item);
     for (const target of [summary,m]) {
-      target.sourceMix[row.source].tokens += row.totalTokens;
-      target.sourceMix[row.source].calls += row.calls;
+      target.sourceMix[item.source].tokens += item.totalTokens;
+      target.sourceMix[item.source].calls += item.calls;
     }
   }
   for (const entry of [...byMember.values(),...byDevice.values()]) {
@@ -163,8 +186,14 @@ export function buildOverview({range,source,now,bounds,cards,members,devices,row
       part.isEstimated = cards[pool].isEstimated;
     }
   }
+  for (const d of byDevice.values()) {
+    d.costCny = d.costUsd * usdCnyRate;
+    d.planCostCny = periodPlanCostCny != null ? periodPlanCostCny * (share(d,summary) / 100) : null;
+  }
   for (const m of byMember.values()) {
     m.reportedSharePct = share(m,summary);
+    m.costCny = m.costUsd * usdCnyRate;
+    m.planCostCny = periodPlanCostCny != null ? periodPlanCostCny * (m.reportedSharePct / 100) : null;
     m.estimatedWeeklyPoolPct = pools.reduce((sum,p)=>sum+m.poolBreakdown[p].estimatedPoolPct,0);
     m.overLimitRatio = m.quotaLimitPct && m.estimatedWeeklyPoolPct > m.quotaLimitPct ? m.estimatedWeeklyPoolPct/m.quotaLimitPct : null;
     if (m.overLimitRatio) summary.overLimitCount++;
@@ -175,10 +204,14 @@ export function buildOverview({range,source,now,bounds,cards,members,devices,row
     delete m.models;
     m.sourceMix = Object.fromEntries(sources.map(s=>[s+'Pct',percent(m.sourceMix[s].tokens,m.totalTokens)]));
   }
+  summary.costCny = summary.costUsd * usdCnyRate;
+  summary.cacheSavedCny = summary.cacheSavedUsd * usdCnyRate;
+  summary.valueMultiple = (periodPlanCostCny && summary.costCny > 0) ? summary.costCny / periodPlanCostCny : null;
   summary.cacheHitPct = cacheHit(summary);
   summary.deltaTokensPct = summary.prevPeriodTokens ? percent(summary.totalTokens-summary.prevPeriodTokens,summary.prevPeriodTokens) : null;
   for (const src of Object.values(summary.sourceMix)) src.pct = percent(src.tokens,summary.totalTokens);
   const modelBreakdown = [...models.values()].map(({prices,...m})=>({...m,sharePct:share(m,summary),
+    costCny:m.costUsd*usdCnyRate,
     pricingLabel:[...prices].sort().join(' · ') || null})).sort((a,b)=>b.sharePct-a.sharePct);
   return {range,source,summary,pools:cards,modelBreakdown,
     members:[...byMember.values()].sort((a,b)=>b.reportedSharePct-a.reportedSharePct),

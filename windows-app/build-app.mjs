@@ -94,6 +94,7 @@ try {
     `#pragma once
 #include <cstddef>
 namespace ag_control {
+inline constexpr const char* kAppVersion = ${JSON.stringify(APP_VERSION)};
 inline constexpr const char* kDefaultWorkspacePath = ${JSON.stringify(defaultWorkspacePath)};
 inline constexpr const char* kDefaultGithubRepo = ${JSON.stringify(defaultGithubRepo)};
 inline constexpr const char* kDefaultGithubBranch = ${JSON.stringify(defaultGithubBranch)};

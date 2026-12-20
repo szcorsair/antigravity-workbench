@@ -1,6 +1,6 @@
 {
   "name": "antigravity-workbench-theme",
-  "version": "1.5.3",
+  "version": "1.6.0",
   "minNodeVersion": "22.13.0",
   "fullMetricsNodeVersion": "22.13.0",
   "files": {
@@ -25,7 +25,7 @@
       "bytes": 10651
     },
     "daemon/family-scanner.mjs": {
-      "sha256": "9339566fc3708d0aaf9cd51799e78c8ddc760612b948a71ac281c54e61e8cedf",
+      "sha256": "e7205b9bf2a8da2ce4977ab022830b367f25244885979078a9e39fb7aa38b823",
       "bytes": 7929
     },
     "daemon/ls-log.mjs": {
@@ -61,8 +61,8 @@
       "bytes": 24861
     },
     "daemon/usage-analytics.mjs": {
-      "sha256": "e83d106a28bd969ec0853266c00a916d6fa76f4c0a379c23dc528b4a24d0fb21",
-      "bytes": 92899
+      "sha256": "e5944cbd82ea5aa370f217860e2c47b975196b2b7fbbba5b46da0e23c3e8cefa",
+      "bytes": 94106
     },
     "family-config.json": {
       "sha256": "894ef1b4a24e56ab40bc1637d33fcc8cc80ecfa65ccc85ae2ef2f07d0fde04f2",
@@ -83,6 +83,10 @@
     "installer/client-update.mjs": {
       "sha256": "fe9afb00107567640db6812021e6eb5a973b4754d64138ad2efc9eda34bb2ff4",
       "bytes": 16401
+    },
+    "installer/console-update.mjs": {
+      "sha256": "e72674671de3d4e7cc3cf1b08dbd1620368389d2d48290bf9b2d0f12c88ca535",
+      "bytes": 22239
     },
     "installer/env.mjs": {
       "sha256": "55fdb936d496f460acb58b278c4524f3b5203049ee480ab47f0c55d80ad77076",

@@ -1,5 +1,5 @@
 import { settings, devices, members } from './db.mjs';
-import { buildOverview, windowBounds, pools, poolCard, detectDrop, tolerance, cycleMs } from './analytics.mjs';
+import { buildOverview, windowBounds, pools, poolCard, detectDrop, tolerance, cycleMs, effectiveRowCostUsd } from './analytics.mjs';
 
 const iso = ms => new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z');
 function priorRate(db, pool, start) {
@@ -22,10 +22,18 @@ export function recordSnapshot(db, snapshot, device, now, config) {
     ORDER BY observed_at_ms DESC LIMIT 1`).get(poolKey, cycle);
   // 迟到或重试的快照不能倒推已经确认的掉额区间。
   if (prev && observedAtMs <= prev.observed_at_ms) return;
-  const { cost, weighted, calls } = resetAtMs ? db.prepare(`SELECT total(est_cost_usd) cost,
-    coalesce(sum(weighted_tok),0) weighted, coalesce(sum(calls),0) calls FROM usage_hourly
-    WHERE pool_key=? AND hour_bucket>=? AND hour_bucket<=? AND hour_bucket<?`)
-    .get(poolKey, iso(start), iso(observedAtMs), iso(start + cycleMs)) : {cost:0,weighted:0,calls:0};
+  let cost = 0, weighted = 0, calls = 0;
+  if (resetAtMs) {
+    const usageRows = db.prepare(`SELECT hour_bucket hourBucket, model, in_tok inTok, cache_write cacheWrite,
+      cache_read cacheRead, out_tok outTok, est_cost_usd costUsd, weighted_tok weightedTok, calls
+      FROM usage_hourly WHERE pool_key=? AND hour_bucket>=? AND hour_bucket<=? AND hour_bucket<?`)
+      .all(poolKey, iso(start), iso(observedAtMs), iso(start + cycleMs));
+    for (const u of usageRows) {
+      cost += effectiveRowCostUsd(u, Date.parse(u.hourBucket));
+      weighted += u.weightedTok;
+      calls += u.calls;
+    }
+  }
   db.prepare(`INSERT INTO quota_snapshots(pool_key,cycle_key,cycle_start_ms,reset_at_ms,remaining_pct,used_pct,
     reported_cost_usd,reported_weighted_tok,reported_calls,observed_at_ms,device_id,remaining_5h_pct,reset_5h_at_ms)
     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`)
@@ -54,5 +62,5 @@ export function overview(db, range, now, source='all') {
     WHERE hour_bucket BETWEEN ? AND ? AND (?='all' OR source=?)`)
     .all(iso(Math.min(bounds.previous,bounds.firstDay)),iso(now),source,source);
   const pendingCount = db.prepare('SELECT count(*) n FROM pending_devices WHERE expires_at_ms>?').get(now).n;
-  return buildOverview({range,source,now,bounds,cards,members:members(db),devices:devices(db),rows,pendingCount});
+  return buildOverview({range,source,now,bounds,cards,members:members(db),devices:devices(db),rows,pendingCount,config});
 }
