@@ -3687,15 +3687,29 @@ async function remoteOrganizerFixture() {
     } }
   } };
   sandbox.__ag_on_remote_organizers_sync(state);
-  const select = env => mockStorage.store('projectsFilterBy', JSON.stringify(env ? [env] : []));
+  const select = env => mockStorage.store('projectsFilterBy', JSON.stringify(['scheduled', 'plugins', 'extra', ...(env ? [env] : [])]));
   return { ...f, changes, select, state };
 }
 
 test('远程裸项目与索引对话支持展开、路径解码、高亮及三级导航', async () => {
-  const { organizerBody: body, bar, click, select, sandbox, navCalls, mockRouter, requests, saves, flushMicrotasks } =
+  const { organizerBody: body, bar, click, select, sandbox, navCalls, mockRouter, requests, saves, flushMicrotasks, core, mockState } =
     await remoteOrganizerFixture();
+  const prevPmsList = core.projectManagementService.projectsStateProvider?.getState?.() || [];
+  core.projectManagementService.projectsStateProvider = {
+    getState: () => [
+      ...prevPmsList,
+      { project: { id: 'rc~peer~proj', name: '远程项目' } },
+      { project: { id: 'rc~peer~default-cli-project', name: 'CLI Project' } },
+      { project: { id: 'rc~peer~outside-of-project', name: 'Outside of Project' } }
+    ]
+  };
+  mockState.trajectorySummaries.summaries['rc~peer~ghost-conv'] = {
+    summary: '已删项目旧对话', trajectoryMetadata: { projectId: '8d6fb197-7e56-4981-dead' }
+  };
+  mockState.trajectorySummaries.indexes.sidebar['rc~peer~ghost-conv'] = true;
   select('env:rc~peer');
-  assert.match(body.innerHTML, /云端设备 · 工作站（已同步分类卡）.*远端研发.*远程项目/);
+  assert.match(body.innerHTML, /远端研发.*远程项目/);
+  assert.doesNotMatch(body.innerHTML, /ag-po-device-sync|ag-po-filter-banner|CLI Project|Outside of Project|8d6fb197-7e56-4981-dead/);
   sandbox.location.pathname = '/c/rc%7Epeer%7Econv';
   click(body, 'data-proj-toggle', 'rc~peer~proj');
   assert.match(body.innerHTML, /data-conv-id="rc~peer~conv" data-active="1"/);
@@ -3816,7 +3830,8 @@ test('唯一设备名配对、重名回退与本地独立分组，刷新晚到�
     ok: true, remoteOrganizers: { peers: { nameMatch: peer } }
   });
   await flushMicrotasks();
-  assert.match(body.innerHTML, /已同步分类卡.*按设备名配对/);
+  assert.match(body.innerHTML, /按设备名配对/);
+  assert.doesNotMatch(body.innerHTML, /ag-po-device-sync/);
   const unmatched = {
     peers: { nameMatch: peer, second: { ...peer, deviceId: 'second' } },
     fallbackByLocation: { 'rc~peer': { config: {
@@ -3824,7 +3839,8 @@ test('唯一设备名配对、重名回退与本地独立分组，刷新晚到�
     } } }
   };
   sandbox.__ag_on_remote_organizers_sync(structuredClone(unmatched));
-  assert.match(body.innerHTML, /本地独立分组.*独立分类/);
+  assert.match(body.innerHTML, /独立分类/);
+  assert.doesNotMatch(body.innerHTML, /ag-po-device-sync/);
   click(bar, '#ag-po-refresh-btn');
   click(body, 'data-proj-toggle', 'rc~peer~proj');
   assert.deepEqual(saves.at(-1).scope, { kind: 'remote', locationId: 'rc~peer', deviceId: '' });
@@ -3906,11 +3922,13 @@ test('首次配对空设备保留独立分类，交互时迁入设备，已有�
   const state = { peers: {}, fallbackByLocation: { 'rc~peer': fallback } };
   sandbox.__ag_on_remote_organizers_sync(state);
   select('env:rc~peer');
-  assert.match(organizerBody.innerHTML, /本地独立分组.*离线分组/);
+  assert.match(organizerBody.innerHTML, /离线分组/);
+  assert.doesNotMatch(organizerBody.innerHTML, /ag-po-device-sync|ag-po-filter-banner/);
   const peer = { deviceId: 'pc', projectIds: ['proj'], config: {}, updatedAtMs: 0 };
   const matched = { ...state, peers: { pc: peer } };
   sandbox.__ag_on_remote_organizers_sync(matched);
-  assert.match(organizerBody.innerHTML, /已同步分类卡.*离线分组.*远程项目/);
+  assert.match(organizerBody.innerHTML, /离线分组.*远程项目/);
+  assert.doesNotMatch(organizerBody.innerHTML, /ag-po-device-sync/);
   assert.equal(saves.length, 0);
   click(organizerBody, 'data-proj-toggle', 'rc~peer~proj');
   assert.equal(saves.at(-1).scope.deviceId, 'pc');

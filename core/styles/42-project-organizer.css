@@ -263,28 +263,16 @@ body.dark #ag-po-drop-line {
   user-select: none;
 }
 
-/* 设备名称随侧栏主题切换颜色。 */
-.ag-po-device-sync,
+/* 全部视图下的云端设备分区标题随侧栏主题切换颜色。 */
 .ag-po-device-heading {
-  margin: 6px 2px;
-  padding: 6px 8px;
-  color: var(--ag-po-fg-muted);
-  font-size: 12px;
-  line-height: 1.5;
-  overflow-wrap: anywhere;
-}
-
-.ag-po-device-sync {
-  background: var(--ag-po-surface);
-  border-radius: 6px;
-}
-
-.ag-po-device-heading {
-  margin-top: 12px;
-  padding-top: 10px;
+  margin: 12px 2px 6px;
+  padding: 10px 8px 6px;
   border-top: 1px solid var(--ag-po-border);
   color: var(--ag-po-fg);
+  font-size: 12px;
   font-weight: 600;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
 }
 
 /* Inline create/rename form */

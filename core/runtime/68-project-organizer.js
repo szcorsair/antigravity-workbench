@@ -304,13 +304,26 @@
           if (loc.id?.startsWith('rc~')) addLocation(loc.id, loc);
         }
         if (selectedLocation()) addLocation(selectedLocation());
-        const ids = [...nativeProjects.map(p => p.id), ...managedProjects.map(p => p.id),
-          ...convList.map(c => c.projectId).filter(isRemoteControlScopedId)];
-        for (const id of ids) {
-          if (!id || id === 'outside-of-project' || !VALID_ID_RE.test(id)) continue;
+        const knownRemoteLocs = new Set();
+        const primaryIds = [...nativeProjects.map(p => p.id), ...managedProjects.map(p => p.id)];
+        const addProjectId = (id) => {
+          if (!id || !VALID_ID_RE.test(id)) return;
           const scoped = parseRemoteControlScopedId(id);
-          if (scoped) addLocation(scoped.locationId).ids.add(scoped.nativeId);
-          else if (!id.startsWith('rc~')) local.add(id);
+          const nativeId = scoped ? scoped.nativeId : id;
+          if (!nativeId || nativeId === 'outside-of-project' || nativeId === 'default-cli-project') return;
+          if (scoped) {
+            knownRemoteLocs.add(scoped.locationId);
+            addLocation(scoped.locationId).ids.add(nativeId);
+          } else if (!id.startsWith('rc~')) {
+            local.add(id);
+          }
+        };
+        for (const id of primaryIds) addProjectId(id);
+        for (const c of convList) {
+          const scoped = parseRemoteControlScopedId(c?.projectId);
+          if (!scoped || knownRemoteLocs.has(scoped.locationId)) continue;
+          if (scoped.nativeId === 'outside-of-project' || scoped.nativeId === 'default-cli-project') continue;
+          addLocation(scoped.locationId).ids.add(scoped.nativeId);
         }
         const remoteLocations = [];
         for (const { id, meta, ids } of locations.values()) {
@@ -1765,7 +1778,8 @@
       }
 
       function isHiddenEmptyNativeProject(pid, state) {
-        if (!pid || pid === 'outside-of-project' || pid === 'default-cli-project') return true;
+        const nativePid = parseRemoteControlScopedId(pid)?.nativeId || pid;
+        if (!pid || nativePid === 'outside-of-project' || nativePid === 'default-cli-project') return true;
         const proj = state && state.project ? state.project : state;
         return Boolean(
           state?.isPlaceholder ||
@@ -1861,7 +1875,6 @@
         const showPlugins = Boolean(registry?.get('extensibility')?.showUISidecars?.getState?.());
         const labels = [];
         if (days !== 'any') labels.push(activityOptions.get(days));
-        if (env) labels.push(environments.get(env) || env.slice(4));
         if (!filters.includes('scheduled')) labels.push('隐藏自动化任务');
         if (showPlugins && !filters.includes('plugins')) labels.push('隐藏插件会话');
         for (const f of custom) {
@@ -3159,15 +3172,16 @@
           ]);
           let idx = projects.length;
           for (const pid of allPids) {
-            if (!pid || !VALID_ID_RE.test(pid) || seen.has(pid) || pid === 'outside-of-project') continue;
+            const nativePid = parseRemoteControlScopedId(pid)?.nativeId || pid;
+            if (!pid || !VALID_ID_RE.test(pid) || seen.has(pid) || nativePid === 'outside-of-project' || nativePid === 'default-cli-project') continue;
             if ((parseRemoteControlScopedId(pid)?.locationId || '') !== currentLocation) continue;
-            // 历史对话和排序可能残留已删项目。仅在原生服务不可用时以缓存名称为准。
+            // 历史对话和排序可能残留已删项目。仅在原生服务不可用或远端项目列表尚未加载时以缓存/会话兜底。
             const managedProj = managedById.get(pid);
             const state = !managedProj && pms ? getNativeProjectState(pid) : null;
             const project = managedProj || state?.project;
             const cachedName = poConfig.projectNames[pid];
             const isHibernated = poConfig.hibernatedProjectIds.includes(pid);
-            const remoteConversation = currentLocation && convsByProject.has(pid);
+            const remoteConversation = Boolean(currentLocation && !managedProjects.length && !nativeProjects.length && convsByProject.has(pid));
             if (!isHibernated && !remoteConversation && !(pms ? project : cachedName)) continue;
             const pConvs = convsByProject.get(pid) || [];
             if (!isHibernated && !pConvs.length && !managedProj && pms && isHiddenEmptyNativeProject(pid, state)) continue;
@@ -4814,10 +4828,8 @@
           selectOrganizer(location);
           const remote = remoteSections.get(location);
           html += '<section data-po-location="' + escHtml(location) + '">';
-          if (remote) {
-            const status = remote.deviceId ? '（已同步分类卡）' : '（本地独立分组）';
-            html += '<div class="' + (selected ? 'ag-po-device-sync' : 'ag-po-device-heading') + '">' +
-              '云端设备 · ' + escHtml(remote.label) + (selected ? status : '') + '</div>';
+          if (remote && !selected) {
+            html += '<div class="ag-po-device-heading">云端设备 · ' + escHtml(remote.label) + '</div>';
           }
           html += renderDeviceProjects(section, activeConvId);
           html += '</section>';
