@@ -2085,7 +2085,14 @@ private final class WindowCloseProxy: NSObject, NSWindowDelegate {
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         if AppDelegate.shared?.allowTerminate == true { return true }
-        sender.orderOut(nil)
+        if let appDelegate = AppDelegate.shared {
+            appDelegate.hideMainWindow(sender)
+        } else {
+            sender.orderOut(nil)
+            if NSApp.activationPolicy() != .accessory {
+                NSApp.setActivationPolicy(.accessory)
+            }
+        }
         return false
     }
 }
@@ -2408,10 +2415,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc func upgrade() { controller?.applyConsoleUpdate() }
 
+    func hideMainWindow(_ window: NSWindow) {
+        window.orderOut(nil)
+        if NSApp.activationPolicy() != .accessory {
+            NSApp.setActivationPolicy(.accessory)
+        }
+    }
+
     @objc func showMainWindow() {
+        if NSApp.activationPolicy() != .regular {
+            NSApp.setActivationPolicy(.regular)
+        }
+        if mainWindow == nil {
+            mainWindow = NSApp.windows.first { !($0 is NSPanel) && $0.canBecomeMain }
+        }
         mainWindow?.deminiaturize(nil)
         mainWindow?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+        DispatchQueue.main.async { [weak self] in
+            guard let self, NSApp.activationPolicy() == .regular else { return }
+            self.mainWindow?.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+        }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
