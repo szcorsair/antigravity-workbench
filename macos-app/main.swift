@@ -1401,7 +1401,18 @@ struct DashboardView: View {
 
             Spacer()
 
-            Text("v\(BuildConfig.appVersion)").font(.caption.monospacedDigit()).foregroundColor(.secondary)
+            Text("控制台 v\(BuildConfig.appVersion)")
+                .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                .foregroundColor(.primary)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(
+                    Capsule().fill(Color.primary.opacity(0.06))
+                )
+                .overlay(
+                    Capsule().stroke(Color.primary.opacity(0.14), lineWidth: 1)
+                )
+                .fixedSize()
             Toggle("本地刷新", isOn: $vm.autoRefresh)
                 .toggleStyle(.switch)
                 .controlSize(.small)
@@ -2124,6 +2135,7 @@ private struct WindowAccessor: NSViewRepresentable {
             super.viewDidMoveToWindow()
             guard let window, let owner else { return }
             owner.mainWindow = window
+            window.title = "Antigravity 控制台 v\(BuildConfig.appVersion)"
             if window.delegate !== proxy {
                 proxy.original = window.delegate
                 window.delegate = proxy
@@ -2466,7 +2478,7 @@ struct AntigravityControlApp: App {
     @StateObject private var controller = WorkbenchController()
 
     var body: some Scene {
-        Window("Antigravity 控制台", id: "main") {
+        Window("Antigravity 控制台 v\(BuildConfig.appVersion)", id: "main") {
             DashboardView(delegate: appDelegate, vm: controller)
         }
         .defaultSize(width: 900, height: 720)

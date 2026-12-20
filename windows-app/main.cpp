@@ -32,6 +32,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <ctime>
 #include <functional>
@@ -2627,8 +2628,33 @@ public:
         Gdiplus::SolidBrush dot_br(dot_col);
         g.FillEllipse(&dot_br, dot_x, dot_y, dot_d, dot_d);
 
+        std::string badge_text = std::string("控制台 v") + kAppVersion;
+        std::wstring badge_wtext = utf8_to_wide(badge_text);
+        Gdiplus::StringFormat badge_measure_fmt;
+        badge_measure_fmt.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
+        Gdiplus::RectF badge_measured{};
+        g.MeasureString(badge_wtext.c_str(), -1, &f_hint, Gdiplus::PointF(0.0f, 0.0f), &badge_measure_fmt, &badge_measured);
+        int badge_pad_x = sc(8);
+        int badge_w = static_cast<int>(std::ceil(badge_measured.Width)) + badge_pad_x * 2;
+        int badge_h = sc(22);
+        int badge_x = layout.auto_refresh_chk.x - sc(10) - badge_w;
+        int badge_y = layout.banner.y + (layout.banner.h - badge_h) / 2;
+        Rect badge_rc{badge_x, badge_y, badge_w, badge_h};
+        draw_rounded_box(
+            g, badge_rc, static_cast<float>(badge_h) / 2.0f,
+            Gdiplus::Color(255, 241, 245, 249),
+            Gdiplus::Color(255, 203, 213, 225),
+            1.0f
+        );
+        draw_text_line(
+            g, badge_text, f_hint, col_primary,
+            static_cast<float>(badge_rc.x), static_cast<float>(badge_rc.y),
+            static_cast<float>(badge_rc.w), static_cast<float>(badge_rc.h),
+            Gdiplus::StringTrimmingNone, Gdiplus::StringAlignmentCenter
+        );
+
         float text_x = static_cast<float>(dot_x + dot_d + sc(14));
-        float text_w = static_cast<float>(layout.auto_refresh_chk.x - sc(12)) - text_x;
+        float text_w = std::max(40.0f, static_cast<float>(badge_rc.x - sc(12)) - text_x);
         draw_text_line(g, banner.title, f_banner_title, col_primary, text_x, static_cast<float>(layout.banner.y + sc(12)), text_w, static_cast<float>(sc(22)));
         draw_text_line(g, banner.subtitle, f_banner_sub, col_secondary, text_x, static_cast<float>(layout.banner.y + sc(36)), text_w, static_cast<float>(sc(20)));
 
@@ -3337,7 +3363,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int nCmdShow) {
     int win_y = std::max(0, (screen_h - win_h) / 2);
 
     HWND hwnd = CreateWindowExW(
-        0, kWindowClass, kWindowTitle, style,
+        0, kWindowClass, utf8_to_wide(std::string("Antigravity 控制台 v") + kAppVersion).c_str(), style,
         win_x, win_y, win_w, win_h,
         nullptr, nullptr, hInstance, &ctrl
     );
