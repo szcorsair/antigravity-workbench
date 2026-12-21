@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { setImmediate as yieldToDaemon } from 'node:timers/promises';
 import { extractStepStartMs, parseGenMetadataRow, parseProto } from './protobuf.mjs';
 
-export const CACHE_SCHEMA_VERSION = 7;
+export const CACHE_SCHEMA_VERSION = 8;
 export const WEEKLY_LEDGER_SCHEMA_VERSION = 1;
 export const REQUEST_RETENTION_DAYS = 182;
 const ONE_WEEK_MS = 7 * 24 * 60 * 60 * 1000;
@@ -471,6 +471,7 @@ export function canonicalModelFamily(raw) {
   s = s.replace(/\s*\((?:extra[\s_-]*high|x[\s_-]*high|high|medium|low|minimal|max)\)\s*$/i, '');
   s = s.replace(/[().\s_]+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '');
   s = s.replace(/(?:-(?:tiered|extra-high|xhigh|high|medium|low|minimal|max|n))+$/i, '');
+  s = s.replace(/^gemini-(neon|carbon|hydrogen|argon|helium)$/, 'gemini-4-$1');
   return s;
 }
 
@@ -508,7 +509,7 @@ export function classifyModelTierRank(modelName) {
   let familyRank = 0;
   if (/(?:^|-)(?:opus|neon)(?:-|$)/i.test(fam)) familyRank = 4;
   else if (/(?:^|-)(?:sonnet|carbon|pro)(?:-|$)/i.test(fam)) familyRank = 3;
-  else if (/(?:^|-)(?:hydrogen|argon)(?:-|$)/i.test(fam)) familyRank = 2;
+  else if (/(?:^|-)(?:hydrogen|helium|argon)(?:-|$)/i.test(fam)) familyRank = 2;
   else if (/(?:^|-)(?:flash|haiku|mini|lite)(?:-|$)/i.test(fam)) familyRank = 1;
   const effortRankMap = { max: 6, xhigh: 5, high: 4, medium: 3, low: 2, minimal: 1 };
   const effortRank = effortRankMap[effort] || 0;

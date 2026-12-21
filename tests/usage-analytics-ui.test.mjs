@@ -545,6 +545,10 @@ test('69-usage-analytics mounts in Settings modal, renders quota strip & routing
   assert.match(pane.innerHTML, /批量吐字/);
   assert.match(pane.innerHTML, /观测边界/);
   assert.match(pane.innerHTML, /字段错配/);
+  // Field-mismatch-only rows keep real output count & duration instead of fake "—" / "ERR"
+  assert.match(pane.innerHTML, />900<\/span>/);
+  assert.match(pane.innerHTML, />11\.6s<\/span>/);
+  assert.doesNotMatch(pane.innerHTML, /ag-ua-tag-err">ERR<\/span>/);
 
   // Expand weekly ledger from 4 weeks to all 5 weeks
   const expandBtn = pane.querySelectorAll('button').find((b) => b.getAttribute('data-ua-action') === 'toggle-ledger-expand');

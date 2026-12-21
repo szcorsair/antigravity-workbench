@@ -1298,23 +1298,25 @@
           : usageAnalyticsChatInfo({ id: item.chatId, projectId: item.projectId, fallbackTitle: item.fallbackTitle }, store, t('Untitled chat', '未命名对话'), isZhUi());
         const ws = info.workspace || projectLabel(item.projectId, store);
         const projChat = ws ? ws + ' · ' + info.title : info.title;
-        const isErr = Boolean(item.errCode || item.errMsg || item.fieldMismatch);
+        const isReqErr = Boolean(item.errCode || item.errMsg);
+        const hasMismatch = Boolean(item.fieldMismatch);
+        const isAbnormal = isReqErr || hasMismatch;
         const hit = num(item.cacheHitRate);
         const hitCls = hit >= 75 ? 'is-good' : hit >= 40 ? 'is-warn' : 'is-bad';
         const dur = num(item.durSec);
         const open = expandedLog === item.id;
-        return '<div class="ag-ua-log-item' + (open ? ' is-open' : '') + (isErr ? ' is-err' : '') + '">' +
+        return '<div class="ag-ua-log-item' + (open ? ' is-open' : '') + (isAbnormal ? ' is-err' : '') + '">' +
           '<button type="button" class="ag-ua-log-row" data-ua-action="expand-log" data-ua-value="' + esc(item.id) + '" aria-expanded="' + open + '">' +
             '<span style="color:var(--ag-ua-muted);font-size:11.5px">' + esc(formatLogDateTime(item.ms)) + '</span>' +
             '<span style="display:flex;align-items:center;gap:5px;min-width:0"><span class="ag-ua-ellipsis" style="font-weight:500" title="' + esc(item.fullModel || item.model) + '">' + esc(item.model) + '</span>' +
               (item.isSubagent ? '<span class="ag-ua-tag-sub">' + t('Sub', '子智能体') + '</span>' : '') +
-              (item.fieldMismatch ? '<span class="ag-ua-tag-err">' + t('Mismatch', '字段错配') + '</span>' : '') + '</span>' +
+              (hasMismatch ? '<span class="ag-ua-tag-err">' + t('Mismatch', '字段错配') + '</span>' : '') + '</span>' +
             '<span class="ag-ua-ellipsis" style="color:var(--ag-ua-muted);font-size:11.5px" title="' + esc(projChat) + '">' + esc(projChat) + '</span>' +
             '<span class="r" style="color:var(--ag-ua-fg2)">' + esc(intFmt(item.inTok)) + '</span>' +
-            '<span class="r" style="font-weight:550">' + (isErr ? '—' : esc(intFmt(item.outTok))) + '</span>' +
+            '<span class="r" style="font-weight:550">' + (isReqErr && !num(item.outTok) ? '—' : esc(intFmt(item.outTok))) + '</span>' +
             '<span class="r" style="color:var(--ag-ua-muted)">' + esc(intFmt(item.cacheRead)) + '</span>' +
             '<span class="r ' + hitCls + '" style="font-weight:500">' + esc(usageAnalyticsShare(hit)) + '</span>' +
-            '<span class="r">' + (isErr ? '<span class="ag-ua-tag-err">' + esc(item.errCode || 'ERR') + '</span>' : '<span' + (dur >= 15 ? ' class="is-warn"' : '') + '>' + esc(exact(dur)) + 's</span>') + '</span>' +
+            '<span class="r">' + (isReqErr ? '<span class="ag-ua-tag-err">' + esc(item.errCode || 'ERR') + '</span>' : '<span' + (dur >= 15 ? ' class="is-warn"' : '') + '>' + esc(exact(dur)) + 's</span>') + '</span>' +
           '</button>' + (open ? logDetailHtml(item, info.title, ws) : '') + '</div>';
       }).join('');
 

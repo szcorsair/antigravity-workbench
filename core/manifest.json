@@ -61,8 +61,8 @@
       "bytes": 24861
     },
     "daemon/usage-analytics.mjs": {
-      "sha256": "e5944cbd82ea5aa370f217860e2c47b975196b2b7fbbba5b46da0e23c3e8cefa",
-      "bytes": 94106
+      "sha256": "2cf96e46add54b2dfd15a55a0cba9229fa8e152c1f127e8e1306927266808d7e",
+      "bytes": 94193
     },
     "family-config.json": {
       "sha256": "894ef1b4a24e56ab40bc1637d33fcc8cc80ecfa65ccc85ae2ef2f07d0fde04f2",
@@ -141,8 +141,8 @@
       "bytes": 257595
     },
     "runtime/69-usage-analytics.js": {
-      "sha256": "b7d429e1279810c3101b1401e4dee7d8cddfdefd7894548a5b257c361fd6f495",
-      "bytes": 124916
+      "sha256": "b7483e6f1c60e60981c8fa12136c47bd0b664a6f971eff7a2bc2723f4fa1c8cb",
+      "bytes": 125031
     },
     "runtime/70-prompt-suggestions.js": {
       "sha256": "d35eeef85dc1871a6f8cf37be2de3561a1b624d60eab67430813fa4374df626b",

@@ -146,6 +146,14 @@ test('canonicalModelFamily & detectModelFieldMismatch produce zero false positiv
     ['Gemini 4 Neon (XHigh)', 'gemini-4-neon', ''],
     ['Gemini 4 Neon (XHigh)', 'gemini-4-neon', 'gemini-4-neon-xhigh'],
     ['Gemini 4 Neon (Extra High)', 'gemini-4-neon', 'gemini-4-neon-xhigh'],
+    ['Gemini Neon (High)', 'gemini-4-neon', ''],
+    ['Gemini Neon (High)', 'gemini-4-neon', 'gemini-4-neon-high'],
+    ['Gemini Neon (XHigh)', 'gemini-4-neon', 'gemini-4-neon-xhigh'],
+    ['Gemini Carbon (High)', 'gemini-4-carbon', 'gemini-4-carbon-high'],
+    ['Gemini Helium (High)', 'gemini-4-helium', ''],
+    ['Gemini Helium (High)', 'gemini-4-helium', 'gemini-helium-high'],
+    ['Gemini Hydrogen (High)', 'gemini-4-hydrogen', 'gemini-4-hydrogen-high'],
+    ['Gemini Argon (Medium)', 'gemini-4-argon', 'gemini-4-argon-medium'],
     ['Gemini 4 Hydrogen (High)', 'gemini-4-hydrogen-tiered-high', 'gemini-4-hydrogen-tiered-high'],
     ['Gemini 3.8 Flash (High)', 'gemini-3.8-flash-n', ''],
     ['Claude Opus 5.5 (Medium)', 'claude-opus-5-5-medium', 'claude-opus-5-5-medium'],
@@ -858,9 +866,13 @@ test('resolveModelPricingUsd & estimateRequestCostUsd apply official USD rates, 
   // Newly added Gemini Helium, 3.5 Flash Lite, Orchestrator & OpenAI models
   assert.equal(canonicalModelFamily('Orchestrator (Neon)'), 'orchestrator-neon');
   assert.equal(canonicalModelFamily('Orchestrator (Carbon)'), 'orchestrator-carbon');
-  assert.equal(canonicalModelFamily('Gemini Helium (Extra High)'), 'gemini-helium');
-  assert.equal(canonicalModelFamily('gemini-helium-tiered-xhigh'), 'gemini-helium');
+  assert.equal(canonicalModelFamily('Gemini Neon (High)'), 'gemini-4-neon');
+  assert.equal(canonicalModelFamily('Gemini Carbon (High)'), 'gemini-4-carbon');
+  assert.equal(canonicalModelFamily('Gemini Helium (Extra High)'), 'gemini-4-helium');
+  assert.equal(canonicalModelFamily('gemini-helium-tiered-xhigh'), 'gemini-4-helium');
   assert.equal(canonicalModelFamily('GPT-6.3 Astra'), 'gpt-6-3-astra');
+  assert.equal(resolveModelPricingUsd('Gemini Neon (High)', onDec1).in, 3.0);
+  assert.equal(resolveModelPricingUsd('Gemini Carbon (High)', onDec1).in, 4.0);
 
   assert.deepEqual(resolveModelPricingUsd('gemini-4-helium', onDec1), {
     in: 1.5, cacheWrite: 1.5, cacheRead: 0.075, out: 7.5, provider: 'google', tier: 'standard'
