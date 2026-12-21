@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { loadConfig, rules } from '../family-server/src/config.mjs';
 import { openDb, prune } from '../family-server/src/db.mjs';
 import { createFamilyServer } from '../family-server/src/server.mjs';
-import { computeWeightedTokens, resolvePoolKey, rangeStart } from '../family-server/src/analytics.mjs';
+import { computeWeightedTokens, resolvePoolKey, rangeStart, windowBounds } from '../family-server/src/analytics.mjs';
 
 import { createCfAccessVerifier } from '../family-server/src/cf-access.mjs';
 
@@ -122,6 +122,30 @@ test('模型归组、加权、北京时间周一',()=>{
   assert.equal(rangeStart('week',Date.parse('2026-01-07T00:00Z')),Date.parse('2026-01-04T16:00Z'));
 });
 
+test('七档统计范围的北京时间起点、上一期与趋势窗口',()=>{
+  const now = Date.parse('2026-01-07T12:34:00Z');
+  const day = 24*hour;
+  const today = Date.parse('2026-01-06T16:00:00Z');
+  const firstHour = Date.parse('2026-01-06T13:00:00Z');
+  const cases = [
+    ['today',today,today-day,7],
+    ['week',today-2*day,today-9*day,7],
+    ['month',Date.parse('2025-12-31T16:00:00Z'),Date.parse('2025-11-30T16:00:00Z'),30],
+    ['24h',firstHour,firstHour-24*hour,7],
+    ['7d',today-6*day,today-13*day,7],
+    ['30d',today-29*day,today-59*day,30],
+    ['90d',today-89*day,today-179*day,90]
+  ];
+  for (const [range,start,previous,days] of cases) {
+    assert.equal(rangeStart(range,now),start,range);
+    assert.deepEqual(windowBounds(range,now),{start,previous,days,firstDay:today-(days-1)*day,firstHour},range);
+  }
+  for (const [date,previous] of [['2024-03-01T00:00:00+08:00','2024-02-01T00:00:00+08:00'],
+    ['2025-03-31T23:59:59+08:00','2025-02-01T00:00:00+08:00']]) {
+    assert.equal(windowBounds('month',Date.parse(date)).previous,Date.parse(previous));
+  }
+});
+
 test('白名单、待批幂等、队列容量、过期与 IP 限流',async t=>{
   const {db,member,enroll,api} = await fixture(t);
   const stranger = await enroll();
@@ -187,6 +211,7 @@ test('CSRF、管理页 CSP 与 Access 退出',async t=>{
   assert.doesNotMatch(html.body,/id="login"|password|<main hidden|<[^>]+\son\w+=/);
   for (const text of ['重新验证','location.reload()','当前邮箱无管理权限','身份校验服务暂时不可用'])
     assert.ok(html.body.includes(text));
+  assert.match(html.body,/\{today:'今天',week:'本周',month:'本月','24h':'24H','7d':'7D','30d':'30D','90d':'90D'\}/);
   assert.equal(html.headers['x-frame-options'],'DENY');
   assert.match(html.headers['content-security-policy'],/default-src 'self'/);
   assert.doesNotMatch(html.body,/alert\(1\)|innerHTML|example\.invalid/);
@@ -196,6 +221,15 @@ test('CSRF、管理页 CSP 与 Access 退出',async t=>{
   assert.ok(html.body.includes('<style nonce="'+script[1]+'">'));
   assert.doesNotMatch(html.body,/\sstyle\s*=|insertAdjacentHTML|document\.write/);
   assert.doesNotThrow(()=>new Function(script[2]));
+  const tokMatch = script[2].match(/const tok = ([^;]+);/);
+  assert.ok(tokMatch);
+  const fmtTok = new Function('return ('+tokMatch[1]+')')();
+  assert.equal(fmtTok(999),'999');
+  assert.equal(fmtTok(1500),'1.5k');
+  assert.equal(fmtTok(1500000),'1.50M');
+  assert.equal(fmtTok(1000000000),'1.00B');
+  assert.equal(fmtTok(2345000000),'2.35B');
+  assert.equal(fmtTok(1230000000000),'1.23T');
 });
 
 test('审批、Host 隔离、设备认证、整批白名单与独立高水位',async t=>{
@@ -297,7 +331,7 @@ test('零活动、专用设备免邮箱、多成员分摊及设备限流',async 
   const headers = {...auth,'X-Device-Id':'win'};
   assert.equal((await send({buckets:[{...bucket,estCostUsd:3}]},headers)).code,200);
   await send({email,buckets:[bucket]});
-  for (const range of ['today','week','30d']) {
+  for (const range of ['today','week','month','24h','7d','30d','90d']) {
     const {members} = (await api('overview?range='+range)).body;
     assert.deepEqual(members.map(m=>m.poolBreakdown.gemini.sharePct),[75,25]);
     assert.equal(members[0].devices[0].bySource.cli.calls,2);
@@ -519,9 +553,15 @@ test('人民币汇率换算、月订阅费分摊、配置校验与 CSV 新增两
   assert.equal(patched.body.config.usdCnyRate,7.5);
   assert.equal(patched.body.config.monthlyPlanCostCny,1800);
 
-  const expectedPeriod = {today:60,week:420,'30d':1800};
+  const expectedPeriod = {today:60,week:420,month:1800,'24h':60,'7d':420,'30d':1800,'90d':5400};
+  const expectedDays = {today:7,week:7,month:30,'24h':7,'7d':7,'30d':30,'90d':90};
   for (const [range,periodPlan] of Object.entries(expectedPeriod)) {
-    const data = (await api('overview?range='+range)).body;
+    const response = await api('overview?range='+range);
+    assert.equal(response.code,200,range);
+    const data = response.body;
+    assert.equal(data.range,range);
+    assert.equal(data.dailySeries.length,expectedDays[range]);
+    assert.equal((await api('export.csv?range='+range+'&source=all')).code,200,range);
     assert.equal(data.summary.usdCnyRate,7.5);
     assert.equal(data.summary.monthlyPlanCostCny,1800);
     assert.ok(Math.abs(data.summary.periodPlanCostCny - periodPlan) < 1e-9);
@@ -729,4 +769,258 @@ test('分类卡字段白名单、数量与时间边界', async t => {
     {ownConfig:{projectOrder:Array(513).fill('a')}},{ownConfig:{expandedProjectIds:Array(129).fill('a')}},
     {ownConfig:{hibernatedProjectIds:Array(257).fill('a')}},{ownConfig:{projectNames:[]}}])
     assert.equal((await sync(body)).code,400);
+});
+
+test('多设备滞后旧缓存回弹不误报，跌破低水位时 startMs 取最后正常低水位时间', async t => {
+  const {api,approve,quota} = await fixture(t);
+  await approve({canReportQuota:true});
+  const base = Math.floor(Date.now()/hour)*hour;
+  const clock = t.mock.method(Date,'now',()=>base+40*60000);
+  const resetAtMs = base+166*hour;
+
+  // claude 池：19.8% -> 旧缓存回弹 22.9% -> 回到 19.8% 零误报
+  assert.equal((await quota([
+    {poolKey:'claude',remainingPct:19.8,resetAtMs,observedAtMs:base+1*60000},
+    {poolKey:'claude',remainingPct:22.9,resetAtMs,observedAtMs:base+2*60000},
+    {poolKey:'claude',remainingPct:19.8,resetAtMs,observedAtMs:base+3*60000}
+  ])).code,200);
+
+  // gemini 池：89.3% -> 旧缓存回弹 92.7% -> 回到 89.3% 零误报
+  assert.equal((await quota([
+    {poolKey:'gemini',remainingPct:89.3,resetAtMs,observedAtMs:base+1*60000},
+    {poolKey:'gemini',remainingPct:92.7,resetAtMs,observedAtMs:base+2*60000},
+    {poolKey:'gemini',remainingPct:89.3,resetAtMs,observedAtMs:base+30*60000}
+  ])).code,200);
+
+  let poolsData = (await api('overview')).body.pools;
+  assert.equal(poolsData.claude.dropEvents.length,0);
+  assert.equal(poolsData.gemini.dropEvents.length,0);
+
+  // 随后真正跌破低水位到 85.3%，报出 4% 掉额且 startMs 为最后一次正常低水位（+30min）
+  clock.mock.mockImplementation(()=>base+45*60000);
+  assert.equal((await quota([
+    {poolKey:'gemini',remainingPct:85.3,resetAtMs,observedAtMs:base+35*60000}
+  ])).code,200);
+
+  poolsData = (await api('overview')).body.pools;
+  assert.equal(poolsData.claude.dropEvents.length,0);
+  assert.equal(poolsData.gemini.dropEvents.length,1);
+  const ev = poolsData.gemini.dropEvents[0];
+  assert.ok(Math.abs(ev.dropPct - 4) < 1e-9);
+  assert.equal(ev.startMs,base+30*60000);
+  assert.equal(ev.endMs,base+35*60000);
+});
+
+test('用量先上报、额度 2 分钟后才刷新下降，不误报 no_usage_reported 且费用归入本次掉额', async t => {
+  const {api,approve,quota,send} = await fixture(t);
+  await approve({canReportQuota:true});
+  const base = Math.floor(Date.now()/hour)*hour;
+  t.mock.method(Date,'now',()=>base+10*60000);
+  const start = base-2*hour;
+  const resetAtMs = start+168*hour;
+  const curBucket = new Date(base).toISOString().replace('.000Z','Z');
+  const oldBucket = new Date(start-2*hour).toISOString().replace('.000Z','Z');
+
+  // 写入上一周期标尺（1% = $1）
+  assert.equal((await send({email,buckets:[{...bucket,hourBucket:oldBucket,estCostUsd:50}]})).code,200);
+  assert.equal((await quota([
+    {poolKey:'gemini',remainingPct:50,resetAtMs:start,observedAtMs:start-1},
+    {poolKey:'gemini',remainingPct:89.3,resetAtMs,observedAtMs:base+1*60000}
+  ])).code,200);
+
+  // 用量先到达（$2），1 分钟后额度仍未刷新（89.3%），2 分钟后才降至 85.3%
+  assert.equal((await send({email,buckets:[{...bucket,hourBucket:curBucket,estCostUsd:2}]})).code,200);
+  assert.equal((await quota([
+    {poolKey:'gemini',remainingPct:89.3,resetAtMs,observedAtMs:base+2*60000},
+    {poolKey:'gemini',remainingPct:85.3,resetAtMs,observedAtMs:base+3*60000}
+  ])).code,200);
+
+  const drops = (await api('overview')).body.pools.gemini.dropEvents;
+  assert.equal(drops.length,1);
+  assert.equal(drops[0].reason,'under_reported_drop');
+  assert.ok(Math.abs(drops[0].reportedCostDeltaUsd - 2) < 1e-9);
+  assert.ok(Math.abs(drops[0].unattributedPct - 2) < 1e-9);
+  assert.equal(drops[0].startMs,base+2*60000);
+
+  // 若先前上报已足够解释（claude 池 $4 对应 4%），则零误报
+  assert.equal((await send({email,buckets:[{...bucket,model:'claude-sonnet-4.6',hourBucket:oldBucket,estCostUsd:50}]})).code,200);
+  assert.equal((await quota([
+    {poolKey:'claude',remainingPct:50,resetAtMs:start,observedAtMs:start-1},
+    {poolKey:'claude',remainingPct:89.3,resetAtMs,observedAtMs:base+1*60000}
+  ])).code,200);
+  assert.equal((await send({email,buckets:[{...bucket,model:'claude-sonnet-4.6',hourBucket:curBucket,estCostUsd:4}]})).code,200);
+  assert.equal((await quota([
+    {poolKey:'claude',remainingPct:89.3,resetAtMs,observedAtMs:base+2*60000},
+    {poolKey:'claude',remainingPct:85.3,resetAtMs,observedAtMs:base+3*60000}
+  ])).code,200);
+  assert.equal((await api('overview')).body.pools.claude.dropEvents.length,0);
+});
+
+test('跨设备先扣额宽限期内补报自动撤销，防同设备自冲抵、防重复抵扣、超宽限期不误撤', async t => {
+  assert.equal(rules.用量补报宽限分钟,15);
+  const {api,db,approve,enroll,quota,send} = await fixture(t);
+  await approve({canReportQuota:true});
+  await enroll({deviceId:'win'});
+  assert.equal((await api('pending/win/approve','POST',{isFamilyDedicated:true})).code,200);
+  const winAuth = {...auth,'X-Device-Id':'win'};
+
+  const base = Math.floor(Date.now()/hour)*hour;
+  const clock = t.mock.method(Date,'now',()=>base+5*60000);
+  const start = base-2*hour;
+  const resetAtMs = start+168*hour;
+  const curBucket = new Date(base).toISOString().replace('.000Z','Z');
+  const oldBucket = new Date(start-2*hour).toISOString().replace('.000Z','Z');
+
+  // 上一周期标尺：1% = $1
+  assert.equal((await send({email,buckets:[{...bucket,hourBucket:oldBucket,estCostUsd:50}]})).code,200);
+  assert.equal((await quota([
+    {poolKey:'gemini',remainingPct:50,resetAtMs:start,observedAtMs:start-1},
+    {poolKey:'gemini',remainingPct:90,resetAtMs,observedAtMs:base+1*60000},
+    {poolKey:'gemini',remainingPct:86,resetAtMs,observedAtMs:base+2*60000}
+  ])).code,200);
+
+  // 刚掉额时无用量，记为 no_usage_reported
+  let drops = (await api('overview')).body.pools.gemini.dropEvents;
+  assert.equal(drops.length,1);
+  assert.equal(drops[0].reason,'no_usage_reported');
+
+  // 同一设备（mac）后续补报少量用量，不得错误冲抵自己此前报出的掉额
+  assert.equal((await send({email,buckets:[{...bucket,hourBucket:curBucket,estCostUsd:1}]})).code,200);
+  drops = (await api('overview')).body.pools.gemini.dropEvents;
+  assert.equal(drops.length,1);
+  assert.equal(drops[0].reason,'no_usage_reported');
+  assert.equal(drops[0].reportedCostDeltaUsd,0);
+
+  // 宽限期内另一设备（win）先部分补报 $1，应下调未归因并更新为 under_reported_drop
+  clock.mock.mockImplementation(()=>base+6*60000);
+  assert.equal((await send({buckets:[{...bucket,hourBucket:curBucket,estCostUsd:1}]},winAuth)).code,200);
+  drops = (await api('overview')).body.pools.gemini.dropEvents;
+  assert.equal(drops.length,1);
+  assert.equal(drops[0].reason,'under_reported_drop');
+  assert.ok(Math.abs(drops[0].reportedCostDeltaUsd - 2) < 1e-9);
+  assert.ok(Math.abs(drops[0].unattributedPct - 2) < 1e-9);
+
+  // win 再补报至 $3（总累计 $4），自动撤销该 drop_event 并回填 end_ms 快照
+  clock.mock.mockImplementation(()=>base+7*60000);
+  assert.equal((await send({buckets:[{...bucket,hourBucket:curBucket,estCostUsd:3}]},winAuth)).code,200);
+  assert.equal((await api('overview')).body.pools.gemini.dropEvents.length,0);
+  const endSnap = db.prepare("SELECT reported_cost_usd FROM quota_snapshots WHERE pool_key='gemini' AND observed_at_ms=?")
+    .get(base+2*60000);
+  assert.ok(Math.abs(endSnap.reported_cost_usd - 4) < 1e-9);
+
+  // 随后再次无用量掉额到 82%，不得重复抵扣刚才已核销的 $4，应重新抓出 no_usage_reported
+  clock.mock.mockImplementation(()=>base+8*60000);
+  assert.equal((await quota([
+    {poolKey:'gemini',remainingPct:82,resetAtMs,observedAtMs:base+8*60000}
+  ])).code,200);
+  drops = (await api('overview')).body.pools.gemini.dropEvents;
+  assert.equal(drops.length,1);
+  assert.equal(drops[0].reason,'no_usage_reported');
+  assert.equal(drops[0].reportedCostDeltaUsd,0);
+  assert.ok(Math.abs(drops[0].dropPct - 4) < 1e-9);
+
+  // 超出宽限期（+16 min）后 win 再补报足够用量（新增 $4），不得误撤历史掉额
+  clock.mock.mockImplementation(()=>base+24*60000);
+  assert.equal((await send({buckets:[{...bucket,hourBucket:curBucket,estCostUsd:7}]},winAuth)).code,200);
+  drops = (await api('overview')).body.pools.gemini.dropEvents;
+  assert.equal(drops.length,1);
+  assert.equal(drops[0].reason,'no_usage_reported');
+});
+
+test('两连掉额按从早到晚核销，同一笔补报用量绝不被先后抵扣两次', async t => {
+  const {api,db,approve,enroll,quota,send} = await fixture(t);
+  await approve({canReportQuota:true});
+  await enroll({deviceId:'win'});
+  assert.equal((await api('pending/win/approve','POST',{isFamilyDedicated:true})).code,200);
+  const winAuth = {...auth,'X-Device-Id':'win'};
+
+  const base = Math.floor(Date.now()/hour)*hour;
+  const clock = t.mock.method(Date,'now',()=>base+5*60000);
+  const start = base-2*hour;
+  const resetAtMs = start+168*hour;
+  const curBucket = new Date(base).toISOString().replace('.000Z','Z');
+  const oldBucket = new Date(start-2*hour).toISOString().replace('.000Z','Z');
+
+  // 上一周期标尺：1% = $1
+  assert.equal((await send({email,buckets:[{...bucket,hourBucket:oldBucket,estCostUsd:50}]})).code,200);
+  // 第 0 分钟 90% -> 86%（#1），第 5 分钟 86% -> 82%（#2，真偷用）
+  assert.equal((await quota([
+    {poolKey:'gemini',remainingPct:50,resetAtMs:start,observedAtMs:start-1},
+    {poolKey:'gemini',remainingPct:90,resetAtMs,observedAtMs:base},
+    {poolKey:'gemini',remainingPct:86,resetAtMs,observedAtMs:base+1*60000},
+    {poolKey:'gemini',remainingPct:82,resetAtMs,observedAtMs:base+5*60000}
+  ])).code,200);
+  assert.equal((await api('overview')).body.pools.gemini.dropEvents.length,2);
+
+  // 第 6 分钟设备 B 补报 $4 -> 核销 #1，#2 必须保留且两处快照均回填至 $4
+  clock.mock.mockImplementation(()=>base+6*60000);
+  assert.equal((await send({buckets:[{...bucket,hourBucket:curBucket,estCostUsd:4}]},winAuth)).code,200);
+  let drops = (await api('overview')).body.pools.gemini.dropEvents;
+  assert.equal(drops.length,1);
+  assert.equal(drops[0].endMs,base+5*60000);
+  assert.equal(drops[0].reason,'no_usage_reported');
+  assert.ok(Math.abs(db.prepare("SELECT reported_cost_usd FROM quota_snapshots WHERE pool_key='gemini' AND observed_at_ms=?")
+    .get(base+1*60000).reported_cost_usd - 4) < 1e-9);
+  assert.ok(Math.abs(db.prepare("SELECT reported_cost_usd FROM quota_snapshots WHERE pool_key='gemini' AND observed_at_ms=?")
+    .get(base+5*60000).reported_cost_usd - 4) < 1e-9);
+
+  // 第 7 分钟设备 B 例行重报同一批用量（无新增）-> #2 依然保留，绝不被重复抵扣
+  clock.mock.mockImplementation(()=>base+7*60000);
+  assert.equal((await send({buckets:[{...bucket,hourBucket:curBucket,estCostUsd:4}]},winAuth)).code,200);
+  drops = (await api('overview')).body.pools.gemini.dropEvents;
+  assert.equal(drops.length,1);
+  assert.equal(drops[0].endMs,base+5*60000);
+  assert.equal(drops[0].reason,'no_usage_reported');
+});
+
+test('超额补报只吸收本事件对应金额，保留余量给后续尚未扣额的正常消耗', async t => {
+  const {api,db,approve,enroll,quota,send} = await fixture(t);
+  await approve({canReportQuota:true});
+  await enroll({deviceId:'win'});
+  assert.equal((await api('pending/win/approve','POST',{isFamilyDedicated:true})).code,200);
+  const winAuth = {...auth,'X-Device-Id':'win'};
+
+  const base = Math.floor(Date.now()/hour)*hour;
+  const clock = t.mock.method(Date,'now',()=>base+2*60000);
+  const start = base-2*hour;
+  const resetAtMs = start+168*hour;
+  const curBucket = new Date(base).toISOString().replace('.000Z','Z');
+  const oldBucket = new Date(start-2*hour).toISOString().replace('.000Z','Z');
+
+  // 上一周期标尺：1% = $1
+  assert.equal((await send({email,buckets:[{...bucket,hourBucket:oldBucket,estCostUsd:50}]})).code,200);
+  // 第 0 分钟设备 A 报掉额 2%（90% -> 88%，#1）
+  assert.equal((await quota([
+    {poolKey:'gemini',remainingPct:50,resetAtMs:start,observedAtMs:start-1},
+    {poolKey:'gemini',remainingPct:90,resetAtMs,observedAtMs:base},
+    {poolKey:'gemini',remainingPct:88,resetAtMs,observedAtMs:base+1*60000}
+  ])).code,200);
+  assert.equal((await api('overview')).body.pools.gemini.dropEvents.length,1);
+
+  // 第 2 分钟设备 B 补报 $5（$2 补 #1，$3 是刚跑完尚未扣额的新消耗）-> #1 撤销且快照仅回填 $2
+  assert.equal((await send({buckets:[{...bucket,hourBucket:curBucket,estCostUsd:5}]},winAuth)).code,200);
+  assert.equal((await api('overview')).body.pools.gemini.dropEvents.length,0);
+  const snap1 = db.prepare("SELECT reported_cost_usd, reported_weighted_tok, reported_calls FROM quota_snapshots WHERE pool_key='gemini' AND observed_at_ms=?")
+    .get(base+1*60000);
+  assert.ok(Math.abs(snap1.reported_cost_usd - 2) < 1e-9);
+  assert.equal(snap1.reported_weighted_tok,Math.round(computeWeightedTokens(bucket)*0.4));
+  assert.equal(snap1.reported_calls,Math.round(bucket.calls*0.4));
+
+  // 第 4 分钟额度再降 3%（88% -> 85%，无新上报）-> 剩余 $3 正好覆盖，0 误报
+  clock.mock.mockImplementation(()=>base+4*60000);
+  assert.equal((await quota([
+    {poolKey:'gemini',remainingPct:85,resetAtMs,observedAtMs:base+4*60000}
+  ])).code,200);
+  assert.equal((await api('overview')).body.pools.gemini.dropEvents.length,0);
+
+  // 紧接着再无用量掉 3%（85% -> 82%）-> 精准抓出 no_usage_reported
+  clock.mock.mockImplementation(()=>base+6*60000);
+  assert.equal((await quota([
+    {poolKey:'gemini',remainingPct:82,resetAtMs,observedAtMs:base+6*60000}
+  ])).code,200);
+  const drops = (await api('overview')).body.pools.gemini.dropEvents;
+  assert.equal(drops.length,1);
+  assert.equal(drops[0].reason,'no_usage_reported');
+  assert.ok(Math.abs(drops[0].dropPct - 3) < 1e-9);
+  assert.equal(drops[0].reportedCostDeltaUsd,0);
 });

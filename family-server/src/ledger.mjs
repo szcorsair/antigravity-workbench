@@ -1,3 +1,4 @@
+import { rules } from './config.mjs';
 import { settings, devices, members } from './db.mjs';
 import { buildOverview, windowBounds, pools, poolCard, detectDrop, tolerance, cycleMs, effectiveRowCostUsd } from './analytics.mjs';
 
@@ -7,6 +8,20 @@ function priorRate(db, pool, start) {
     WHERE pool_key=? AND reset_at_ms BETWEEN ? AND ? ORDER BY observed_at_ms DESC LIMIT 1`)
     .get(pool, start - tolerance, start + tolerance);
   return row?.used && row.cost > 0 ? row.cost / row.used : null;
+}
+
+function cycleUsage(db, poolKey, start, untilMs) {
+  let cost = 0, weighted = 0, calls = 0;
+  const usageRows = db.prepare(`SELECT hour_bucket hourBucket, model, in_tok inTok, cache_write cacheWrite,
+    cache_read cacheRead, out_tok outTok, est_cost_usd costUsd, weighted_tok weightedTok, calls
+    FROM usage_hourly WHERE pool_key=? AND hour_bucket>=? AND hour_bucket<=? AND hour_bucket<?`)
+    .all(poolKey, iso(start), iso(untilMs), iso(start + cycleMs));
+  for (const u of usageRows) {
+    cost += effectiveRowCostUsd(u, Date.parse(u.hourBucket));
+    weighted += u.weightedTok;
+    calls += u.calls;
+  }
+  return { cost, weighted, calls };
 }
 
 export function recordSnapshot(db, snapshot, device, now, config) {
@@ -19,29 +34,70 @@ export function recordSnapshot(db, snapshot, device, now, config) {
   const start = anchor?.cycle_start_ms ?? (resetAtMs ? resetAtMs - cycleMs : 0);
   const cycle = anchor?.cycle_key ?? poolKey + ':' + resetAtMs;
   const prev = db.prepare(`SELECT * FROM quota_snapshots WHERE pool_key=? AND cycle_key=?
-    ORDER BY observed_at_ms DESC LIMIT 1`).get(poolKey, cycle);
+    ORDER BY observed_at_ms DESC, id DESC LIMIT 1`).get(poolKey, cycle);
   // 迟到或重试的快照不能倒推已经确认的掉额区间。
   if (prev && observedAtMs <= prev.observed_at_ms) return;
-  let cost = 0, weighted = 0, calls = 0;
-  if (resetAtMs) {
-    const usageRows = db.prepare(`SELECT hour_bucket hourBucket, model, in_tok inTok, cache_write cacheWrite,
-      cache_read cacheRead, out_tok outTok, est_cost_usd costUsd, weighted_tok weightedTok, calls
-      FROM usage_hourly WHERE pool_key=? AND hour_bucket>=? AND hour_bucket<=? AND hour_bucket<?`)
-      .all(poolKey, iso(start), iso(observedAtMs), iso(start + cycleMs));
-    for (const u of usageRows) {
-      cost += effectiveRowCostUsd(u, Date.parse(u.hourBucket));
-      weighted += u.weightedTok;
-      calls += u.calls;
-    }
-  }
+  // 用历史最低剩余水位过滤滞后设备旧缓存回弹，同最低水位取首次快照以归集先于额度刷新的用量。
+  const baseline = resetAtMs ? db.prepare(`SELECT * FROM quota_snapshots WHERE pool_key=? AND cycle_key=?
+    ORDER BY remaining_pct ASC, observed_at_ms ASC, id ASC LIMIT 1`).get(poolKey, cycle) : null;
+  const startSnap = baseline ? db.prepare(`SELECT observed_at_ms FROM quota_snapshots
+    WHERE pool_key=? AND cycle_key=? AND remaining_pct <= ? ORDER BY observed_at_ms DESC, id DESC LIMIT 1`)
+    .get(poolKey, cycle, baseline.remaining_pct) : null;
+  const { cost, weighted, calls } = resetAtMs ? cycleUsage(db, poolKey, start, observedAtMs) : { cost: 0, weighted: 0, calls: 0 };
   db.prepare(`INSERT INTO quota_snapshots(pool_key,cycle_key,cycle_start_ms,reset_at_ms,remaining_pct,used_pct,
     reported_cost_usd,reported_weighted_tok,reported_calls,observed_at_ms,device_id,remaining_5h_pct,reset_5h_at_ms)
     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`)
     .run(poolKey, cycle, start, resetAtMs, remainingPct, 100-remainingPct, cost, weighted, calls, observedAtMs, device, remaining5hPct, reset5hAtMs);
   if (!resetAtMs) return;
-  const event = detectDrop(prev, {...snapshot, cost, weighted}, priorRate(db,poolKey,start), config);
+  const event = detectDrop(baseline, {...snapshot, cost, weighted}, priorRate(db,poolKey,start), config);
   if (event) db.prepare('INSERT INTO drop_events VALUES(NULL,?,?,?,?,?,?,?,?,?,?)')
-    .run(poolKey,cycle,prev.observed_at_ms,observedAtMs,event.drop,event.cost,event.weighted,event.unattributed,event.reason,now);
+    .run(poolKey,cycle,startSnap?.observed_at_ms ?? baseline.observed_at_ms,observedAtMs,event.drop,event.cost,event.weighted,event.unattributed,event.reason,now);
+}
+
+export function reconcileRecentDrops(db, poolKey, reportDeviceId, now, config) {
+  const graceMs = (rules.用量补报宽限分钟 ?? 15) * 60000;
+  const events = db.prepare(`SELECT * FROM drop_events WHERE pool_key=? AND end_ms >= ?
+    ORDER BY end_ms ASC, id ASC`).all(poolKey, now - graceMs);
+  for (const event of events) {
+    const endSnap = db.prepare(`SELECT * FROM quota_snapshots WHERE pool_key=? AND cycle_key=? AND observed_at_ms=?
+      ORDER BY id DESC LIMIT 1`).get(poolKey, event.cycle_key, event.end_ms);
+    // 同一设备自己后续新上报的用量属于后续活动，不得错误冲抵自己此前报出的掉额。
+    if (!endSnap || endSnap.device_id === reportDeviceId) continue;
+    const baseline = db.prepare(`SELECT * FROM quota_snapshots WHERE pool_key=? AND cycle_key=? AND observed_at_ms <= ?
+      ORDER BY remaining_pct ASC, observed_at_ms ASC, id ASC LIMIT 1`).get(poolKey, event.cycle_key, event.start_ms);
+    if (!baseline) continue;
+    const { cost, weighted, calls } = cycleUsage(db, poolKey, baseline.cycle_start_ms, Math.max(now, endSnap.observed_at_ms));
+    if (cost <= endSnap.reported_cost_usd && weighted <= endSnap.reported_weighted_tok) continue;
+    const prior = priorRate(db, poolKey, baseline.cycle_start_ms);
+    const next = detectDrop(baseline, { remainingPct: endSnap.remaining_pct, cost, weighted }, prior, config);
+    let fillCost = cost, fillWeighted = weighted, fillCalls = calls;
+    if (!next) {
+      db.prepare('DELETE FROM drop_events WHERE id=?').run(event.id);
+      if (prior > 0) {
+        // 撤销掉额时最多按 drop_pct * prior 吸收本事件用量，保留超出部分给后续未扣额消耗。
+        const deltaCost = Math.max(0, cost - baseline.reported_cost_usd);
+        const absorbedDeltaCost = Math.min(deltaCost, event.drop_pct * prior);
+        const ratio = deltaCost > 0 ? Math.min(1, absorbedDeltaCost / deltaCost) : 1;
+        fillCost = baseline.reported_cost_usd + absorbedDeltaCost;
+        fillWeighted = baseline.reported_weighted_tok + Math.round(Math.max(0, weighted - baseline.reported_weighted_tok) * ratio);
+        fillCalls = Math.max(endSnap.reported_calls, baseline.reported_calls + Math.round(Math.max(0, calls - baseline.reported_calls) * ratio));
+      }
+    } else if (next.unattributed < event.unattributed_pct - 1e-9 || next.reason !== event.reason
+      || next.cost > event.reported_cost_delta_usd + 1e-9 || next.weighted > event.reported_weighted_delta) {
+      db.prepare(`UPDATE drop_events SET reported_cost_delta_usd=?, reported_weighted_delta=?,
+        unattributed_pct=?, reason=? WHERE id=?`)
+        .run(next.cost, next.weighted, next.unattributed, next.reason, event.id);
+    } else {
+      continue;
+    }
+    // 将已用于核销的累计用量回填到 end_ms 及之后的同周期快照，防止后续无用量掉额重复抵扣。
+    db.prepare(`UPDATE quota_snapshots SET
+      reported_cost_usd=MAX(reported_cost_usd, ?),
+      reported_weighted_tok=MAX(reported_weighted_tok, ?),
+      reported_calls=MAX(reported_calls, ?)
+      WHERE pool_key=? AND cycle_key=? AND observed_at_ms >= ?`)
+      .run(fillCost, fillWeighted, fillCalls, poolKey, event.cycle_key, event.end_ms);
+  }
 }
 
 export function overview(db, range, now, source='all') {

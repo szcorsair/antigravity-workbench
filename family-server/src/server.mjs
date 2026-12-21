@@ -3,8 +3,8 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { defaults, hostName, rules } from './config.mjs';
 import { CfAccessError, createCfAccessVerifier } from './cf-access.mjs';
 import { devices, members, prune, settings, transaction, upsertUsage } from './db.mjs';
-import { computeWeightedTokens, cycleMs, effectiveRowCostUsd, pools, resolvePoolKey, tolerance } from './analytics.mjs';
-import { overview, recordSnapshot } from './ledger.mjs';
+import { computeWeightedTokens, cycleMs, effectiveRowCostUsd, pools, ranges, resolvePoolKey, tolerance } from './analytics.mjs';
+import { overview, reconcileRecentDrops, recordSnapshot } from './ledger.mjs';
 import { page } from './ui.mjs';
 
 const hour = 3600000;
@@ -228,13 +228,18 @@ function report(db,req,b,quota,ip,country,now,limit) {
       for (const s of b.snapshots.sort((a,b) => a.observedAtMs-b.observedAtMs)) recordSnapshot(db,s,id,now,config);
     } else {
       const stmt = db.prepare(upsertUsage);
+      const poolsSeen = new Set();
       for (const row of b.buckets) {
+        const poolKey = resolvePoolKey(row.model);
         const estCostUsd = row.estCostUsd === 0
           ? effectiveRowCostUsd({ ...row, costUsd: row.estCostUsd }, Date.parse(row.hourBucket))
           : row.estCostUsd;
-        stmt.run(id,row.source,row.hourBucket,row.model,resolvePoolKey(row.model),
+        stmt.run(id,row.source,row.hourBucket,row.model,poolKey,
           ...counters.map(k => row[k]),estCostUsd,computeWeightedTokens(row),now);
+        poolsSeen.add(poolKey);
       }
+      const config = settings(db);
+      for (const poolKey of poolsSeen) reconcileRecentDrops(db, poolKey, id, now, config);
     }
     db.prepare('UPDATE devices SET last_seen_ms=?,last_ip=?,ip_country=? WHERE device_id=?').run(now,ip,country,id);
   });
@@ -247,7 +252,7 @@ function manage(db,method,path,b,now,url) {
   if (method === 'GET') {
     if (path === 'overview' || path === 'export.csv') {
       const range = url.searchParams.get('range') ?? 'today';
-      check(['today','week','30d'].includes(range));
+      check(ranges.includes(range));
       const source = url.searchParams.get('source') ?? 'all';
       check(source === 'all' || sources.includes(source));
       return {...ok,...overview(db,range,now,source)};

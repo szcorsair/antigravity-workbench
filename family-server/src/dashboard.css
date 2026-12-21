@@ -18,6 +18,7 @@ header,.head{justify-content:space-between}header{padding:20px 0;gap:14px}header
 #sync.stale:before{background:var(--accent)}
 #refresh,#theme{font-size:18px;line-height:20px}#interval{font-size:12px;padding:6px}
 nav{padding:3px;border-radius:10px;background:var(--track);gap:2px}
+.filters,.filters nav{min-width:0;max-width:100%}
 nav button,.plain{background:none;border:0;padding:5px 10px;color:var(--dim)}
 .active{background:var(--paper);color:var(--ink);box-shadow:0 1px 4px #20161114;font-weight:600}
 .badge{border-radius:16px;background:#bb233f;color:white;padding:1px 6px;margin-left:5px;font-size:11px}
@@ -60,6 +61,7 @@ form b{width:100%;overflow-wrap:anywhere}label{font-size:12px;color:var(--dim);f
 label input,label select{width:100%;color:var(--ink);font-size:14px}label:has(select),label:has(input[type=email]){flex-basis:100%}
 label input[type=checkbox]{width:auto;accent-color:var(--accent)}
 @media(max-width:1480px){article{padding:14px}}
-@media(max-width:1180px){header>.filters{order:3;width:100%}#cards{grid-template-columns:repeat(2,minmax(0,1fr))}.content{grid-template-columns:1fr}aside{grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}}
+@media(max-width:1360px){header>.filters{order:3;width:100%}}
+@media(max-width:1180px){#cards{grid-template-columns:repeat(2,minmax(0,1fr))}.content{grid-template-columns:1fr}aside{grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}}
 @media(max-width:760px){aside,#cards{grid-template-columns:1fr}header{gap:10px}.row,nav{gap:4px}header button,nav button{padding-inline:8px}.filters{justify-content:space-between}article{padding:16px}.big{font-size:36px}dialog{padding:14px}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}

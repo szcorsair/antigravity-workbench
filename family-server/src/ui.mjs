@@ -43,10 +43,10 @@ function dashboard() {
   const pct = v => v == null ? '—' : Number(v.toFixed(1))+'%';
   const money = v => '$'+v.toFixed(2);
   const cny = v => '¥'+v.toFixed(2);
-  const tok = n => n>=1e6 ? (n/1e6).toFixed(2)+'M' : n>=1000 ? (n/1000).toFixed(1)+'k' : String(n);
+  const tok = n => n>=1e12 ? (n/1e12).toFixed(2)+'T' : n>=1e9 ? (n/1e9).toFixed(2)+'B' : n>=1e6 ? (n/1e6).toFixed(2)+'M' : n>=1000 ? (n/1000).toFixed(1)+'k' : String(n);
   const names = {gemini:'Gemini',claude:'Claude'};
   const sourceNames = {all:'全部',desktop:'桌面',ide:'IDE',cli:'CLI'};
-  const ranges = {today:'今日',week:'本周','30d':'近 30 天'};
+  const ranges = {today:'今天',week:'本周',month:'本月','24h':'24H','7d':'7D','30d':'30D','90d':'90D'};
   const tabs = ['待批准设备','家庭白名单','已登记设备','价格与阈值'];
   const colors = ['#E85A3C','#5087DA','#28A38D','#9970D7','#E2A33E','#D36692','#5AA6BD','#96A34D'];
   const color = m => colors[m.colorIndex%colors.length];
@@ -167,7 +167,7 @@ function dashboard() {
     const planNote = s.periodPlanCostCny != null
       ? ' · 本期订阅 '+cny(s.periodPlanCostCny)+'（月费 ¥'+Number(s.monthlyPlanCostCny.toFixed(2))+(s.valueMultiple != null ? '，约 '+s.valueMultiple.toFixed(1)+'× 零售价' : '')+'）'
       : ' · 未设月费（管理 → 价格与阈值可配置）';
-    card(ranges[range]+'家庭总用量',times.length?'最近重置 '+countdown(Math.min(...times)):'',box('',total,badge),
+    card(ranges[range]+(/^\d/.test(ranges[range])?' ':'')+'家庭总用量',times.length?'最近重置 '+countdown(Math.min(...times)):'',box('',total,badge),
       s.calls.toLocaleString()+' 轮 · 参考 '+money(s.costUsd)+'（约 '+cny(s.costCny)+'）'+planNote);
     const alerts = [];
     if (s.totalDropEvents) alerts.push('未归因 '+pct(s.totalUnattributedPct)+' · '+s.totalDropEvents+' 次');
@@ -289,7 +289,7 @@ function dashboard() {
         bottom -= height;
         const rect = svg('rect',{x:x+step*.14,y:bottom,width:step*.72,height,rx:1.5,fill:color(m)});
         const rate = data.summary.usdCnyRate || 7.2;
-        rect.append(svg('title',{},[label,m.displayName,pct(part.sharePct),part.tokens+' Tokens',money(part.costUsd)+' / '+cny(part.costUsd*rate)].join(' · ')));
+        rect.append(svg('title',{},[label,m.displayName,pct(part.sharePct),tok(part.tokens)+' Tokens',money(part.costUsd)+' / '+cny(part.costUsd*rate)].join(' · ')));
         plot.append(rect);
       }
     });

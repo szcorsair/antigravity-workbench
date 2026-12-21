@@ -1,7 +1,10 @@
 import { defaults, rules } from './config.mjs';
 
 export const pools = ['gemini', 'claude'];
+export const ranges = ['today','week','month','24h','7d','30d','90d'];
 const day = 86400000;
+const hour = 3600000;
+const offset = rules.统计时区偏移小时 * hour;
 export const cycleMs = rules.额度周期天数 * day;
 export const tolerance = rules.重置时间容差分钟 * 60000;
 
@@ -16,9 +19,9 @@ export function computeWeightedTokens({ inTok, cacheWrite, cacheRead, outTok }) 
 }
 
 export function rangeStart(range, now) {
-  const offset = rules.统计时区偏移小时 * 3600000;
+  if (range === '24h') return Math.floor(now / hour) * hour - 23 * hour;
   const local = new Date(now + offset);
-  const days = { today: 0, week: (local.getUTCDay() + 6) % 7, '30d': 29 };
+  const days = {today:0,week:(local.getUTCDay()+6)%7,month:local.getUTCDate()-1,'7d':6,'30d':29,'90d':89};
   return local.setUTCHours(0,0,0,0) - offset - days[range] * day;
 }
 
@@ -49,8 +52,6 @@ export function poolCard(snapshot, prior, events, config) {
     priorCostPer1Pct: prior, dropEvents: events };
 }
 
-const hour = 3600000;
-const offset = rules.统计时区偏移小时 * hour;
 const sources = ['desktop','ide','cli'];
 const percent = (n,d) => d ? n / d * 100 : 0;
 const cacheHit = t => percent(t.cacheRead,Math.max(1,t.inTok+t.cacheRead+t.cacheWrite));
@@ -99,9 +100,10 @@ export function effectiveRowCostUsd(row, ms = Date.parse(row.hourBucket)) {
 export function windowBounds(range,now) {
   const start = rangeStart(range,now);
   const today = rangeStart('today',now);
-  const days = range === '30d' ? 30 : 7;
-  return {start,previous:start-(range==='today'?1:days)*day,days,firstDay:today-(days-1)*day,
-    firstHour:Math.floor(now/hour)*hour-23*hour};
+  const days = range === '90d' ? 90 : ['month','30d'].includes(range) ? 30 : 7;
+  const previousDays = {today:1,'24h':1,week:7,'7d':7,'30d':30,'90d':90};
+  const previous = range === 'month' ? rangeStart('month',start-day) : start-previousDays[range]*day;
+  return {start,previous,days,firstDay:today-(days-1)*day,firstHour:rangeStart('24h',now)};
 }
 
 function series(length) {
@@ -123,9 +125,8 @@ function finish({totalTokens,totalCostUsd,parts},label) {
 export function buildOverview({range,source,now,bounds,cards,members,devices,rows,pendingCount,config=defaults}) {
   const usdCnyRate = config?.usdCnyRate > 0 ? config.usdCnyRate : 7.2;
   const monthlyPlanCostCny = config?.monthlyPlanCostCny > 0 ? config.monthlyPlanCostCny : 0;
-  const periodPlanCostCny = monthlyPlanCostCny > 0
-    ? (range === '30d' ? monthlyPlanCostCny : range === 'week' ? monthlyPlanCostCny * 7 / 30 : monthlyPlanCostCny / 30)
-    : null;
+  const planDays = {today:1,'24h':1,week:7,'7d':7,month:30,'30d':30,'90d':90};
+  const periodPlanCostCny = monthlyPlanCostCny > 0 ? monthlyPlanCostCny * planDays[range] / 30 : null;
   const all = breakdown(), models = new Map(), byDevice = new Map();
   const hours = series(24), days = series(bounds.days);
   const approved = devices.filter(d=>!d.revokedAtMs);
