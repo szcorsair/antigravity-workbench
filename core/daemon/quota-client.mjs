@@ -12,6 +12,7 @@
  *   `contextWindowUsage.tokenGroups` is unavailable, returns `null` so SQLite fallback takes over.
  */
 import fs from 'node:fs';
+import { createHash } from 'node:crypto';
 import fsp from 'node:fs/promises';
 import http from 'node:http';
 import net from 'node:net';
@@ -27,6 +28,15 @@ const CONV_SERVICE_PREFIX = '/product.v1.ConversationService/';
 const LS_BINARY_RE =
   /(?:^|[\\/])language_server(?:\.native)?(?:_(?:linux|macos|darwin|windows|win32)(?:_(?:x64|arm64))?)?(?:\.exe)?(?:\s|$)/i;
 const GUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const RC_CID_RE = /^rc~[a-zA-Z0-9._:-]+~[a-zA-Z0-9._~:-]+$/;
+export function isValidConversationId(id) {
+  return typeof id === 'string' && id.length <= 200 && !id.includes('..') && (GUID_RE.test(id) || RC_CID_RE.test(id));
+}
+
+export function normalizeConversationId(id) {
+  return isValidConversationId(id) ? (GUID_RE.test(id) ? id.toLowerCase() : id) : null;
+}
+
 const FIVE_HOURS_MS = 5 * 60 * 60 * 1000;
 const ONE_WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_RPC_BYTES = 16 * 1024 * 1024;
@@ -1101,6 +1111,17 @@ export function createQuotaClient({
   const hostContextPending = new Map();
   const MAX_HOST_CONTEXT_CACHE = 12;
 
+  const hostMetricsCache = new Map();
+  const hostMetricsFailedAt = new Map();
+  const hostMetricsPending = new Map();
+
+  // 远程会话缓存：最多 12 条，活跃 2 秒、空闲 3.5 秒、失败退避 8 秒。
+  function setHostMetricsEntry(map, cid, value) {
+    map.delete(cid);
+    map.set(cid, value);
+    if (map.size > 12) map.delete(map.keys().next().value);
+  }
+
   let cachedConversations = null;
   let conversationsFetchedAt = 0;
   let conversationsPending = null;
@@ -1323,15 +1344,15 @@ export function createQuotaClient({
   }
 
   async function fetchHostContextComposition(conversationId, { sig = '', force = false } = {}) {
-    if (typeof conversationId !== 'string' || !GUID_RE.test(conversationId)) return null;
-    const cid = conversationId.toLowerCase();
+    const cid = normalizeConversationId(conversationId);
+    if (!cid) return null;
     const now = nowFn();
     const cached = hostContextCache.get(cid);
     if (!force && cached && cached.sig === sig && now - cached.at < hostContextTtlMs) {
       return cached.value;
     }
     if (hostContextPending.has(cid)) return hostContextPending.get(cid);
-    const failedAt = hostContextFailedAt.get(cid) || 0;
+    const failedAt = hostContextFailedAt.get(cid) ?? -Infinity;
     if (!force && !cached && now - failedAt < 15000) return null;
 
     const task = (async () => {
@@ -1371,8 +1392,137 @@ export function createQuotaClient({
   }
 
   function getCachedHostContext(conversationId) {
-    if (typeof conversationId !== 'string') return null;
-    return hostContextCache.get(conversationId.toLowerCase())?.value || null;
+    return hostContextCache.get(normalizeConversationId(conversationId))?.value || null;
+  }
+
+  async function fetchHostConversationMetrics(conversationId, { force = false } = {}) {
+    const cid = normalizeConversationId(conversationId);
+    if (!cid) return null;
+    const cached = hostMetricsCache.get(cid);
+    const now = nowFn();
+    if (cached) setHostMetricsEntry(hostMetricsCache, cid, cached);
+    if (!force && cached && now - cached.at < (cached.value.active ? 2000 : 3500)) return cached.value;
+    if (hostMetricsPending.has(cid)) return hostMetricsPending.get(cid);
+    if (!force && !cached && hostMetricsFailedAt.has(cid) && now - hostMetricsFailedAt.get(cid) < 8000) return null;
+
+    const task = (async () => {
+      let server = await discover(false);
+      if (!server) return cached?.value ?? null;
+      const probe = () => streamFrameFn(server, 'StreamAgentStateUpdates', {
+        conversationId: cid,
+        initialStepsPageBounds: { startIndex: -12 },
+        initialGeneratorMetadatasPageBounds: { startIndex: -1 },
+        trajectoryVerbosity: 1,
+        disableRehydration: true
+      }, { timeoutMs: 6000 });
+      let frame;
+      try {
+        frame = await probe();
+      } catch (err) {
+        if (!invalidateIfEndpointLost(server, err)) throw err;
+        server = await discover(true);
+        if (!server) return cached?.value ?? null;
+        try {
+          frame = await probe();
+        } catch (err) {
+          invalidateIfEndpointLost(server, err);
+          throw err;
+        }
+      }
+      const update = frame?.update ?? frame;
+      const trajectoryUpdate = update?.mainTrajectoryUpdate;
+      const stepUpdate = trajectoryUpdate?.stepsUpdate;
+      const gmUpdate = trajectoryUpdate?.generatorMetadatasUpdate;
+      const hostContext = parseHostContextUsage(frame);
+      const runStatus = update?.status;
+      const totalSteps = safeTokenCount(stepUpdate?.totalLength) ?? cached?.value.totalSteps ?? 0;
+      const gmCountFromCtx = hostContext?.generatorMetadataIndex != null ? hostContext.generatorMetadataIndex + 1 : null;
+      const totalGm = Math.max(
+        safeTokenCount(gmUpdate?.totalLength) ?? 0,
+        gmCountFromCtx ?? 0,
+        safeTokenCount(gmUpdate?.totalLength) == null && gmCountFromCtx == null ? (cached?.value.totalGm ?? 0) : 0
+      );
+      const tailSteps = Array.isArray(stepUpdate?.steps) ? stepUpdate.steps : [];
+      const tailIndices = stepUpdate?.indices ?? tailSteps.map((_, i) => totalSteps - tailSteps.length + i);
+      const active = runStatus === 'CASCADE_RUN_STATUS_RUNNING';
+      const probeSig = createHash('sha256').update(JSON.stringify([runStatus, totalSteps, totalGm, hostContext, tailIndices, tailSteps])).digest('hex');
+      const prev = cached?.value;
+      if (cached?.complete && cached.probeSig === probeSig && prev.generatorMetadata.length === totalGm &&
+          prev.steps.length === totalSteps && prev.steps.filter(Boolean).length === totalSteps && prev.generatorMetadata.filter(Boolean).length === totalGm) {
+        return prev;
+      }
+
+      let fullTrajectory;
+      let fallbackAttempted = false;
+      let complete = true;
+      async function fallback() {
+        if (!fallbackAttempted) {
+          fallbackAttempted = true;
+          try {
+            const response = await rpcFn(server, 'GetCascadeTrajectory', { cascadeId: cid, trajectoryVerbosity: 1 }, { timeoutMs: 8000 });
+            fullTrajectory = response?.trajectory;
+          } catch (err) {
+            invalidateIfEndpointLost(server, err);
+          }
+        }
+        return fullTrajectory;
+      }
+
+      async function paginate(method, field, offsetKey, total, previous, overlap, maxPages, extra = {}) {
+        if (total === 0) return [];
+        const prior = previous ?? [];
+        const firstMissing = prior.findIndex((item) => !item);
+        let offset = total < prior.length ? 0 : Math.max(0, Math.min(firstMissing < 0 ? prior.length : firstMissing, prior.length - overlap));
+        const items = prior.slice(0, offset);
+        for (let page = 0; page < maxPages && offset < total; page++) {
+          try {
+            const response = await rpcFn(server, method, { cascadeId: cid, [offsetKey]: offset, ...extra }, { timeoutMs: 8000 });
+            const batch = response?.[field];
+            if (!Array.isArray(batch) || batch.length === 0) break;
+            items.push(...batch.slice(0, total - offset));
+            offset = items.length;
+          } catch (err) {
+            invalidateIfEndpointLost(server, err);
+            break;
+          }
+        }
+        if (items.length === total) return items;
+        const full = (await fallback())?.[field];
+        if (Array.isArray(full) && full.length >= total) return full.slice(0, total);
+        complete = false;
+        if (Array.isArray(full) && full.length > items.length) items.push(...full.slice(items.length, total));
+        if (total >= prior.length) {
+          for (let i = items.length; i < prior.length; i++) items[i] = prior[i];
+        }
+        return items;
+      }
+
+      const generatorMetadata = await paginate('GetCascadeTrajectoryGeneratorMetadata', 'generatorMetadata',
+        'generatorMetadataOffset', totalGm, prev?.generatorMetadata, 1, 25);
+      const steps = await paginate('GetCascadeTrajectorySteps', 'steps', 'stepOffset', totalSteps, prev?.steps, 6, 30, { trajectoryVerbosity: 2 });
+      for (let i = 0; i < tailSteps.length; i++) {
+        const idx = Number(tailIndices[i]);
+        if (Number.isInteger(idx) && idx >= 0 && idx < totalSteps && !steps[idx]) steps[idx] = tailSteps[i];
+      }
+      if (!hostContext && !generatorMetadata.some(Boolean) && !steps.some(Boolean)) return null;
+      const sig = createHash('sha256').update(JSON.stringify([probeSig, generatorMetadata, steps])).digest('hex');
+      const value = { cid, sig, runStatus, totalSteps, totalGm, hostContext, generatorMetadata, steps, active };
+      if (hostMetricsPending.get(cid) === task) {
+        setHostMetricsEntry(hostMetricsCache, cid, { value, probeSig, complete, at: nowFn() });
+        hostMetricsFailedAt.delete(cid);
+      }
+      return value;
+    })().catch(() => cached?.value ?? null).then((value) => {
+      if (hostMetricsPending.get(cid) === task) {
+        if (!value) setHostMetricsEntry(hostMetricsFailedAt, cid, nowFn());
+        else if (cached && value === cached.value) setHostMetricsEntry(hostMetricsCache, cid, { ...cached, at: nowFn() });
+      }
+      return value;
+    }).finally(() => {
+      if (hostMetricsPending.get(cid) === task) hostMetricsPending.delete(cid);
+    });
+    setHostMetricsEntry(hostMetricsPending, cid, task);
+    return task;
   }
 
   async function listConversations({ force = false, maxPages = 4, includeArchived = false } = {}) {
@@ -1466,6 +1616,9 @@ export function createQuotaClient({
     hostContextCache.clear();
     hostContextFailedAt.clear();
     hostContextPending.clear();
+    hostMetricsCache.clear();
+    hostMetricsFailedAt.clear();
+    hostMetricsPending.clear();
     cachedConversations = null;
     conversationsFetchedAt = 0;
     conversationsPending = null;
@@ -1478,6 +1631,7 @@ export function createQuotaClient({
     refreshQuota,
     getCachedQuota,
     fetchHostContextComposition,
+    fetchHostConversationMetrics,
     getCachedHostContext,
     listConversations,
     stop

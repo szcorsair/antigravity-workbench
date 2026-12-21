@@ -21,6 +21,13 @@ import {
 import { ROOT_DIR } from './paths.mjs';
 import { createCdpRelaunchController } from './cdp-relaunch.mjs';
 
+const isLocalUuid = (id) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
+
+export function isSupportedCascadeId(id) {
+  return typeof id === 'string' && id.length <= 200 && !id.includes('..') &&
+    (isLocalUuid(id) || /^rc~[a-zA-Z0-9._:-]+~[a-zA-Z0-9._~:-]+$/.test(id));
+}
+
 export const ALLOWED_EXTERNAL_LINKS = Object.freeze({
   github: 'https://github.com/nkjDSLcvanv/antigravity-codex-theme',
   feedback: 'https://x.com/shehxuhxjx66088/status/2124698149742883293?a=EQtEZD2AMCGaj9bBRIo&s=20'
@@ -769,7 +776,7 @@ export function createCdpManager({
           const out = [];
           const pushId = (val) => {
             const s = String(val || '').trim();
-            if (/^[0-9a-f-]{36}$/i.test(s) && !out.includes(s)) out.push(s);
+            if (isSupportedCascadeId(s) && !out.includes(s)) out.push(s);
           };
           if (Array.isArray(raw)) {
             for (const item of raw) pushId(item);
@@ -927,15 +934,15 @@ export function createCdpManager({
                 const out = [];
                 const add = (id) => {
                   const s = String(id || '').trim();
-                  if (/^[0-9a-f-]{36}$/i.test(s) && !out.includes(s)) out.push(s);
+                  if (s.length <= 200 && !s.includes('..') && (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s) || /^rc~[a-zA-Z0-9._:-]+~[a-zA-Z0-9._~:-]+$/.test(s)) && !out.includes(s)) out.push(s);
                 };
                 if (window.__ag_watched_cascade_id) add(window.__ag_watched_cascade_id);
                 document.querySelectorAll('[data-testid="conversation-view"]').forEach((el) => {
                   add(el.getAttribute('data-cascade-id') || el.getAttribute('data-quotable-pane-cascade-id'));
                 });
-                const m = window.location.pathname.match(/\\/c\\/([0-9a-f-]{36})/i);
+                const m = window.location.pathname.match(/\\/c\\/([^/?#]+)/i);
                 if (m) {
-                  add(m[1]);
+                  try { add(decodeURIComponent(m[1])); } catch {}
                 } else if (!document.querySelector('[data-testid="home-greeting"]')) {
                   const el = document.querySelector('[data-testid=conversation-row-sidebar][data-selected=true]');
                   if (el) add(el.getAttribute('data-cascade-id'));
@@ -964,7 +971,7 @@ export function createCdpManager({
           }
           const quotaSig = `${baseQuota.source}:${baseQuota.fetchedAtMs || 0}:${baseQuota.pools?.gemini?.['5h']?.remainingPct ?? ''}:${baseQuota.pools?.claude?.['5h']?.remainingPct ?? ''}`;
 
-          if (activeCascadeIds.length === 0 || !hasSqlite()) {
+          if (activeCascadeIds.length === 0) {
             const quotaOnlySig = `quota-only@${quotaSig}`;
             if (force || forceQuota || quotaOnlySig !== lastQuotaOnlySig) {
               lastQuotaOnlySig = quotaOnlySig;
@@ -976,9 +983,9 @@ export function createCdpManager({
           lastQuotaOnlySig = '';
           for (const cid of activeCascadeIds) {
             const prev = pushedSessions.get(cid) || { hash: '', pendingActive: false, model: '' };
-            let rawSig = getDbSignature(cid, endpoint.conversationsDir);
+            let rawSig = hasSqlite() && isLocalUuid(cid) ? getDbSignature(cid, endpoint.conversationsDir) : null;
             let remoteSource = null;
-            if (!rawSig && activeConfig.modules?.sshRemote === true) {
+            if (!rawSig && activeConfig.modules?.sshRemote === true && isLocalUuid(cid)) {
               remoteSource = sshRemoteCtrl.getRemoteMetricsSource(cid, {
                 sshHosts: activeConfig.sshHosts,
                 force
@@ -987,7 +994,27 @@ export function createCdpManager({
                 rawSig = remoteSource.sig;
               }
             }
-            rawSig = rawSig || 'empty';
+            if (!rawSig) {
+              const lsData = typeof metricsReader.buildLsConversationMetrics === 'function'
+                ? await quotaClient?.fetchHostConversationMetrics?.(cid, { force })
+                : null;
+              const sessionKey = `${cid}@ls:${lsData?.sig ?? 'empty'}|lim:${activeConfig.manualContextLimit || 0}:${activeConfig.fallbackContextLimit || 256000}|q:${quotaSig}`;
+              if (!force && !forceQuota && sessionKey === prev.hash) continue;
+              const scopedQuota = prev.model ? quotaClient?.getCachedQuota?.(prev.model) ?? baseQuota : baseQuota;
+              const payload = lsData
+                ? metricsReader.buildLsConversationMetrics(cid, lsData, { quota: scopedQuota })
+                : buildQuotaOnlySnapshot(scopedQuota);
+              if (!lsData) {
+                payload.cid = cid;
+                payload.cascadeId = cid;
+                if (payload.session) payload.session.id = cid;
+              }
+              const activeModel = payload.session?.model || '';
+              if (activeModel) payload.quota = quotaClient?.getCachedQuota?.(activeModel) ?? scopedQuota;
+              await pushSnapshotToPage(payload);
+              pushedSessions.set(cid, { hash: sessionKey, pendingActive: Boolean(lsData?.active || (payload.status?.pendingKind && payload.status.pendingKind !== 'idle')), model: activeModel });
+              continue;
+            }
             const isRemote = Boolean(remoteSource?.sig && typeof remoteSource.openDb === 'function');
             const lsSig = prev.pendingActive && !isRemote ? getLsLogSig(endpoint.lsLogFile) : '';
 

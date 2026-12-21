@@ -1832,3 +1832,41 @@ for (const control of ['fg-stage-exit-split-button', 'rc-status-pill']) {
     );
   });
 }
+
+test('Remote device route and DOM IDs select the correct telemetry snapshot', () => {
+  const cid = 'rc~Instance-1~Native.ID:42';
+  const sideCid = 'rc~Instance-2~Native.ID:43';
+  const dom = buildComposerDom();
+  dom.cid = cid;
+  dom.convView.setAttribute('data-cascade-id', cid);
+  const sideContent = new FakeElement('DIV', { attrs: { 'data-testid': 'side-question-tab-content' } });
+  sideContent.appendChild(new FakeElement('DIV', {
+    attrs: { 'data-testid': 'side-question-tab-conversation', 'data-cascade-id': sideCid }
+  }));
+  dom.body.appendChild(sideContent);
+  const toolbar = new FakeElement('DIV', { attrs: { 'data-testid': 'cascade-system-message-toolbar' } });
+  const row = new FakeElement('DIV');
+  row.appendChild(new FakeElement('BUTTON', { textContent: 'Copy' }));
+  toolbar.appendChild(row);
+  toolbar.__reactFiber$test = {
+    memoizedProps: {
+      showThumbsUpDown: true,
+      steps: [{ metadata: { sourceTrajectoryStepInfo: { stepIndex: 12, metadataIndex: 3 } } }]
+    }
+  };
+  dom.convView.appendChild(toolbar);
+  const env = mountTelemetryBundle(dom);
+  env.win.location.pathname = '/c/' + encodeURIComponent(cid);
+  assert.deepEqual(Array.from(env.win.__ag_get_watched_cascade_ids()), [cid, sideCid]);
+  env.win.__ag_render_metrics(makeUnifiedSnapshot(cid));
+  const text = env.doc.getElementById('ag-live-metrics-pill').querySelector('.ag-live-metrics-text');
+  assert.match(text.innerHTML, /145\.1/);
+  assert.match(text.innerHTML, /589\.5K/);
+  assert.match(text.innerHTML, /78%/);
+  assert.match(row.firstElementChild.innerHTML, /145\.1 tok\/s/);
+  assert.match(row.firstElementChild.innerHTML, /589\.5K tok/);
+  env.win.location.pathname = '/';
+  assert.deepEqual(Array.from(env.win.__ag_get_watched_cascade_ids()), [cid, sideCid]);
+  dom.convView.setAttribute('data-cascade-id', 'rc~Instance~..invalid');
+  assert.deepEqual(Array.from(env.win.__ag_get_watched_cascade_ids()), [sideCid]);
+});

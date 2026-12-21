@@ -334,7 +334,7 @@ ${engineCode}
 })(${serializedBoot});`;
 }
 
-export function createBundleController({ safeMode = false, cliChannel = null, hasSqlite = false, cliOpts = {} } = {}) {
+export function createBundleController({ safeMode = false, cliChannel = null, hasSqlite = false, hasLsMetrics = false, cliOpts = {} } = {}) {
   let cachedBundleSig = '';
   let cachedInjectScript = '';
   let cachedSidecarI18nScript = '';
@@ -353,10 +353,10 @@ export function createBundleController({ safeMode = false, cliChannel = null, ha
     modules: {
       theme: true,
       i18n: true,
-      metrics: Boolean(hasSqlite),
-      topbarCapsules: Boolean(hasSqlite),
-      bottomStatusBar: Boolean(hasSqlite),
-      turnMetrics: Boolean(hasSqlite),
+      metrics: Boolean(hasSqlite || hasLsMetrics),
+      topbarCapsules: Boolean(hasSqlite || hasLsMetrics),
+      bottomStatusBar: Boolean(hasSqlite || hasLsMetrics),
+      turnMetrics: Boolean(hasSqlite || hasLsMetrics),
       projectOrganizer: true,
       usageAnalytics: true,
       sshRemote: false,
@@ -391,7 +391,7 @@ export function createBundleController({ safeMode = false, cliChannel = null, ha
       coreFiles.map(getFileMtimeSig).join('|') +
       '|' +
       userFiles.map(getFileMtimeSig).join('|') +
-      `|safe:${safeMode}|cli:${cliChannel || ''}|sqlite:${hasSqlite}`;
+      `|safe:${safeMode}|cli:${cliChannel || ''}|sqlite:${hasSqlite}|lsMetrics:${hasLsMetrics}`;
 
     if (!force && sig === cachedBundleSig && cachedInjectScript) {
       return false;
@@ -461,13 +461,13 @@ export function createBundleController({ safeMode = false, cliChannel = null, ha
     const hasGuardsFile = fs.existsSync(path.join(RUNTIME_DIR, '10-guards.js'));
     if (!hasThemeFiles) modules.theme = false;
     if (!hasI18nFiles) modules.i18n = false;
-    if (!hasSqlite || !hasMetricsFiles) {
+    if ((!hasSqlite && !hasLsMetrics) || !hasMetricsFiles) {
       modules.metrics = false;
       modules.topbarCapsules = false;
       modules.bottomStatusBar = false;
       modules.turnMetrics = false;
-      modules.sshRemote = false;
     }
+    if (!hasSqlite || !hasMetricsFiles) modules.sshRemote = false;
     if (!hasPromptSuggestFiles) modules.promptSuggestions = false;
     if (!hasProjectOrganizerFiles) modules.projectOrganizer = false;
     if (!hasUsageAnalyticsFiles) modules.usageAnalytics = false;

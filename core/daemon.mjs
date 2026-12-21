@@ -60,6 +60,7 @@ const bundleCtrl = createBundleController({
   safeMode: cliOpts.safeMode,
   cliChannel: cliOpts.cliChannel,
   hasSqlite: Boolean(DatabaseSync && sqliteMetricsMod),
+  hasLsMetrics: Boolean(sqliteMetricsMod && quotaClientMod),
   cliOpts
 });
 

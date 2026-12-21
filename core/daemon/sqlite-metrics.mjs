@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   parseGenMetadataRow,
+  formatDisplayModelName,
   parseCheckpointStepInfo,
   extractStepStartMs,
   extractStepTimingMs,
@@ -64,6 +65,165 @@ function buildHostContextSig(hostContext) {
 function buildQuotaSig(quota) {
   if (!quota || typeof quota !== 'object') return 'none';
   return `${quota.source || 'unavailable'}:${quota.fetchedAtMs || 0}:${quota.activePoolKey || ''}`;
+}
+
+const LS_STEP_TYPES = { USER_INPUT: 14, PLANNER_RESPONSE: 15, ERROR_MESSAGE: 17, CHECKPOINT: 23, SYSTEM_MESSAGE: 101 };
+const LS_STEP_STATUSES = { PENDING: 1, RUNNING: 2, DONE: 3, ERROR: 7, WAITING: 8, GENERATING: 9, QUEUED: 11 };
+
+function lsStepType(step) {
+  const type = step?.type;
+  const numeric = Number(type);
+  return LS_STEP_TYPES[String(type).replace(/^CORTEX_STEP_TYPE_/, '')] ??
+    (Object.values(LS_STEP_TYPES).includes(numeric) ? numeric : 132);
+}
+
+function lsStepStatus(step) {
+  return LS_STEP_STATUSES[String(step?.status).replace(/^CORTEX_STEP_STATUS_/, '')] ?? Number(step?.status);
+}
+
+function lsDuration(value) {
+  const seconds = typeof value === 'string' && /^-?\d+(?:\.\d+)?s$/.test(value)
+    ? Number(value.slice(0, -1))
+    : Number(value?.seconds ?? 0) + Number(value?.nanos ?? 0) / 1e9;
+  return Number.isFinite(seconds) ? Math.max(0, seconds) : 0;
+}
+
+function lsTime(value) {
+  const ms = typeof value === 'string' ? Date.parse(value) : lsDuration(value) * 1000;
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+function lsElapsed(start, end) {
+  const a = lsTime(start);
+  const b = lsTime(end);
+  return a > 0 && b >= a ? (b - a) / 1000 : 0;
+}
+
+function lsTokens(value) {
+  const n = Number(value);
+  return Number.isSafeInteger(n) && n >= 0 ? n : 0;
+}
+
+function lsModelName(...values) {
+  return formatDisplayModelName(values.find((value) => typeof value === 'string' && value.trim() &&
+    !/^(?:MODEL(?:_|$)|UNSPECIFIED$|UNKNOWN$|\d+$)/i.test(value.trim())));
+}
+
+function lsErrorMessage(error) {
+  return typeof error === 'string' ? error : error?.message || error?.errorMessage || '';
+}
+
+function lsGenerationItem(item, idx) {
+  const chat = item.chatModel ?? {};
+  const usage = chat.usage ?? {};
+  const inTok = lsTokens(usage.inputTokens);
+  const thinkTok = lsTokens(usage.thinkingOutputTokens);
+  const respTok = lsTokens(usage.responseOutputTokens);
+  const outTok = usage.outputTokens != null ? lsTokens(usage.outputTokens) : thinkTok + respTok;
+  const cacheRead = lsTokens(usage.cacheReadTokens);
+  const cacheWrite = lsTokens(usage.cacheWriteTokens);
+  const context = chat.chatStartMetadata?.contextWindowMetadata;
+  const indices = Array.isArray(item.stepIndices) ? item.stepIndices.map(Number).filter(Number.isSafeInteger) : [];
+  const ttft = lsDuration(chat.timeToFirstToken);
+  const stream = lsDuration(chat.streamingDuration);
+  const modelDisplayRaw = chat.modelDisplayName || '';
+  const modelIdRaw = chat.responseModel || chat.model || '';
+  const plannerModelRaw = item.plannerConfig?.modelName || '';
+  const error = chat.error || item.error;
+  return {
+    idx, inTok, outTok, cacheRead, cacheWrite, ctx: inTok + cacheRead + cacheWrite,
+    estimatedCtxUsed: context?.estimatedTokensUsed == null ? null : lsTokens(context.estimatedTokensUsed),
+    maxCtx: lsTokens(context?.maxContextTokens),
+    maxStepIdx: indices.length ? Math.max(...indices) : -1,
+    modelName: lsModelName(modelDisplayRaw, chat.responseModel, plannerModelRaw, chat.model),
+    modelDisplayRaw, modelIdRaw, plannerModelRaw, thinkTok, respTok,
+    hasUsage: ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'thinkingOutputTokens', 'responseOutputTokens'].some((key) => usage[key] != null),
+    hasThinking: usage.thinkingOutputTokens != null, hasResponse: usage.responseOutputTokens != null,
+    ttft, stream, totDur: ttft + stream, errCode: error ? 1 : 0, errMsg: lsErrorMessage(error)
+  };
+}
+
+export function parseLsGeneratorMetadataItems(generatorMetadata = [], steps = []) {
+  const items = generatorMetadata.flatMap((item, idx) => item ? [lsGenerationItem(item, idx)] : []);
+  if (items.some((item) => item.ctx > 0 || item.outTok > 0)) return items;
+  const derived = steps.flatMap((step, idx) => {
+    const meta = step?.metadata;
+    if (lsStepType(step) !== 15 || !meta?.modelUsage) return [];
+    const ttft = lsElapsed(meta.createdAt, meta.viewableAt);
+    const stream = lsElapsed(meta.viewableAt, meta.finishedGeneratingAt ?? meta.completedAt);
+    const item = lsGenerationItem({
+      stepIndices: [idx],
+      chatModel: {
+        usage: meta.modelUsage,
+        modelDisplayName: meta.generatorModel,
+        timeToFirstToken: { seconds: ttft },
+        streamingDuration: { seconds: stream }
+      }
+    }, idx);
+    return item.ctx > 0 || item.outTok > 0 ? [item] : [];
+  });
+  return derived.length ? derived : items;
+}
+
+export function parseLsStepsSummary(steps = [], runStatus) {
+  const userStepIdxs = [];
+  const stepCounts = {};
+  const intervals = [];
+  let lastCheckpoint = -1;
+  let compactSummaryKb = 0;
+  let compactionCount = 0;
+  let lastModelStep = -1;
+  let pendingStepIdx = -1;
+  let pendingKind = 'idle';
+  let pendingStartedAtMs = 0;
+  let lastErrorMsg = '';
+  let totalStepsCount = 0;
+  let compacting = false;
+  steps.forEach((step, idx) => {
+    if (!step) return;
+    totalStepsCount++;
+    const type = lsStepType(step);
+    const status = lsStepStatus(step);
+    const meta = step.metadata ?? {};
+    stepCounts[type] = (stepCounts[type] || 0) + 1;
+    if (type === 14) {
+      userStepIdxs.push(idx);
+      lastErrorMsg = '';
+    }
+    if (type === 15) lastModelStep = idx;
+    if (type === 23 && status === 3) {
+      compactionCount++;
+      lastCheckpoint = idx;
+      const summary = step.checkpoint?.summary;
+      compactSummaryKb = typeof summary === 'string' ? Number((Buffer.byteLength(summary) / 1024).toFixed(1)) : 0;
+    }
+    if (type === 132) {
+      const start = lsTime(meta.createdAt ?? meta.startedAt);
+      const end = lsTime(meta.completedAt);
+      if (start > 0 && end >= start) intervals.push([start, end]);
+    }
+    if (type !== 14 && [1, 2, 8, 9, 11].includes(status)) {
+      if (type === 23) compacting = true;
+      if (pendingKind !== 'compact' || type === 23) {
+        pendingKind = type === 23 ? 'compact' : type === 15 ? 'llm' : 'tool';
+        pendingStepIdx = idx;
+        pendingStartedAtMs = lsTime(meta.startedAt ?? meta.createdAt);
+      }
+    }
+    if (status === 7 || type === 17) {
+      const message = lsErrorMessage(step.errorDetails) || '步骤执行失败';
+      if (!isCancelText(message)) lastErrorMsg = message;
+    } else if (type === 15 && status === 3) lastErrorMsg = '';
+  });
+  if (runStatus === 'CASCADE_RUN_STATUS_RUNNING' && pendingKind === 'idle') pendingKind = 'llm';
+  if (pendingKind !== 'idle') lastErrorMsg = '';
+  const compactedPending = lastCheckpoint >= 0 && lastCheckpoint > lastModelStep;
+  return {
+    userStepIdxs, stepCounts, totalStepsCount, compactionCount, compacting, compactedPending,
+    compactSummaryKb: compactedPending ? compactSummaryKb : 0,
+    toolDurationMs: unionIntervalMs(intervals),
+    status: { pendingKind, pendingStepIdx, pendingStartedAtMs, lastErrorMsg, totalSteps: totalStepsCount }
+  };
 }
 
 export function createMetricsReader({ getDatabaseSync, getConfig }) {
@@ -624,5 +784,33 @@ export function createMetricsReader({ getDatabaseSync, getConfig }) {
     }
   }
 
-  return { parseConversationMetrics };
+  function buildLsConversationMetrics(cascadeId, lsData, extraOpts = {}) {
+    const cfg = getConfig() || {};
+    const quota = extraOpts.quota ?? null;
+    const manualLim = cfg.manualContextLimit || 0;
+    const fallbackLim = cfg.fallbackContextLimit || 256000;
+    const sig = `${lsData.sig}|lim:${manualLim}:${fallbackLim}|q:${buildQuotaSig(quota)}`;
+    const cacheKey = `ls://${cascadeId}`;
+    const cached = metricsCache.get(cacheKey);
+    if (cached?.sig === sig) return cached.payload;
+    const allItems = parseLsGeneratorMetadataItems(lsData.generatorMetadata, lsData.steps);
+    const validItems = allItems.filter((item) => item.ctx > 0 || item.outTok > 0);
+    const summary = parseLsStepsSummary(lsData.steps, lsData.runStatus);
+    summary.totalStepsCount = lsData.totalSteps ?? summary.totalStepsCount;
+    summary.status.totalSteps = summary.totalStepsCount;
+    summary.status.totalGenerations = lsData.totalGm ?? validItems.length;
+    if (summary.status.pendingKind === 'idle' && !summary.status.lastErrorMsg) {
+      const last = allItems.at(-1);
+      if (last?.errMsg && !isCancelText(last.errMsg)) summary.status.lastErrorMsg = last.errMsg;
+    }
+    const payload = buildUnifiedTelemetrySnapshot({
+      cid: cascadeId, sig, updatedAtMs: extraOpts.nowMs ?? Date.now(),
+      ...summary, validItems, allItems, manualLim, fallbackLim,
+      todayTotal: null, monthTotal: null, hostContext: lsData.hostContext, quota
+    });
+    setMetricsCache(cacheKey, { sig, payload });
+    return payload;
+  }
+
+  return { parseConversationMetrics, buildLsConversationMetrics };
 }

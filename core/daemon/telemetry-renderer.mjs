@@ -193,12 +193,12 @@ export function buildStepBuckets(rawCounts = {}) {
 export function buildComposition({ hostContext = null, latestGen = null, contextUsed = 0, contextLimit = 0 } = {}) {
   const safeLimit = Math.max(0, Number(contextLimit) || 0);
 
-  if (hostContext && Array.isArray(hostContext.groups) && hostContext.groups.length > 0) {
+  if (hostContext && Number.isFinite(hostContext.usedTokens) && hostContext.maxTokens > 0) {
     const used = Math.max(0, Number(hostContext.usedTokens) || Number(contextUsed) || 0);
     const max = Math.max(0, Number(hostContext.maxTokens) || safeLimit);
     const items = [];
     let accounted = 0;
-    for (const grp of hostContext.groups) {
+    for (const grp of hostContext.groups ?? []) {
       const tokens = Math.max(0, Number(grp?.tokens) || 0);
       if (tokens <= 0) continue;
       accounted += tokens;
@@ -617,7 +617,7 @@ export function buildUnifiedTelemetrySnapshot({
   status = null
 } = {}) {
   const valid = Array.isArray(validItems) ? validItems : [];
-  if (valid.length === 0) {
+  if (valid.length === 0 && !(Number.isFinite(hostContext?.usedTokens) && hostContext.usedTokens >= 0 && hostContext.maxTokens > 0)) {
     const empty = buildQuotaOnlySnapshot(quota, updatedAtMs);
     empty.cid = cid;
     empty.cascadeId = cid;
@@ -626,7 +626,7 @@ export function buildUnifiedTelemetrySnapshot({
     return empty;
   }
 
-  const last = valid[valid.length - 1];
+  const last = valid[valid.length - 1] || {};
   let nativeContextLimit = last.maxCtx > 0 ? last.maxCtx : 0;
   if (!nativeContextLimit) {
     for (let i = valid.length - 1; i >= 0; i--) {

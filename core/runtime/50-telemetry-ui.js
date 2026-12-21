@@ -44,6 +44,10 @@
 
   const __agSkipTelemetryFrame = typeof IS_SWARM_PLUGIN_FRAME !== 'undefined' && IS_SWARM_PLUGIN_FRAME;
   const AG_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const AG_RC_CID_RE = /^rc~[a-zA-Z0-9._:-]+~[a-zA-Z0-9._~:-]+$/;
+  function isSupportedCascadeId(id) {
+    return typeof id === 'string' && id.length <= 200 && !id.includes('..') && (AG_UUID_RE.test(id) || AG_RC_CID_RE.test(id));
+  }
   const AG_HOVER_DEBOUNCE_MS = 250;
   const AG_CARD_WARM_WINDOW_MS = 350;
   const AG_CARD_LEAVE_GRACE_MS = 120;
@@ -1975,15 +1979,15 @@
       const mRoute = pathStr.match(/^\/c\/([^/?#]+)/i);
       if (mRoute) {
         const id = decodeURIComponent(mRoute[1]);
-        if (/^[0-9a-zA-Z_-]{8,}$/.test(id) || /^rc~[\w.:-]+~[\w.:~-]+$/.test(id)) return id;
+        if (isSupportedCascadeId(id)) return id;
       }
       const mainView = document.querySelector('[data-testid="conversation-view"][data-cascade-id]');
       const viewCid = mainView ? String(mainView.getAttribute('data-cascade-id') || '').trim() : '';
-      if (AG_UUID_RE.test(viewCid)) return viewCid;
+      if (isSupportedCascadeId(viewCid)) return viewCid;
       if (!document.querySelector('[data-testid="home-greeting"]')) {
         const selRow = document.querySelector('[data-testid="conversation-row-sidebar"][data-selected="true"]');
         const selCid = selRow ? selRow.getAttribute('data-cascade-id') || '' : '';
-        if (selCid) return selCid;
+        if (isSupportedCascadeId(selCid)) return selCid;
       }
     } catch (e) {}
     return '';
@@ -1994,7 +1998,7 @@
       if (!sideContent) return '';
       const convEl = sideContent.querySelector('[data-testid="side-question-tab-conversation"][data-cascade-id]');
       const attrCid = convEl ? String(convEl.getAttribute('data-cascade-id') || '').trim() : '';
-      if (AG_UUID_RE.test(attrCid)) return attrCid;
+      if (isSupportedCascadeId(attrCid)) return attrCid;
     } catch (e) {}
     return '';
   }
@@ -2003,7 +2007,7 @@
     try {
       const convView = box && box.closest ? box.closest('[data-testid="conversation-view"]') : null;
       const attrCid = convView ? String(convView.getAttribute('data-cascade-id') || '').trim() : '';
-      return AG_UUID_RE.test(attrCid) ? attrCid : '';
+      return isSupportedCascadeId(attrCid) ? attrCid : '';
     } catch (e) {
       return '';
     }
@@ -2086,7 +2090,7 @@
     const out = [];
     const add = (id) => {
       const s = String(id || '').trim();
-      if (AG_UUID_RE.test(s) && !out.includes(s)) out.push(s);
+      if (isSupportedCascadeId(s) && !out.includes(s)) out.push(s);
     };
     add(extractCascadeId());
     try {
@@ -3039,7 +3043,7 @@
         }
       }
       const fiberCid = iEcProps && iEcProps.cascadeId ? String(iEcProps.cascadeId).trim() : '';
-      const resolvedCid = AG_UUID_RE.test(domCid) ? domCid : fiberCid;
+      const resolvedCid = isSupportedCascadeId(domCid) ? domCid : fiberCid;
       if (!resolvedCid && maxStep < 0 && maxMeta < 0) return null;
       return {
         cascadeId: resolvedCid,
