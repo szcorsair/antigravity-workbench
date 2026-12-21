@@ -10,14 +10,14 @@ export function page(nonce) {
 <div class="row"><span class="logo">A</span><h1>Antigravity 家庭组</h1><small id="sync"></small>
 <select id="interval" aria-label="自动刷新"><option value="30">30s</option><option value="60">60s</option><option value="0">手动</option></select>
 <button id="refresh" title="刷新">↻</button></div>
-<div class="row filters"><nav id="range" aria-label="统计范围"></nav><nav id="source" aria-label="来源"></nav></div>
+<div class="row filters"><nav id="range" aria-label="统计范围"></nav><nav id="source" aria-label="来源"></nav><select id="device" aria-label="设备筛选"></select></div>
 <div class="row"><a id="export" download>导出 CSV</a><button id="theme" aria-label="切换主题"></button>
 <button id="admin" class="primary">家庭组管理</button><a id="logout" class="plain" href="/cdn-cgi/access/logout">退出</a></div>
-</header><div id="cards"></div><div class="content">
-<section><div class="head"><h2>成员配额与已上报用量</h2><small>点击成员展开设备明细</small></div>
+</header><div id="deviceBanner" hidden></div><div id="cards"></div><div class="content">
+<section><div class="head"><h2 id="rankingTitle">成员配额与已上报用量</h2><nav id="rankMode" aria-label="排行方式"></nav></div>
 <div id="ranking"></div><div id="events"></div></section>
 <aside><section><div class="head"><h2 id="chartTitle"></h2><nav id="period"></nav></div><div id="chart"></div></section>
-<section><div class="head"><h2>模型使用占比</h2><small>内置参考定价 · $/1M In/Out/Cache</small></div><div id="models"></div></section></aside></div>
+<section><div class="head"><h2>模型使用占比</h2><small id="modelScope"></small></div><div id="models"></div></section></aside></div>
 <footer>隐私承诺：客户端仅只读扫描本地 SQLite 数值元数据，绝不上传 Prompt、代码、文件路径或 Google 凭据。</footer>
 </main>
 <dialog aria-label="家庭组管理"><div class="head"><h1>家庭组管理</h1><button id="close" aria-label="关闭">✕</button></div>
@@ -51,7 +51,7 @@ function dashboard() {
   const colors = ['#E85A3C','#5087DA','#28A38D','#9970D7','#E2A33E','#D36692','#5AA6BD','#96A34D'];
   const color = m => colors[m.colorIndex%colors.length];
   const expanded = new Set();
-  let range='today',source='all',period='hour',tab=0,generation=0,timer,drawerVersion=0;
+  let range='today',source='all',device='all',rankMode='member',period='hour',tab=0,generation=0,timer,drawerVersion=0;
   function theme(value) {
     document.documentElement.dataset.theme = value;
     $('#theme').textContent = value==='dark'?'☀':'☾';
@@ -88,9 +88,9 @@ function dashboard() {
     const message = {401:'CF 验证会话已过期',403:'当前邮箱无管理权限',503:'身份校验服务暂时不可用'}[response.status];
     if (message) throw Object.assign(new Error(message),{authStatus:response.status});
     const data = await response.json();
-    if (!response.ok) throw new Error(({rate_limited:'尝试次数过多，请稍后再试',
+    if (!response.ok) throw Object.assign(new Error(({rate_limited:'尝试次数过多，请稍后再试',
       member_has_devices:'该成员仍有关联设备，请先转移设备',email_exists:'邮箱已登记',
-      invalid_request:'请检查输入内容'})[data.error] || '请求未完成，请刷新重试');
+      invalid_request:'请检查输入内容'})[data.error] || '请求未完成，请刷新重试'),{status:response.status});
     return data;
   }
   function run(fn) {
@@ -135,7 +135,21 @@ function dashboard() {
     return minutes>=1440 ? Math.floor(minutes/1440)+'天'+Math.floor(minutes%1440/60)+'时'
       : (minutes>=60?Math.floor(minutes/60)+'时':'')+minutes%60+'分';
   }
-  function cards({summary:s,pools}) {
+  const status = d => d.revokedAtMs?'已撤销':d.online?'在线':'离线';
+  const platform = d => [d.platform,d.arch,d.maskedIp,d.ipCountry].filter(Boolean).join(' · ');
+  const selectDevice = id => refresh(range,source,id);
+  const statusBadge = d => el('mark',status(d),d.online?'ok':d.revokedAtMs?'':'neutral');
+  const deltaLabel = d => d.deltaTokensPct==null?'上期无用量':(d.deltaTokensPct>0?'+':'')+pct(d.deltaTokensPct)+' 较上期';
+  const deviceMix = d => Object.entries(d.sourceMix).filter(([,v])=>v>0).map(([k,v])=>sourceNames[k.slice(0,-3)]+' '+pct(v)).join(' · ') || '暂无活跃端';
+  function banner(d) {
+    const root = $('#deviceBanner');
+    root.hidden = !d;
+    root.replaceChildren();
+    if (d) root.append(box('head',box('row',el('h2',d.label),statusBadge(d)),button('← 返回全部设备',()=>selectDevice('all'))),
+      box('row',el('b',d.memberName+' · '+d.memberMaskedEmail),el('small',platform(d)),
+        el('small','最后在线 '+time(d.lastSeenMs)),el('b','占全组 '+pct(d.reportedSharePct))));
+  }
+  function cards({summary:s,pools,selectedDevice:d}) {
     const root = $('#cards');
     root.replaceChildren();
     function card(title,hint,body,foot) {
@@ -164,16 +178,20 @@ function dashboard() {
     const delta = s.deltaTokensPct;
     const badge = delta==null ? el('small','上期无用量') :
       el('mark',(delta>0?'↑ +':delta<0?'↓ ':'')+pct(delta)+' 较上期',delta<=0?'ok':'');
-    const planNote = s.periodPlanCostCny != null
+    const planNote = d ? ' · 占全组 '+pct(s.deviceSharePct)+(s.devicePlanCostCny!=null?' · 摊订阅 '+cny(s.devicePlanCostCny):'') : s.periodPlanCostCny != null
       ? ' · 本期订阅 '+cny(s.periodPlanCostCny)+'（月费 ¥'+Number(s.monthlyPlanCostCny.toFixed(2))+(s.valueMultiple != null ? '，约 '+s.valueMultiple.toFixed(1)+'× 零售价' : '')+'）'
       : ' · 未设月费（管理 → 价格与阈值可配置）';
-    card(ranges[range]+(/^\d/.test(ranges[range])?' ':'')+'家庭总用量',times.length?'最近重置 '+countdown(Math.min(...times)):'',box('',total,badge),
+    card(ranges[range]+(d?' · '+d.label:(/^\d/.test(ranges[range])?' ':'')+'家庭总用量'),times.length?'最近重置 '+countdown(Math.min(...times)):'',box('',total,badge),
       s.calls.toLocaleString()+' 轮 · 参考 '+money(s.costUsd)+'（约 '+cny(s.costCny)+'）'+planNote);
     const alerts = [];
     if (s.totalDropEvents) alerts.push('未归因 '+pct(s.totalUnattributedPct)+' · '+s.totalDropEvents+' 次');
     if (s.overLimitCount) alerts.push(s.overLimitCount+' 人超限');
     const observed = Object.values(pools).some(p=>p.lastObservedAtMs);
-    card('共享池与黑洞状态','在线 '+s.onlineDevices+'/'+s.approvedDevices+' (待批 '+s.pendingCount+')',
+    if (d) card('设备状态与额度估算',d.memberName,
+      box('',box('row',statusBadge(d),...(s.totalDropEvents?[el('mark','全组未归因 '+pct(s.totalUnattributedPct))]:[])),
+        ...Object.entries(d.poolBreakdown).map(([k,v])=>box('head',el('b',names[k]),el('b',observed?pct(v.estimatedPoolPct):'待同步')))),
+      platform(d) || '最后在线 '+time(d.lastSeenMs));
+    else card('共享池与黑洞状态','在线 '+s.onlineDevices+'/'+s.approvedDevices+' (待批 '+s.pendingCount+')',
       box('row',...(alerts.length?alerts.map(a=>el('mark',a)):[observed?el('mark','●  状态正常','ok'):el('small','等待额度观测')])),
       '按同模型池上报用量估算个人份额');
     const mix = Object.entries(s.sourceMix).map(([k,v])=>sourceNames[k]+' '+Math.round(v.pct)+'%');
@@ -181,7 +199,7 @@ function dashboard() {
       '省约参考 '+(s.unpricedCacheRead && s.unpricedCacheRead===s.cacheRead?'—':money(s.cacheSavedUsd)+'（约 '+cny(s.cacheSavedCny)+'）')+
       (s.unpricedCacheRead?'（仅已定价）':'')+' · 思考 '+tok(s.thinkTok));
   }
-  function ranking({members,pools,summary:s}) {
+  function memberRanking({members,pools,summary:s}) {
     const hasQuota = Object.values(pools).some(p=>p.lastObservedAtMs);
     const hasPlan = s.periodPlanCostCny != null;
     const root = $('#ranking'), legend = box('legend','已上报用量占比');
@@ -226,7 +244,9 @@ function dashboard() {
         list.append(box('device',box('head',el('b',d.label+(d.revokedAtMs?' · 已撤销':'')),
           el('span',tok(d.totalTokens)+' Tokens · '+d.calls+' 轮 · '+money(d.costUsd)+' / '+cny(d.costCny)+
             (hasPlan && d.planCostCny != null?' · 摊订阅 '+cny(d.planCostCny):''))),
-          el('small',[d.platform,d.arch,d.maskedIp,d.ipCountry,d.sources.join('/'),'最后在线 '+time(d.lastSeenMs)].filter(Boolean).join(' · '))));
+          el('small',[platform(d),d.sources.join('/'),'最后在线 '+time(d.lastSeenMs)].filter(Boolean).join(' · ')),
+          box('head',el('small','缓存 '+pct(d.cacheHitPct)+' · 主力模型 '+(d.topModel?d.topModel+' '+pct(d.topModelPct):'—')),
+            button('查看单机分析 →',()=>selectDevice(d.deviceId)))));
       }
       if (!m.devices.length) list.append(el('p','尚未登记设备','device'));
       const fold = box('fold',list);
@@ -249,6 +269,8 @@ function dashboard() {
       render();
     }
     root.append(members.length?box('scroll',table):el('p','暂无成员，请在家庭组管理中添加白名单','empty'));
+  }
+  function eventsFor(pools) {
     const events = $('#events');
     events.replaceChildren();
     const alert = box('alert',el('b','未归因异常掉额时段'));
@@ -258,10 +280,75 @@ function dashboard() {
     }
     if (alert.childElementCount>1) events.append(alert);
   }
+  function tableFor(headers,rows) {
+    const table = el('table');
+    for (const [i,cells] of [headers,...rows].entries()) {
+      const tr = table.insertRow();
+      for (const value of cells) {
+        const cell = el(i?'td':'th');
+        cell.append(value);
+        tr.append(cell);
+      }
+    }
+    return table;
+  }
+  function deviceRanking(data) {
+    const hasQuota = Object.values(data.pools).some(p=>p.lastObservedAtMs);
+    const root = $('#ranking'), legend = box('legend','已上报设备占比');
+    const stack = data.devices.map(d=>[d.reportedSharePct,color(d),d.label+' · '+d.memberName+' '+pct(d.reportedSharePct)]);
+    for (const [,fill,title] of stack) legend.append(box('row',dot(fill),el('span',title)));
+    if (!data.devices.length) return root.replaceChildren(el('p','暂无已登记设备，请在家庭组管理中批准设备','empty'));
+    const table = tableFor(['设备 / 成员','估算份额与进度','占比与换算金额 ↓','Tokens / 轮次','缓存 / 模型 / 端侧'],
+      data.devices.map(d=>[
+        box('',box('row',dot(color(d)),button(d.label,()=>selectDevice(d.deviceId),'name')),box('row',dot(d.online?'var(--good)':d.revokedAtMs?'var(--bad)':'var(--dim)'),el('small',status(d)+' · '+d.memberName))),
+        box('',el('b',hasQuota?pct(d.estimatedWeeklyPoolPct):'待同步'),bar([[d.estimatedWeeklyPoolPct,color(d)]]),
+          el('small',Object.entries(d.poolBreakdown).map(([k,v])=>names[k]+' '+(hasQuota?pct(v.estimatedPoolPct):'待同步')).join(' · '))),
+        box('',el('b',pct(d.reportedSharePct)),el('small',money(d.costUsd)+' / '+cny(d.costCny)),
+          ...(d.planCostCny!=null?[el('small','摊订阅 '+cny(d.planCostCny))]:[])),
+        box('',el('b',tok(d.totalTokens)),el('small',d.calls+' 轮'),el('small',deltaLabel(d))),
+        box('',el('b','缓存 '+pct(d.cacheHitPct)),el('small',d.topModel?d.topModel+' '+pct(d.topModelPct):'—'),el('small',deviceMix(d)))
+      ]));
+    [...table.rows].slice(1).forEach((row,i)=>{
+      row.className='member';
+      row.onclick=run(()=>selectDevice(data.devices[i].deviceId));
+      row.querySelector('button').addEventListener('click',event=>event.stopPropagation());
+    });
+    root.replaceChildren(bar(stack,true),legend,box('scroll',table));
+  }
+  function deviceDetail(data) {
+    const hasQuota = Object.values(data.pools).some(p=>p.lastObservedAtMs);
+    const d = data.selectedDevice, root = $('#ranking');
+    const table = tableFor(['端侧','Tokens / 占比','输入 / 缓存读 / 缓存写','输出 / 思考','缓存命中 / 轮次','参考金额'],
+      Object.entries(d.bySource).map(([k,v])=>[
+        el('b',sourceNames[k]),box('',el('b',tok(v.totalTokens)+' · '+pct(v.sharePct)),bar([[v.sharePct,color(d)]])),
+        box('',el('small','输入 '+tok(v.inTok)),el('small','读 '+tok(v.cacheRead)),el('small','写 '+tok(v.cacheWrite))),
+        box('',el('small','输出 '+tok(v.outTok)),el('small','思考 '+tok(v.thinkTok))),
+        box('',el('b',pct(v.cacheHitPct)),el('small',v.calls+' 轮')),
+        box('',el('b',money(v.costUsd)),el('small',cny(v.costCny)))
+      ]));
+    const pools = box('devicePools',...Object.entries(d.poolBreakdown).map(([k,v])=>
+      box('poolDetail',el('h2',names[k]+' 池'),el('b',tok(v.totalTokens)+' Tokens · '+v.calls+' 轮'),
+        el('small',money(v.costUsd)+' / '+cny(v.costUsd*data.summary.usdCnyRate)),
+        el('small','占该池全组 '+pct(v.sharePct)),bar([[v.sharePct,k==='gemini'?colors[1]:colors[0]]]),
+        el('b','估算周期额度消耗 '+(hasQuota?pct(v.estimatedPoolPct):'待同步')))));
+    root.replaceChildren(el('h2','按端侧拆解','subheading'),box('scroll',table),el('h2','模型池估算','subheading'),pools,
+      el('h2','快速切换设备','subheading'),box('row quickDevices',button('全部设备',()=>selectDevice('all')),
+        ...data.devices.map(item=>button(item.label+' · '+item.memberName,()=>selectDevice(item.deviceId),item.deviceId===d.deviceId?'selected':''))));
+  }
+  function ranking(data) {
+    $('#rankMode').hidden = !!data.selectedDevice;
+    $('#rankingTitle').textContent = data.selectedDevice?'单机明细分析':rankMode==='member'?'成员配额与已上报用量':'设备配额与已上报用量';
+    pills('rankMode',{member:'按成员',device:'按设备'},rankMode,k=>{rankMode=k;ranking(data);chart(data);});
+    if (data.selectedDevice) deviceDetail(data);
+    else if (rankMode==='device') deviceRanking(data);
+    else memberRanking(data);
+    eventsFor(data.pools);
+  }
   function chart(data) {
     pills('period',{hour:'24 小时',day:'按日走势'},period,k=>{period=k;chart(data);});
     const hourly = period==='hour';
-    $('#chartTitle').textContent = hourly?'最近 24 小时用量占比节律':'每日用量占比走势';
+    const single = data.selectedDevice, deviceChart = !!single || rankMode==='device';
+    $('#chartTitle').textContent = (hourly?'最近 24 小时':'每日')+(single?'设备用量':deviceChart?'设备用量占比':'用量占比')+(hourly?'节律':'走势');
     const points = hourly?data.rhythm24h:data.dailySeries;
     function svg(tag,attrs,text) {
       const node = document.createElementNS('http://www.w3.org/2000/svg',tag);
@@ -269,34 +356,40 @@ function dashboard() {
       if (text!=null) node.textContent = text;
       return node;
     }
-    const plot = svg('svg',{viewBox:'0 0 520 185',role:'img','aria-label':'北京时间各成员 Token 占比'});
-    for (let p=0;p<=100;p+=25) {
+    const plot = svg('svg',{viewBox:'0 0 520 185',role:'img','aria-label':$('#chartTitle').textContent});
+    const hasData = points.some(p=>p.totalTokens);
+    const peak = Math.max(...points.map(p=>p.totalTokens),1);
+    const left = single ? 56 : 42;
+    for (let p=0;p<=100;p+=single?50:25) {
       const y = 155-p*1.4;
-      plot.append(svg('line',{x1:42,y1:y,x2:520,y2:y,stroke:'var(--line)','stroke-dasharray':'4 3'}),
-        svg('text',{x:36,y:y+4,'text-anchor':'end'},p+'%'));
+      plot.append(svg('line',{x1:left,y1:y,x2:520,y2:y,stroke:'var(--line)','stroke-dasharray':'4 3'}),
+        svg('text',{x:left-6,y:y+4,'text-anchor':'end'},single?(hasData?tok(Math.round(peak*p/100)):p===0?'0':''):p+'%'));
     }
-    const step = 474/points.length;
+    const step = (516-left)/points.length;
     points.forEach((point,i)=>{
-      const x = 42+i*step, label = point.label || point.day;
+      const x = left+i*step, label = point.label || point.day;
       let bottom = 155;
       if (i%Math.ceil(points.length/8)===0)
         plot.append(svg('text',{x:x+step/2,y:177,'text-anchor':'middle'},hourly?label.slice(0,2):label));
-      const parts = new Map(point.byMember.map(p=>[p.memberId,p]));
-      for (const m of data.members) {
-        const part = parts.get(m.memberId);
+      const key = deviceChart?'deviceId':'memberId';
+      const parts = new Map((deviceChart?point.byDevice:point.byMember).map(p=>[p[key],p]));
+      for (const m of single?[single]:deviceChart?data.devices:data.members) {
+        const part = parts.get(m[key]);
         if (!part?.tokens) continue;
-        const height = part.sharePct*1.4;
+        const height = single?part.tokens/peak*140:part.sharePct*1.4;
         bottom -= height;
         const rect = svg('rect',{x:x+step*.14,y:bottom,width:step*.72,height,rx:1.5,fill:color(m)});
         const rate = data.summary.usdCnyRate || 7.2;
-        rect.append(svg('title',{},[label,m.displayName,pct(part.sharePct),tok(part.tokens)+' Tokens',money(part.costUsd)+' / '+cny(part.costUsd*rate)].join(' · ')));
+        rect.append(svg('title',{},[label,deviceChart?m.label+' · '+m.memberName:m.displayName,...(single?[]:[pct(part.sharePct)]),tok(part.tokens)+' Tokens',money(part.costUsd)+' / '+cny(part.costUsd*rate)].join(' · ')));
         plot.append(rect);
       }
     });
-    if (!points.some(p=>p.totalTokens)) plot.append(svg('text',{x:270,y:75,'text-anchor':'middle'},'暂无上报用量'));
+    if (!hasData) plot.append(svg('text',{x:(left+520)/2,y:75,'text-anchor':'middle'},'暂无上报用量'));
     $('#chart').replaceChildren(plot);
   }
-  function models({modelBreakdown,summary:s}) {
+  function models({modelBreakdown,summary:s,selectedDevice}) {
+    const scope = selectedDevice?.label ?? '全部设备';
+    $('#modelScope').textContent = scope+' · 内置参考定价 · $/1M In/Out/Cache';
     const root = $('#models');
     root.replaceChildren();
     if (!modelBreakdown.length) root.append(el('p','暂无模型用量','empty'));
@@ -315,7 +408,7 @@ function dashboard() {
       legend.append(item);
       return [s.totalTokens?n/s.totalTokens*100:0,colors[i],text];
     });
-    root.append(box('composition',el('b','Token 构成'),bar(parts,true),legend));
+    root.append(box('composition',box('head',el('b','Token 构成'),el('small',scope)),bar(parts,true),legend));
   }
   async function save(path,method,data) {
     await api(path,method,data);
@@ -413,13 +506,24 @@ function dashboard() {
       if (e.authStatus) showError(e);
     }),delay*1000);
   }
-  async function refresh(nextRange=range,nextSource=source) {
+  async function refresh(nextRange=range,nextSource=source,nextDevice=device) {
     const current = ++generation;
-    const query = '?range='+nextRange+'&source='+nextSource;
-    const data = await api('overview'+query);
+    const query = '?'+new URLSearchParams({range:nextRange,source:nextSource,device:nextDevice});
+    let data;
+    try { data = await api('overview'+query); }
+    catch (e) {
+      if (current!==generation) return;
+      if (e.status===404 && nextDevice!=='all') return refresh(nextRange,nextSource,'all');
+      throw e;
+    }
     if (current!==generation) return;
     range = nextRange;
     source = nextSource;
+    device = nextDevice;
+    $('#device').replaceChildren(new Option('全部设备 ('+data.devices.length+')','all'),
+      ...data.devices.map(d=>new Option(d.label+' · '+d.memberName+' · '+status(d),d.deviceId)));
+    $('#device').value = device;
+    banner(data.selectedDevice);
     schedule();
     $('#sync').className = '';
     $('#sync').textContent = '同步 '+new Date().toLocaleTimeString('zh-CN',{hour12:false});
@@ -433,6 +537,7 @@ function dashboard() {
     chart(data);
     models(data);
   }
+  $('#device').onchange = run(()=>selectDevice($('#device').value));
   $('#interval').onchange = schedule;
   $('#refresh').onclick = run(refresh);
   run(refresh)();

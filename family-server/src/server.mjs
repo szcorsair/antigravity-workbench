@@ -255,7 +255,12 @@ function manage(db,method,path,b,now,url) {
       check(ranges.includes(range));
       const source = url.searchParams.get('source') ?? 'all';
       check(source === 'all' || sources.includes(source));
-      return {...ok,...overview(db,range,now,source)};
+      const device = url.searchParams.get('device') ?? 'all';
+      if (device !== 'all') {
+        check(identifier(device));
+        found(db.prepare('SELECT 1 FROM devices WHERE device_id=?').get(device));
+      }
+      return {...ok,...overview(db,range,now,source,device)};
     }
     if (path === 'devices') {
       db.prepare('DELETE FROM pending_devices WHERE expires_at_ms<=?').run(now);
@@ -417,7 +422,7 @@ export function createFamilyServer(config, db, options = {}) {
       if (route === 'export.csv' && method === 'GET') {
         const data = run();
         res.writeHead(200,{'Content-Type':'text/csv; charset=utf-8','Cache-Control':'no-store',
-          'Content-Disposition':`attachment; filename="family-${data.range}-${data.source}.csv"`});
+          'Content-Disposition':`attachment; filename="family-${data.range}-${data.source}${data.device==='all'?'':'-'+data.device}.csv"`});
         return res.end(exportCsv(data));
       }
       send(200,method === 'GET' ? run() : transaction(db,run));
@@ -441,7 +446,7 @@ export function createFamilyServer(config, db, options = {}) {
   return server;
 }
 
-function exportCsv({members,range,source}) {
+function exportCsv({members,range,source,selectedDevice}) {
   function cell(value) {
     const text = String(value ?? '');
     return '"' + (/^[\s\uFEFF]*[=+@\t\r\n-]/.test(text) ? "'" : '') + text.replaceAll('"','""') + '"';
@@ -449,6 +454,7 @@ function exportCsv({members,range,source}) {
   const lines = [['范围','来源','成员','邮箱','层级','设备','平台','IP','Tokens','输入','缓存读','缓存写','输出','思考','轮次','参考美元','参考人民币','分摊订阅费(人民币)']];
   for (const m of members) {
     for (const item of [m,...m.devices]) {
+      if (selectedDevice && item.deviceId !== selectedDevice.deviceId) continue;
       lines.push([range,source,m.displayName,m.maskedEmail,item===m?'成员':'设备',item.label,item.platform,item.maskedIp,
         item.totalTokens,item.inTok,item.cacheRead,item.cacheWrite,item.outTok,item.thinkTok,item.calls,item.costUsd,
         item.costCny != null ? item.costCny.toFixed(4) : '',

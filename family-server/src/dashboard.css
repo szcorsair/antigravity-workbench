@@ -30,7 +30,7 @@ article .head{gap:4px;overflow-wrap:anywhere}article .head small{max-width:100%}
 .big{font:600 clamp(30px,2.7vw,48px)/1.2 ui-monospace,monospace;letter-spacing:-2px}
 .big small{letter-spacing:0;margin-left:6px}
 mark,.danger{color:var(--bad)}mark{display:inline-block;background:var(--rose);border-radius:20px;padding:4px 10px;font-size:12px;font-weight:600}
-.ok{color:var(--good);background:var(--ok)}
+.ok{color:var(--good);background:var(--ok)}.neutral{color:var(--dim);background:var(--track)}
 .pool{display:grid;grid-template-columns:51px 1fr 1fr;align-items:center;gap:8px;font-size:12px}
 .pool+.pool{margin-top:10px}.pool .head{font-size:11px}.pool .bar{margin-top:4px}
 .bar{display:flex;height:7px;border-radius:8px;background:var(--track);overflow:hidden}
@@ -65,3 +65,7 @@ label input[type=checkbox]{width:auto;accent-color:var(--accent)}
 @media(max-width:1180px){#cards{grid-template-columns:repeat(2,minmax(0,1fr))}.content{grid-template-columns:1fr}aside{grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}}
 @media(max-width:760px){aside,#cards{grid-template-columns:1fr}header{gap:10px}.row,nav{gap:4px}header button,nav button{padding-inline:8px}.filters{justify-content:space-between}article{padding:16px}.big{font-size:36px}dialog{padding:14px}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+#device{max-width:min(320px,100%)}#deviceBanner{padding:16px 18px;margin-bottom:14px;border:1px solid var(--line);border-radius:14px;background:var(--paper);overflow-wrap:anywhere}#deviceBanner>.row{margin-top:10px;gap:8px 18px}
+.subheading{margin-top:20px}.devicePools{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:10px}.poolDetail{display:grid;gap:8px;padding:14px;border:1px solid var(--line);border-radius:10px;background:var(--bg)}.selected{border-color:var(--accent);color:var(--accent);font-weight:600}.subheading+.row{margin-top:10px}.device .head{gap:8px}.device .head button{font-size:12px}
+@media(max-width:480px){.devicePools{grid-template-columns:1fr}#device{width:100%;max-width:100%}}
+.quickDevices button{white-space:normal;overflow-wrap:anywhere;text-align:left}

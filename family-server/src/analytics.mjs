@@ -67,6 +67,8 @@ function share(part,total) {
   return percent(part[metric],total[metric]);
 }
 
+const deviceModelShare = (part,total) => total.costUsd || total.weightedTokens ? share(part,total) : percent(part.totalTokens,total.totalTokens);
+
 function pricing(model,ms) {
   const key = model.toLowerCase().replace(/[()._\s-]+/g,'-').replace(/^-|-$/g,'')
     .replace(/(?:-(?:tiered|extra-high|xhigh|high|medium|low|minimal|max|n|thinking|preview|latest|\d{8}))+$/,'');
@@ -107,22 +109,24 @@ export function windowBounds(range,now) {
 }
 
 function series(length) {
-  return Array.from({length},()=>({totalTokens:0,totalCostUsd:0,parts:new Map()}));
+  return Array.from({length},()=>({totalTokens:0,totalCostUsd:0,parts:new Map(),devices:new Map()}));
 }
-function accumulate(point,id,row) {
+function accumulate(point,id,deviceId,row) {
   point.totalTokens += row.totalTokens;
   point.totalCostUsd += row.costUsd;
-  if (!point.parts.has(id)) point.parts.set(id,{memberId:id,tokens:0,costUsd:0});
-  const part = point.parts.get(id);
-  part.tokens += row.totalTokens;
-  part.costUsd += row.costUsd;
+  for (const [map,key,value] of [[point.parts,'memberId',id],[point.devices,'deviceId',deviceId]]) {
+    if (!map.has(value)) map.set(value,{[key]:value,tokens:0,costUsd:0});
+    const part = map.get(value);
+    part.tokens += row.totalTokens;
+    part.costUsd += row.costUsd;
+  }
 }
-function finish({totalTokens,totalCostUsd,parts},label) {
-  const byMember = [...parts.values()].map(p=>({...p,sharePct:percent(p.tokens,totalTokens)}));
-  return {...label,totalTokens,totalCostUsd,byMember};
+function finish({totalTokens,totalCostUsd,parts,devices},label) {
+  const shares = map => [...map.values()].map(p=>({...p,sharePct:percent(p.tokens,totalTokens)}));
+  return {...label,totalTokens,totalCostUsd,byMember:shares(parts),byDevice:shares(devices)};
 }
 
-export function buildOverview({range,source,now,bounds,cards,members,devices,rows,pendingCount,config=defaults}) {
+export function buildOverview({range,source,device='all',now,bounds,cards,members,devices,rows,pendingCount,config=defaults}) {
   const usdCnyRate = config?.usdCnyRate > 0 ? config.usdCnyRate : 7.2;
   const monthlyPlanCostCny = config?.monthlyPlanCostCny > 0 ? config.monthlyPlanCostCny : 0;
   const planDays = {today:1,'24h':1,week:7,'7d':7,month:30,'30d':30,'90d':90};
@@ -147,7 +151,10 @@ export function buildOverview({range,source,now,bounds,cards,members,devices,row
   }
   for (const {lastIp,email,...d} of devices) {
     const m = byMember.get(d.memberId);
-    const device = {...d,maskedIp:maskIp(lastIp),label:d.displayLabel || d.hostname,...totals(),bySource:{},poolBreakdown:breakdown()};
+    const device = {...d,maskedIp:maskIp(lastIp),label:d.displayLabel || d.hostname,...totals(),bySource:Object.fromEntries(sources.map(s=>[s,totals()])),poolBreakdown:breakdown(),
+      memberName:m.displayName,memberMaskedEmail:m.maskedEmail,memberColorIndex:m.colorIndex,
+      online:!d.revokedAtMs && d.lastSeenMs>=now-rules.在线时长小时*hour,
+      prevPeriodTokens:0,cacheSavedUsd:0,unpricedCacheRead:0,models:new Map()};
     m.devices.push(device);
     m.deviceCount++;
     if (d.lastSeenMs > m.lastActiveMs) m.lastActiveMs = d.lastSeenMs;
@@ -159,20 +166,27 @@ export function buildOverview({range,source,now,bounds,cards,members,devices,row
     const rates = pricing(row.model,ms);
     const costUsd = effectiveRowCostUsd(row,ms);
     const item = {...row,costUsd,totalTokens:row.inTok+row.cacheRead+row.cacheWrite+row.outTok};
-    if (ms >= bounds.firstHour) accumulate(hours[(ms-bounds.firstHour)/hour],m.memberId,item);
-    if (ms >= bounds.firstDay) accumulate(days[Math.floor((ms-bounds.firstDay)/day)],m.memberId,item);
+    if ((device==='all' || device===d.deviceId) && ms >= bounds.firstHour) accumulate(hours[(ms-bounds.firstHour)/hour],m.memberId,d.deviceId,item);
+    if ((device==='all' || device===d.deviceId) && ms >= bounds.firstDay) accumulate(days[Math.floor((ms-bounds.firstDay)/day)],m.memberId,d.deviceId,item);
     if (ms < bounds.start) {
-      if (ms >= bounds.previous) summary.prevPeriodTokens += item.totalTokens;
+      if (ms >= bounds.previous) {
+        summary.prevPeriodTokens += item.totalTokens;
+        d.prevPeriodTokens += item.totalTokens;
+      }
       continue;
     }
-    if (rates) summary.cacheSavedUsd += item.cacheRead*(rates[0]-rates[2])/1e6;
-    else summary.unpricedCacheRead += item.cacheRead;
-    if (!models.has(item.model)) models.set(item.model,{model:item.model,poolKey:item.pool,...totals(),prices:new Set()});
-    const model = models.get(item.model);
-    if (rates) model.prices.add(rates.map(x=>'$'+x).join('/'));
+    for (const target of [summary,d]) {
+      if (rates) target.cacheSavedUsd += item.cacheRead*(rates[0]-rates[2])/1e6;
+      else target.unpricedCacheRead += item.cacheRead;
+    }
+    for (const map of [models,d.models]) {
+      if (!map.has(item.model)) map.set(item.model,{model:item.model,poolKey:item.pool,...totals(),prices:new Set()});
+      const model = map.get(item.model);
+      if (rates) model.prices.add(rates.map(x=>'$'+x).join('/'));
+      add(model,item);
+    }
     if (!m.models.has(item.model)) m.models.set(item.model,{model:item.model,...totals()});
-    const src = d.bySource[item.source] ??= totals();
-    for (const target of [summary,d,m,src,d.poolBreakdown[item.pool],m.poolBreakdown[item.pool],all[item.pool],model,m.models.get(item.model)])
+    for (const target of [summary,d,m,d.bySource[item.source],d.poolBreakdown[item.pool],m.poolBreakdown[item.pool],all[item.pool],m.models.get(item.model)])
       add(target,item);
     for (const target of [summary,m]) {
       target.sourceMix[item.source].tokens += item.totalTokens;
@@ -187,7 +201,24 @@ export function buildOverview({range,source,now,bounds,cards,members,devices,row
       part.isEstimated = cards[pool].isEstimated;
     }
   }
+  const selectedDevice = device==='all' ? null : byDevice.get(device);
+  const selectedModels = selectedDevice?.models;
   for (const d of byDevice.values()) {
+    d.reportedSharePct = share(d,summary);
+    d.estimatedWeeklyPoolPct = pools.reduce((sum,p)=>sum+d.poolBreakdown[p].estimatedPoolPct,0);
+    d.cacheHitPct = cacheHit(d);
+    d.cacheSavedCny = d.cacheSavedUsd * usdCnyRate;
+    d.deltaTokensPct = d.prevPeriodTokens ? percent(d.totalTokens-d.prevPeriodTokens,d.prevPeriodTokens) : null;
+    const top = [...d.models.values()].sort((a,b)=>deviceModelShare(b,d)-deviceModelShare(a,d))[0];
+    d.topModel = top?.model ?? null;
+    d.topModelPct = top ? deviceModelShare(top,d) : 0;
+    delete d.models;
+    for (const src of Object.values(d.bySource)) {
+      src.costCny = src.costUsd * usdCnyRate;
+      src.cacheHitPct = cacheHit(src);
+      src.sharePct = percent(src.totalTokens,d.totalTokens);
+    }
+    d.sourceMix = Object.fromEntries(sources.map(s=>[s+'Pct',d.bySource[s].sharePct]));
     d.costCny = d.costUsd * usdCnyRate;
     d.planCostCny = periodPlanCostCny != null ? periodPlanCostCny * (share(d,summary) / 100) : null;
   }
@@ -211,10 +242,22 @@ export function buildOverview({range,source,now,bounds,cards,members,devices,row
   summary.cacheHitPct = cacheHit(summary);
   summary.deltaTokensPct = summary.prevPeriodTokens ? percent(summary.totalTokens-summary.prevPeriodTokens,summary.prevPeriodTokens) : null;
   for (const src of Object.values(summary.sourceMix)) src.pct = percent(src.tokens,summary.totalTokens);
-  const modelBreakdown = [...models.values()].map(({prices,...m})=>({...m,sharePct:share(m,summary),
+  const rankedDevices = [...byDevice.values()].sort((a,b)=>b.reportedSharePct-a.reportedSharePct || b.totalTokens-a.totalTokens || (b.lastSeenMs||0)-(a.lastSeenMs||0));
+  rankedDevices.forEach((d,i)=>{d.colorIndex=i;});
+  for (const m of byMember.values()) m.devices.sort((a,b)=>b.reportedSharePct-a.reportedSharePct || b.totalTokens-a.totalTokens || (b.lastSeenMs||0)-(a.lastSeenMs||0));
+  if (selectedDevice) {
+    const d = selectedDevice;
+    for (const key of [...fields,'prevPeriodTokens','deltaTokensPct','cacheHitPct','cacheSavedUsd','cacheSavedCny','unpricedCacheRead','costCny'])
+      summary[key] = d[key];
+    summary.sourceMix = Object.fromEntries(sources.map(s=>[s,{tokens:d.bySource[s].totalTokens,calls:d.bySource[s].calls,pct:d.bySource[s].sharePct}]));
+    summary.deviceSharePct = d.reportedSharePct;
+    summary.devicePlanCostCny = d.planCostCny;
+    summary.valueMultiple = (d.planCostCny > 0 && d.costCny > 0) ? d.costCny/d.planCostCny : null;
+  }
+  const modelBreakdown = [...(selectedModels ?? models).values()].map(({prices,...m})=>({...m,sharePct:selectedDevice ? deviceModelShare(m,summary) : share(m,summary),
     costCny:m.costUsd*usdCnyRate,
     pricingLabel:[...prices].sort().join(' · ') || null})).sort((a,b)=>b.sharePct-a.sharePct);
-  return {range,source,summary,pools:cards,modelBreakdown,
+  return {range,source,device,devices:rankedDevices,selectedDevice,summary,pools:cards,modelBreakdown,
     members:[...byMember.values()].sort((a,b)=>b.reportedSharePct-a.reportedSharePct),
     rhythm24h:hours.map((point,i)=>{
       const hourUtc = new Date(bounds.firstHour+i*hour).toISOString().replace('.000Z','Z');

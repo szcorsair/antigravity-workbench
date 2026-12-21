@@ -213,6 +213,9 @@ test('CSRF、管理页 CSP 与 Access 退出',async t=>{
     assert.ok(html.body.includes(text));
   assert.match(html.body,/\{today:'今天',week:'本周',month:'本月','24h':'24H','7d':'7D','30d':'30D','90d':'90D'\}/);
   assert.equal(html.headers['x-frame-options'],'DENY');
+  assert.match(html.body,/<select id="device" aria-label="设备筛选">/);
+  for (const text of ['按成员','按设备','单机明细分析','快速切换设备','返回全部设备','按端侧拆解','模型池估算'])
+    assert.ok(html.body.includes(text),text);
   assert.match(html.headers['content-security-policy'],/default-src 'self'/);
   assert.doesNotMatch(html.body,/alert\(1\)|innerHTML|example\.invalid/);
   const script = html.body.match(/<script nonce="([^"]+)">([\s\S]+)<\/script>/);
@@ -1023,4 +1026,129 @@ test('超额补报只吸收本事件对应金额，保留余量给后续尚未�
   assert.equal(drops[0].reason,'no_usage_reported');
   assert.ok(Math.abs(drops[0].dropPct - 3) < 1e-9);
   assert.equal(drops[0].reportedCostDeltaUsd,0);
+});
+
+test('多设备排行、单机统计与趋势、全组额度分摊及设备 CSV',async t=>{
+  const {db,api,approve,enroll,send,quota} = await fixture(t);
+  const {id} = await approve({displayLabel:'笔记本'});
+  await api('members/'+id,'PATCH',{isPrimary:true});
+  const member = await api('members','POST',{email:'bob@example.invalid',displayName:'乙'});
+  for (const [deviceId,displayLabel] of [['win','工作站'],['idle','备用机'],['revoked','旧设备']]) {
+    assert.equal((await enroll({deviceId})).code,202);
+    assert.equal((await api('pending/'+deviceId+'/approve','POST',{memberId:member.body.id,displayLabel,isFamilyDedicated:true})).code,200);
+  }
+  const yesterday = {...bucket,model:'gemini-4-neon',hourBucket:new Date(Date.parse(bucket.hourBucket)-24*hour).toISOString().replace('.000Z','Z')};
+  const cli = {...bucket,model:'gemini-4-neon',estCostUsd:3};
+  const desktop = {...bucket,source:'desktop',model:'claude-sonnet-4.6',estCostUsd:1};
+  assert.equal((await send({email,buckets:[cli,desktop,yesterday]})).code,200);
+  assert.equal((await send({buckets:[{...bucket,estCostUsd:2}]},{...auth,'X-Device-Id':'win'})).code,200);
+  db.prepare('UPDATE devices SET last_seen_ms=? WHERE device_id=?').run(Date.now()-48*hour,'idle');
+  db.prepare('UPDATE devices SET last_seen_ms=? WHERE device_id=?').run(Date.now(),'revoked');
+  assert.equal((await api('devices/revoked/revoke','POST')).code,200);
+  const now = Date.now();
+  assert.equal((await quota([{poolKey:'gemini',remainingPct:70,resetAtMs:now+hour,observedAtMs:now}],auth)).code,200);
+  assert.equal((await api('config','PATCH',{usdCnyRate:7.5,monthlyPlanCostCny:1800})).code,200);
+  const get = async q=>{
+    const res = await api('overview?range=today'+q);
+    assert.equal(res.code,200);
+    return res.body;
+  };
+  const all = await get('');
+  assert.equal(all.device,'all');
+  assert.equal(all.selectedDevice,null);
+  assert.deepEqual(all.devices.map(d=>d.deviceId),['mac','win','revoked','idle']);
+  assert.deepEqual(all.devices.map(d=>d.colorIndex),[0,1,2,3]);
+  assert.equal(all.devices.find(d=>d.deviceId==='idle').online,false);
+  assert.equal(all.devices.find(d=>d.deviceId==='revoked').online,false);
+  const d = all.devices[0];
+  assert.equal(d.memberName,'甲');
+  assert.equal(d.memberMaskedEmail,'al***@example.invalid');
+  assert.equal(d.memberColorIndex,0);
+  assert.equal(d.online,true);
+  assert.equal(d.lastIp,undefined);
+  assert.equal(d.email,undefined);
+  assert.equal(d.reportedSharePct,4/6*100);
+  assert.equal(d.cacheHitPct,20/228*100);
+  assert.ok(Math.abs(d.cacheSavedUsd-0.0000555)<1e-12);
+  assert.equal(d.cacheSavedCny,d.cacheSavedUsd*7.5);
+  assert.equal(d.unpricedCacheRead,0);
+  assert.equal(d.prevPeriodTokens,122);
+  assert.equal(d.deltaTokensPct,100);
+  assert.equal(d.topModel,cli.model);
+  assert.equal(d.topModelPct,75);
+  assert.equal(d.estimatedWeeklyPoolPct,d.poolBreakdown.gemini.estimatedPoolPct+d.poolBreakdown.claude.estimatedPoolPct);
+  assert.equal(d.bySource.cli.totalTokens,122);
+  assert.equal(d.bySource.cli.costCny,22.5);
+  assert.equal(d.bySource.cli.cacheHitPct,10/114*100);
+  assert.equal(d.bySource.cli.sharePct,50);
+  assert.equal(d.bySource.ide.totalTokens,0);
+  assert.deepEqual(d.sourceMix,{desktopPct:50,idePct:0,cliPct:50});
+  assert.deepEqual(all.members.find(m=>m.memberId===id).devices[0],d);
+  for (const point of [all.rhythm24h.at(-1),all.dailySeries.at(-1)]) {
+    assert.equal(point.totalTokens,366);
+    assert.deepEqual(point.byDevice.sort((a,b)=>a.deviceId.localeCompare(b.deviceId)),[
+      {deviceId:'mac',tokens:244,costUsd:4,sharePct:244/366*100},
+      {deviceId:'win',tokens:122,costUsd:2,sharePct:122/366*100}
+    ]);
+  }
+  const single = await get('&device=mac');
+  assert.equal(single.device,'mac');
+  assert.deepEqual(single.selectedDevice,d);
+  assert.deepEqual(single.devices,all.devices);
+  assert.deepEqual(single.members,all.members);
+  assert.deepEqual(single.pools,all.pools);
+  for (const key of ['approvedDevices','onlineDevices','pendingCount','overLimitCount','totalUnattributedPct','totalDropEvents','primaryEmailMasked'])
+    assert.equal(single.summary[key],all.summary[key],key);
+  assert.equal(single.summary.onlineDevices,2);
+  for (const key of ['totalTokens','costUsd','costCny','calls','inTok','outTok','thinkTok','cacheRead','cacheWrite','cacheHitPct','cacheSavedUsd','cacheSavedCny','unpricedCacheRead','prevPeriodTokens','deltaTokensPct'])
+    assert.equal(single.summary[key],d[key],key);
+  assert.equal(single.summary.totalTokens,244);
+  assert.equal(single.summary.deviceSharePct,4/6*100);
+  assert.ok(Math.abs(single.summary.devicePlanCostCny-40)<1e-9);
+  assert.ok(Math.abs(single.summary.valueMultiple-30/40)<1e-9);
+  assert.deepEqual(single.summary.sourceMix,{desktop:{tokens:122,calls:2,pct:50},ide:{tokens:0,calls:0,pct:0},cli:{tokens:122,calls:2,pct:50}});
+  assert.deepEqual(single.modelBreakdown.map(m=>[m.model,m.sharePct]),[[cli.model,75],[desktop.model,25]]);
+  for (const point of [single.rhythm24h.at(-1),single.dailySeries.at(-1)]) {
+    assert.equal(point.totalTokens,244);
+    assert.equal(point.totalCostUsd,4);
+    assert.deepEqual(point.byDevice,[{deviceId:'mac',tokens:244,costUsd:4,sharePct:100}]);
+    assert.deepEqual(point.byMember,[{memberId:id,tokens:244,costUsd:4,sharePct:100}]);
+  }
+  assert.equal(single.dailySeries.at(-2).totalTokens,122);
+  for (const point of [...single.rhythm24h,...single.dailySeries]) assert.ok(point.byDevice.every(p=>p.deviceId==='mac'));
+  const filtered = await get('&device=mac&source=cli');
+  assert.equal(filtered.summary.totalTokens,122);
+  assert.equal(filtered.summary.deviceSharePct,60);
+  assert.equal(filtered.summary.devicePlanCostCny,36);
+  assert.deepEqual(filtered.modelBreakdown.map(m=>m.model),[cli.model]);
+  const empty = await get('&device=idle');
+  assert.equal(empty.summary.totalTokens,0);
+  assert.equal(empty.summary.deltaTokensPct,null);
+  assert.equal(empty.summary.devicePlanCostCny,0);
+  assert.equal(empty.summary.valueMultiple,null);
+  assert.deepEqual(empty.modelBreakdown,[]);
+  assert.equal((await get('&device=revoked')).selectedDevice.online,false);
+  for (const route of ['overview','export.csv']) {
+    for (const [value,code,error] of [['bad%20id',400,'invalid_request'],['',400,'invalid_request'],['missing',404,'not_found']]) {
+      const res = await api(route+'?device='+value);
+      assert.equal(res.code,code);
+      assert.equal(res.body.error,error);
+    }
+  }
+  const route = 'export.csv?range=today&source=all';
+  const full = await api(route);
+  const csv = await api(route+'&device=mac');
+  assert.equal(full.headers['content-disposition'],'attachment; filename="family-today-all.csv"');
+  const explicitAll = await api(route+'&device=all');
+  assert.equal(explicitAll.body,full.body);
+  assert.equal(explicitAll.headers['content-disposition'],full.headers['content-disposition']);
+  assert.equal(csv.headers['content-disposition'],'attachment; filename="family-today-all-mac.csv"');
+  const lines = csv.body.trim().split('\r\n');
+  assert.equal(lines.length,2);
+  assert.equal(lines[0],full.body.trim().split('\r\n')[0]);
+  assert.match(lines[1],/"甲","al\*\*\*@example\.invalid","设备","笔记本"/);
+  assert.doesNotMatch(csv.body,/工作站|备用机|旧设备|alice@/);
+  assert.ok(full.body.includes(lines[1]));
+  await api('config','PATCH',{monthlyPlanCostCny:0});
+  assert.equal((await get('&device=mac')).summary.devicePlanCostCny,null);
 });

@@ -100,7 +100,7 @@ export function reconcileRecentDrops(db, poolKey, reportDeviceId, now, config) {
   }
 }
 
-export function overview(db, range, now, source='all') {
+export function overview(db, range, now, source='all', device='all') {
   const cards = {};
   const config = settings(db);
   for (const pool of pools) {
@@ -118,5 +118,5 @@ export function overview(db, range, now, source='all') {
     WHERE hour_bucket BETWEEN ? AND ? AND (?='all' OR source=?)`)
     .all(iso(Math.min(bounds.previous,bounds.firstDay)),iso(now),source,source);
   const pendingCount = db.prepare('SELECT count(*) n FROM pending_devices WHERE expires_at_ms>?').get(now).n;
-  return buildOverview({range,source,now,bounds,cards,members:members(db),devices:devices(db),rows,pendingCount,config});
+  return buildOverview({range,source,device,now,bounds,cards,members:members(db),devices:devices(db),rows,pendingCount,config});
 }
