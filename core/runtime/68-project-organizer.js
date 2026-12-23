@@ -77,6 +77,9 @@
       if (!runtimeState.runStartedAt || typeof runtimeState.runStartedAt !== 'object') {
         runtimeState.runStartedAt = Object.create(null);
       }
+      if (!runtimeState.lastRunMeta || typeof runtimeState.lastRunMeta !== 'object') {
+        runtimeState.lastRunMeta = Object.create(null);
+      }
       if (!runtimeState.completed || typeof runtimeState.completed !== 'object') {
         runtimeState.completed = Object.create(null);
       }
@@ -430,6 +433,7 @@
             }
             if (!cachedReduxStore && v.store && typeof v.store.getState === 'function') {
               cachedReduxStore = v.store;
+              window.__ag_redux_store = cachedReduxStore;
             }
             if (!cachedFeatureRegistry && typeof v.get === 'function' && v.runtimeEnvironment) {
               cachedFeatureRegistry = v;
@@ -546,10 +550,25 @@
         return 0;
       }
 
+      function getMainUserInputKey(cid, reduxState) {
+        const sum = reduxState?.trajectorySummaries?.summaries?.[cid] || getReduxSummary(cid);
+        const time = sum?.lastUserInputTime;
+        const inputMs = parseProtoTimestampMs(time);
+        if (!inputMs || sum?.lastUserInputStepIndex == null) return '';
+        return String(sum.lastUserInputStepIndex) + ':' + inputMs;
+      }
+
       function resolveMainRunStartMs(cid, prevState, now, reduxState) {
         const existing = Number(runtimeState.runStartedAt[cid] || 0);
         if (existing > 0 && existing <= now + 5000) return existing;
-        if (prevState === 'idle') return now;
+        if (prevState === 'idle') {
+          const meta = runtimeState.lastRunMeta[cid];
+          const key = getMainUserInputKey(cid, reduxState);
+          if (key && meta?.userInputKey === key && now - meta.endedAt <= 5 * 60 * 1000) {
+            return meta.startedAt;
+          }
+          return now;
+        }
         const sum =
           (reduxState && reduxState.trajectorySummaries && reduxState.trajectorySummaries.summaries
             ? reduxState.trajectorySummaries.summaries[cid]
@@ -1070,6 +1089,7 @@
         delete runtimeState.completed[convId];
         delete runtimeState.prevRun[convId];
         delete runtimeState.runStartedAt[convId];
+        delete runtimeState.lastRunMeta[convId];
         delete runtimeState.nativeSawRunning[convId];
         setLocalConvOverride(convId, { deleted: true }, 15000);
         conversations = conversations.filter((c) => !c || c.id !== convId);
@@ -2120,6 +2140,12 @@
           convToProjectFromIndex.has(id) || indexes.topLevel?.[id]);
       }
 
+      function isBackendMetricsRunning(cid) {
+        const payload = window.__ag_metrics_by_cid?.[cid];
+        return payload?.session?.status === 'running' ||
+          ['llm', 'tool', 'compact'].includes(payload?.status?.pendingKind);
+      }
+
       function buildEffectiveConversations() {
         const baseList = conversations.length > 0 ? conversations.slice() : scrapeVisibleNativeConversations();
         const activeConvId = getActiveConversationId();
@@ -2188,6 +2214,10 @@
             if (liveActiveState === 'RUN_STATE_RUNNING' || !summaryActive) {
               runState = liveActiveState;
             }
+          }
+          const liveState = c.id === activeConvId ? liveActiveState : null;
+          if (liveState !== 'RUN_STATE_IDLE' && isBackendMetricsRunning(c.id)) {
+            runState = 'RUN_STATE_RUNNING';
           }
           const archived =
             ov && typeof ov.archived === 'boolean'
@@ -2328,6 +2358,11 @@
               return true;
             }
           }
+        }
+        if (Array.isArray(agentState.backgroundCommands) && agentState.backgroundCommands.some(item =>
+          item && typeof item === 'object' && item.isDaemon !== true && item.isRunning !== false &&
+          !['done', 'completed', 'exited', 'failed', 'cancelled'].includes(String(item.status).toLowerCase()))) {
+          return true;
         }
         if (Array.isArray(agentState.pendingAgentMessages) && agentState.pendingAgentMessages.length > 0) {
           return true;
@@ -2872,6 +2907,7 @@
         const liveState = cid === activeConvId ? probeCurrentConversationLiveState(activeConvId) : null;
         if (liveState === 'RUN_STATE_RUNNING' || summaryActive) return 'RUN_STATE_RUNNING';
         if (liveState === 'RUN_STATE_IDLE') return 'RUN_STATE_IDLE';
+        if (isBackendMetricsRunning(cid)) return 'RUN_STATE_RUNNING';
         if (nativeMap && nativeMap.has(cid)) return nativeMap.get(cid);
         if (sum) return 'RUN_STATE_IDLE';
         return '';
@@ -3007,7 +3043,20 @@
             } else if (!runtimeState.runStartedAt[c.id]) {
               runtimeState.runStartedAt[c.id] = resolveMainRunStartMs(c.id, prev, now, reduxState);
             }
+            const inputKey = getMainUserInputKey(c.id, reduxState);
+            const previousMeta = runtimeState.lastRunMeta[c.id];
+            runtimeState.lastRunMeta[c.id] = {
+              startedAt: runtimeState.runStartedAt[c.id],
+              userInputKey: inputKey || (prev === 'running' ? previousMeta?.userInputKey : '') || '',
+              endedAt: 0
+            };
           } else if (prev === 'running') {
+            const meta = runtimeState.lastRunMeta[c.id];
+            runtimeState.lastRunMeta[c.id] = {
+              startedAt: runtimeState.runStartedAt[c.id],
+              userInputKey: meta?.userInputKey || getMainUserInputKey(c.id, reduxState),
+              endedAt: now
+            };
             transitioned = true;
             changed = true;
             runtimeState.prevRun[c.id] = 'idle';

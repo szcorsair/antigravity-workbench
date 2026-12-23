@@ -11,16 +11,15 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
 
-function loadPureRuntimeHelpers() {
+function loadPureRuntimeHelpers(ctx = {}) {
   const part30 = fs.readFileSync(path.join(ROOT_DIR, 'core', 'runtime', '30-antigravity-probe.js'), 'utf8');
   const part40 = fs.readFileSync(path.join(ROOT_DIR, 'core', 'runtime', '40-status-machine.js'), 'utf8');
-  const ctx = {};
   vm.createContext(ctx);
   vm.runInContext(
     part30 +
       '\n' +
       part40 +
-      '\nthis.__exports = { cleanModelLabel, getSelectedModelLabel, normalizeModelMatchKey, isSupersededStepError, selectBestLoadingText, countActiveNonDaemonBackgroundTasks, WAIT_DEFAULTS, fmtWaitDuration, isUserCancelError, escapeStatusHtml, computeStatusSnapshot };',
+      '\nthis.__exports = { cleanModelLabel, getSelectedModelLabel, normalizeModelMatchKey, isSupersededStepError, selectBestLoadingText, countActiveNonDaemonBackgroundTasks, findProbeReduxStore, readLiveCascadeRuntimeState, WAIT_DEFAULTS, fmtWaitDuration, isUserCancelError, escapeStatusHtml, computeStatusSnapshot };',
     ctx
   );
   return ctx.__exports;
@@ -443,4 +442,67 @@ test('v2.41.1 data-model-selected anchor, empty placeholder filtering, and offic
   assert.equal(officialZhCompact.visualState, 'running');
   assert.equal(officialZhCompact.effKind, 'compact');
   assert.equal(officialZhCompact.chipText, '正在压缩...');
+});
+
+test('Live probe discovers Redux through context dependencies and cache, and recognizes official background signals', () => {
+  const asp = { conversationId: 'cid', status: 1, fullyIdle: false, trajectorySlice: {} };
+  const redux = { trajectorySummaries: { summaries: { cid: {} }, indexes: {} } };
+  const store = { getState: () => redux };
+  const box = {
+    querySelector: () => null,
+    __reactFiber$test: {
+      memoizedProps: { value: { agentStateProvider: { getState: () => asp } } },
+      return: {
+        dependencies: {
+          firstContext: {
+            memoizedValue: { getState: () => asp },
+            next: { memoizedValue: { store } }
+          }
+        }
+      }
+    }
+  };
+  const window = {};
+  const document = { getElementById: () => box, querySelector: () => null, querySelectorAll: () => [] };
+  const { findProbeReduxStore, readLiveCascadeRuntimeState } = loadPureRuntimeHelpers({
+    window, document, SELECTORS: { inputBoxId: 'input' }
+  });
+  assert.equal(findProbeReduxStore(box), store);
+  assert.equal(window.__ag_redux_store, store);
+  delete box.__reactFiber$test.return;
+  assert.equal(findProbeReduxStore(box), store);
+  const read = () => readLiveCascadeRuntimeState('cid');
+  assert.equal(read().hasBackgroundWork, false, 'Residual fullyIdle=false is insufficient');
+  redux.trajectorySummaries.summaries.cid = { backgroundTaskCount: 3 };
+  assert.equal(read().activeBgTaskCount, 3);
+  assert.equal(read().hasBackgroundWork, true);
+  redux.trajectorySummaries.summaries.cid = { notFullyIdle: true };
+  assert.equal(read().hasBackgroundWork, true);
+  redux.trajectorySummaries.summaries.cid = {};
+  redux.trajectorySummaries.indexes.active = { cid: true };
+  assert.equal(read().hasBackgroundWork, true);
+  redux.trajectorySummaries.indexes = { byBackgroundTaskCount: { 2: ['cid'] } };
+  assert.equal(read().hasBackgroundWork, true);
+  redux.trajectorySummaries.summaries.cid = { killed: true, backgroundTaskCount: 2 };
+  assert.equal(read().hasBackgroundWork, false);
+  redux.trajectorySummaries.indexes = {};
+  asp.backgroundTasks = [{ taskSnapshot: { isDaemon: true } }];
+  asp.backgroundCommands = [
+    { isDaemon: true }, { isRunning: false },
+    ...['done', 'completed', 'exited', 'failed', 'cancelled'].map(status => ({ status }))
+  ];
+  assert.equal(read().hasBackgroundWork, false);
+  asp.backgroundCommands.push({ status: 'running' });
+  assert.equal(read().activeBgTaskCount, 1);
+  assert.equal(read().hasBackgroundWork, true);
+});
+
+test('Redux store discovery falls back to shallow root Fiber and degrades without browser globals', () => {
+  const store = { getState: () => ({ trajectorySummaries: {} }) };
+  const root = { __reactContainer$test: { child: { memoizedProps: { store } } } };
+  const { findProbeReduxStore } = loadPureRuntimeHelpers({
+    document: { querySelector: selector => selector === '#root' ? root : null }
+  });
+  assert.equal(findProbeReduxStore(null), store);
+  assert.equal(loadPureRuntimeHelpers().findProbeReduxStore(null), null);
 });

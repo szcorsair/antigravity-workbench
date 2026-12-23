@@ -1886,3 +1886,40 @@ test('Remote device route and DOM IDs select the correct telemetry snapshot', ()
   dom.convView.setAttribute('data-cascade-id', 'rc~Instance~..invalid');
   assert.deepEqual(Array.from(env.win.__ag_get_watched_cascade_ids()), [sideCid]);
 });
+
+test('Open final turn hides metrics during background work and displays only the latest toolbar when idle', () => {
+  const dom = buildComposerDom();
+  const asp = { conversationId: dom.cid, status: 1, trajectorySlice: {}, backgroundCommands: [{ status: 'running' }] };
+  dom.inputBox.__reactFiber$test = {
+    memoizedProps: { value: { agentStateProvider: { getState: () => asp } } }
+  };
+  const rows = [12, 15, 14, 15].map(stepIndex => {
+    const tb = new FakeElement('DIV', { attrs: { 'data-testid': 'cascade-system-message-toolbar' } });
+    const row = new FakeElement('DIV');
+    row.appendChild(new FakeElement('BUTTON'));
+    tb.appendChild(row);
+    tb.__reactFiber$test = {
+      memoizedProps: { showThumbsUpDown: true, steps: [{ metadata: { sourceTrajectoryStepInfo: { stepIndex } } }] },
+      return: { memoizedProps: { cascadeId: dom.cid, trajectorySteps: [], trajectoryLength: 16 } }
+    };
+    dom.convView.appendChild(tb);
+    return row;
+  });
+  const env = mountTelemetryBundle(dom);
+  const snap = makeUnifiedSnapshot(dom.cid);
+  snap.turns[0].endStepIdx = -1;
+  const badges = () => rows.map(row => Boolean(row.querySelector(':scope > .ag-turn-metrics')));
+  env.win.__ag_render_metrics(snap);
+  assert.deepEqual(badges(), [false, false, false, false]);
+  asp.backgroundCommands = [{ status: 'completed' }];
+  env.win.__ag_refresh_wait_ui();
+  assert.deepEqual(badges(), [false, false, false, true]);
+  // A later toolbar becomes the winner and removes the previously mounted badge.
+  const previousWinner = rows[3].parentElement;
+  previousWinner.__reactFiber$test.memoizedProps.steps[0].metadata.sourceTrajectoryStepInfo.stepIndex = 13;
+  env.win.__ag_render_metrics(snap);
+  assert.deepEqual(badges(), [false, true, false, false]);
+  asp.backgroundCommands = [{ status: 'running' }];
+  env.win.__ag_refresh_wait_ui();
+  assert.deepEqual(badges(), [false, false, false, false]);
+});

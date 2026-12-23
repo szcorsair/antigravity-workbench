@@ -399,6 +399,13 @@ test('createMetricsReader retains pendingKind=tool when an active background too
     assert.equal(snapDuringBg.status.pendingStepIdx, 12);
     assert.equal(snapDuringBg.session.status, 'running');
 
+    // A completed checkpoint in the same user turn must not hide the still-active tool.
+    insertStep.run(14, 23, 3, encodeStepMeta(nowMs - 5000));
+    const snapAfterCheckpoint = reader.parseConversationMetrics(cid, tmpDir, { nowMs, rawDbSig: 'checkpoint' });
+    assert.equal(snapAfterCheckpoint.status.pendingKind, 'tool');
+    assert.equal(snapAfterCheckpoint.status.pendingStepIdx, 12);
+    assert.equal(snapAfterCheckpoint.session.status, 'running');
+
     // Once background task finishes (status=3), stale step 2 from previous turn must NOT keep pendingKind active
     db.prepare('UPDATE steps SET status = 3 WHERE idx = 12').run();
     const snapAfterBg = reader.parseConversationMetrics(cid, tmpDir, { nowMs: nowMs + 5000, rawDbSig: 'after-bg' });

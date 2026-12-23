@@ -63,22 +63,71 @@
   }
 
   function countActiveNonDaemonBackgroundTasks(aspState) {
-    if (!aspState || !Array.isArray(aspState.backgroundTasks) || aspState.backgroundTasks.length === 0) {
-      return 0;
+    const tasks = Array.isArray(aspState?.backgroundTasks) ? aspState.backgroundTasks : [];
+    const commands = Array.isArray(aspState?.backgroundCommands) ? aspState.backgroundCommands : [];
+    return tasks.filter(item => item && typeof item === 'object' &&
+      item.isDaemon !== true && item.taskSnapshot?.isDaemon !== true).length +
+      commands.filter(item => item && typeof item === 'object' &&
+        item.isDaemon !== true && item.isRunning !== false &&
+        !['done', 'completed', 'exited', 'failed', 'cancelled'].includes(String(item.status).toLowerCase())).length;
+  }
+
+  function findProbeReduxStore(seedEl) {
+    const isReduxStore = store => {
+      if (!store || typeof store.getState !== 'function') return false;
+      try {
+        const st = store.getState();
+        return Boolean(st && typeof st === 'object' && 'trajectorySummaries' in st);
+      } catch {
+        return false;
+      }
+    };
+    const cache = typeof window !== 'undefined' ? window : null;
+    if (isReduxStore(cache?.__ag_redux_store)) return cache.__ag_redux_store;
+    const inspect = fiber => {
+      const props = fiber.memoizedProps;
+      const candidates = [props?.value?.store, props?.store];
+      for (let dep = fiber.dependencies?.firstContext; dep; dep = dep.next) {
+        const value = dep.memoizedValue || dep.context?._currentValue;
+        candidates.push(value?.store, value);
+      }
+      return candidates.find(isReduxStore);
+    };
+    const fiberOf = el => {
+      const key = el && Object.keys(el).find(k => k.startsWith('__reactFiber$') ||
+        k.startsWith('__reactInternalInstance$') || k.startsWith('__reactContainer$'));
+      return key ? el[key] : null;
+    };
+    const remember = store => {
+      if (cache) cache.__ag_redux_store = store;
+      return store;
+    };
+    for (let f = fiberOf(seedEl); f; f = f.return) {
+      const store = inspect(f);
+      if (store) return remember(store);
     }
-    let count = 0;
-    for (let i = 0; i < aspState.backgroundTasks.length; i++) {
-      const item = aspState.backgroundTasks[i];
-      if (!item || typeof item !== 'object') continue;
-      const snap = item.taskSnapshot;
-      if (snap && typeof snap === 'object') {
-        if (snap.isDaemon === true) continue;
-        count++;
-      } else if (item.isDaemon !== true) {
-        count++;
+    if (typeof document === 'undefined') return null;
+    for (const selector of ['[data-testid="conversation-list-sidebar"]', '#root']) {
+      const el = document.querySelector(selector);
+      const seedFiber = fiberOf(el);
+      const root = seedFiber?.stateNode?.current || seedFiber;
+      if (!root) continue;
+      for (let f = root; f; f = f.return) {
+        const store = inspect(f);
+        if (store) return remember(store);
+      }
+      const queue = [{ fiber: root, depth: 0 }];
+      for (let i = 0; i < queue.length && i < 500; i++) {
+        const { fiber, depth } = queue[i];
+        const store = inspect(fiber);
+        if (store) return remember(store);
+        if (depth >= 8) continue;
+        for (let child = fiber.child; child; child = child.sibling) {
+          queue.push({ fiber: child, depth: depth + 1 });
+        }
       }
     }
-    return count;
+    return null;
   }
 
   function getSelectedModelLabel(scopeEl) {
@@ -137,7 +186,7 @@
       );
 
       let aspState = null;
-      let reduxStore = null;
+      const reduxStore = findProbeReduxStore(box);
       if (box && !isSideDraft) {
         const fk = Object.keys(box).find(
           (k) => k.startsWith('__reactFiber$') || k.startsWith('__reactInternalInstance$')
@@ -154,10 +203,7 @@
               aspState = asp.getState();
             }
           }
-          if (!reduxStore && val.store && typeof val.store.getState === 'function') {
-            reduxStore = val.store;
-          }
-          if (aspState && reduxStore) break;
+          if (aspState) break;
         }
       }
 
@@ -235,7 +281,9 @@
       const execLoopStatus = Number(aspState.executorLoopStatus || 0);
       const effRunStatus =
         aspState.executorLoopStatus !== undefined && execLoopStatus !== 0 ? execLoopStatus : aspStatus;
-      const activeBgTaskCount = countActiveNonDaemonBackgroundTasks(aspState);
+      const aspBgCount = countActiveNonDaemonBackgroundTasks(aspState);
+      let reduxBgCount = 0;
+      let reduxNotFullyIdle = false;
       const pendingAgentMessageCount = Array.isArray(aspState.pendingAgentMessages)
         ? aspState.pendingAgentMessages.length
         : 0;
@@ -245,17 +293,24 @@
           const rs = reduxStore.getState();
           const ts = rs && rs.trajectorySummaries;
           const sum = ts && ts.summaries && ts.summaries[providerCid];
-          if (sum && !sum.killed && (sum.hasRunningSubagents === true || sum.hasActiveChildren === true)) {
-            hasRunningSubagents = true;
-          }
-          const activeSubs =
-            ts && ts.indexes && ts.indexes.activeSubagentsByParent && ts.indexes.activeSubagentsByParent[providerCid];
-          if (activeSubs && typeof activeSubs === 'object' && Object.keys(activeSubs).length > 0) {
-            hasRunningSubagents = true;
+          if (!sum?.killed) {
+            reduxBgCount = Number(sum?.backgroundTaskCount || 0);
+            if (!(reduxBgCount > 0)) reduxBgCount = 0;
+            const byCount = ts?.indexes?.byBackgroundTaskCount;
+            reduxNotFullyIdle = sum?.notFullyIdle === true ||
+              Boolean(ts?.indexes?.active?.[providerCid]) ||
+              Boolean(byCount?.[providerCid]) ||
+              (Array.isArray(byCount) && byCount.includes(providerCid)) ||
+              Object.values(byCount || {}).some(bucket =>
+                Array.isArray(bucket) ? bucket.includes(providerCid) : Boolean(bucket?.[providerCid]));
+            const activeSubs = ts?.indexes?.activeSubagentsByParent?.[providerCid];
+            hasRunningSubagents = sum?.hasRunningSubagents === true || sum?.hasActiveChildren === true ||
+              Boolean(activeSubs && typeof activeSubs === 'object' && Object.keys(activeSubs).length > 0);
           }
         } catch {}
       }
-      const hasActiveBackgroundTasks = activeBgTaskCount > 0 || pendingAgentMessageCount > 0;
+      const activeBgTaskCount = Math.max(aspBgCount, reduxBgCount);
+      const hasActiveBackgroundTasks = activeBgTaskCount > 0 || pendingAgentMessageCount > 0 || reduxNotFullyIdle;
       const hasBackgroundWork = Boolean(hasActiveBackgroundTasks || hasRunningSubagents);
 
       return {

@@ -2801,7 +2801,13 @@
           ps.ro = null;
           ps.roObserved = null;
         }
-        ps.cid = '';
+        if (!activeKeys.has(k)) {
+          ps.cid = '';
+          ps.lastSnap = null;
+          ps.lastIsExecuting = undefined;
+          ps.inputBox = null;
+          ps.container = null;
+        }
         ps.layoutSig = '';
         ps.rowMode = '';
         ps.inlineDensity = '';
@@ -2839,6 +2845,8 @@
 
     if (ps.cid !== curCid) {
       ps.cid = curCid;
+      ps.lastSnap = null;
+      ps.lastIsExecuting = undefined;
       ps.unconnStartMs = 0;
       ps.waitStartMs = 0;
       ps.pendingKind = 'idle';
@@ -2913,7 +2921,12 @@
       hasConversation: Boolean(curCid),
       curModel: typeof getSelectedModelLabel === 'function' ? getSelectedModelLabel(inputBox) : ''
     });
+    ps.inputBox = inputBox;
+    ps.container = container;
     ps.lastSnap = snap;
+    const executionChanged = ps.lastIsExecuting !== snap.isExecuting;
+    ps.lastIsExecuting = snap.isExecuting;
+    if (executionChanged && telIsTurnMetricsEnabled()) renderTurnMetrics();
 
     if (!telIsBottomBarEnabled()) return snap;
 
@@ -3320,6 +3333,21 @@
     }, 80);
   }
 
+  function isConversationExecutingForTurnMetrics(cid, payload) {
+    const ps = [paneStates.main, paneStates.side].find(p => p?.cid === cid && p.lastSnap);
+    const live = typeof readLiveCascadeRuntimeState === 'function'
+      ? readLiveCascadeRuntimeState(cid, ps?.inputBox, ps?.container)
+      : null;
+    const liveRunning = Boolean(live?.matched && (live.hasBackgroundWork || live.stopBtnActive ||
+      [2, 3, 4].includes(Number(live.effRunStatus)) || live.execCase === 'modelRequest'));
+    if (ps) return Boolean(ps.lastSnap.isExecuting || liveRunning);
+    if (liveRunning) return true;
+    if (live?.matched && live.hasProvider && live.hasTrajectory && Number(live.effRunStatus) === 1) return false;
+    return Boolean(payload?.session?.status === 'running' ||
+      (payload?.status?.pendingKind && payload.status.pendingKind !== 'idle') ||
+      window.__ag_po_runtime_state?.prevRun?.[cid] === 'running');
+  }
+
   function renderTurnMetrics(optionalPayload, optionalCid) {
     try {
       if (optionalPayload && typeof optionalPayload === 'object') {
@@ -3329,6 +3357,22 @@
       const toolbars = document.querySelectorAll('[data-testid="cascade-system-message-toolbar"]');
       if (!toolbars || toolbars.length === 0) return;
 
+      const matches = new Map();
+      const winners = new Map();
+      for (const tb of toolbars) {
+        const meta = extractToolbarStepMeta(tb);
+        const cid = meta?.cascadeId;
+        const payload = cid ? metricsByCid[cid] : null;
+        const turns = payload?.hasData && Array.isArray(payload.turns) ? payload.turns : [];
+        const turn = matchTurnForToolbar(turns, meta);
+        if (!turn) continue;
+        const key = JSON.stringify([cid, turn.turnIndex]);
+        const match = { meta, cid, payload, turns, turn, key };
+        matches.set(tb, match);
+        if (!winners.has(key) || meta.maxStep >= winners.get(key).meta.maxStep) {
+          winners.set(key, match);
+        }
+      }
       for (let i = 0; i < toolbars.length; i++) {
         const tb = toolbars[i];
         tb.querySelectorAll(':scope > button > .ag-turn-metrics').forEach((el) => el.remove());
@@ -3344,26 +3388,14 @@
         if (row.getAttribute('data-ag-turn-row') !== '1') {
           row.setAttribute('data-ag-turn-row', '1');
         }
-        const meta = extractToolbarStepMeta(tb);
-        if (!meta) {
+        const match = matches.get(tb);
+        if (!match || winners.get(match.key) !== match ||
+            (match.turn === match.turns[match.turns.length - 1] && match.turn.endStepIdx < 0 &&
+              isConversationExecutingForTurnMetrics(match.cid, match.payload))) {
           if (badge) badge.remove();
           continue;
         }
-        const tbCid = meta.cascadeId || '';
-        const payload = tbCid ? metricsByCid[tbCid] : null;
-        const turns =
-          payload && payload.hasData && Array.isArray(payload.turns) && payload.turns.length > 0
-            ? payload.turns
-            : null;
-        if (!turns) {
-          if (badge) badge.remove();
-          continue;
-        }
-        const turn = matchTurnForToolbar(turns, meta);
-        if (!turn) {
-          if (badge) badge.remove();
-          continue;
-        }
+        const { turn } = match;
         const { html, tooltipHtml } = formatTurnBadgeData(turn);
         if (!html) {
           if (badge) badge.remove();
@@ -3605,6 +3637,10 @@
         const ps = getOrCreatePaneState(pane.key);
         if (ps.cid !== pane.cid) {
           ps.cid = pane.cid;
+          ps.lastSnap = null;
+          ps.lastIsExecuting = undefined;
+          ps.inputBox = null;
+          ps.container = null;
           ps.unconnStartMs = 0;
           ps.waitStartMs = 0;
           ps.pendingKind = 'idle';

@@ -640,7 +640,7 @@ export function createMetricsReader({ getDatabaseSync, getConfig }) {
           : 0;
       const activeCompactRow = activeStepRows.find((r) => r.step_type === 23) || null;
       const compactingNow = Boolean(activeCompactRow);
-      const currentTurnFloorIdx = Math.max(lastUserStepIdx, lastCheckpointIdx);
+      const currentTurnFloorIdx = lastUserStepIdx;
       const nonUserActive = activeStepRows.filter((r) => {
         if (r.step_type === 14) return false;
         if (last.maxStepIdx < 0 || r.idx > last.maxStepIdx) return true;

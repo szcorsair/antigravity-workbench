@@ -3338,6 +3338,7 @@ test('Main conversation titlebar renders side-question-style status pill (runnin
         'conv-main-1': {
           status: 2,
           notFullyIdle: true,
+          lastUserInputStepIndex: 10,
           lastUserInputTime: { seconds: BigInt(Math.floor((fakeNow - 4000) / 1000)), nanos: 0 },
           annotations: {}
         },
@@ -3472,7 +3473,7 @@ test('Main conversation titlebar renders side-question-style status pill (runnin
       ok: true,
       lsAvailable: true,
       conversations: [
-        { id: 'conv-main-1', projectId: 'p1', title: '对话提前结束异常反馈', runState: 'RUN_STATE_RUNNING', updateTimeMs: fakeNow },
+        { id: 'conv-main-1', projectId: 'p1', title: '对话提前结束异常反馈', runState: 'RUN_STATE_IDLE', updateTimeMs: fakeNow },
         { id: 'conv-split-2', projectId: 'p1', title: '分屏并行任务', runState: 'RUN_STATE_RUNNING', updateTimeMs: fakeNow }
       ]
     });
@@ -3512,6 +3513,25 @@ test('Main conversation titlebar renders side-question-style status pill (runnin
     assert.ok(mainPill.innerHTML.includes('已完成'), `Expected 已完成 pill, got: ${mainPill.innerHTML}`);
     assert.equal(splitTb.leftWrap.children.find((c) => c.className === 'ag-main-header-status'), undefined, 'Removed split pane pill must be cleaned up');
 
+    // Same user input wakes up after a brief idle state; backend metrics covers missing live state.
+    const sameInput = { lastUserInputStepIndex: 10,
+      lastUserInputTime: { seconds: BigInt(Math.floor((fakeNow - 7000) / 1000)), nanos: 0 } };
+    Object.assign(mockReduxState.trajectorySummaries.summaries['conv-main-1'], sameInput);
+    sandbox.__ag_metrics_by_cid = { 'conv-main-1': { session: { status: 'running' } } };
+    liveStateVal = { matched: false, hasProvider: false };
+    fakeNow += 2000;
+    liveProbeFn();
+    assert.equal(mainPill.getAttribute('data-state'), 'running');
+    assert.ok(mainPill.innerHTML.includes('进行中 · 9s'), mainPill.innerHTML);
+    sandbox.__ag_metrics_by_cid['conv-main-1'] = { status: { pendingKind: 'tool' } };
+    liveProbeFn();
+    assert.equal(mainPill.getAttribute('data-state'), 'running');
+    // Explicit live idle wins over stale backend metrics.
+    liveStateVal = { hasProvider: true, matched: true, hasTrajectory: true, effRunStatus: 1 };
+    liveProbeFn();
+    assert.equal(mainPill.getAttribute('data-state'), 'completed');
+    delete sandbox.__ag_metrics_by_cid;
+
     fakeNow += 13000;
     liveProbeFn();
     assert.equal(elementsById.get('ag-main-header-status'), undefined, 'Completed pill must disappear after ACTIVE_DONE_HOLD_MS');
@@ -3520,6 +3540,7 @@ test('Main conversation titlebar renders side-question-style status pill (runnin
     mockReduxState.trajectorySummaries.summaries['conv-main-1'] = {
       status: 2,
       notFullyIdle: true,
+      lastUserInputStepIndex: 20,
       lastUserInputTime: { seconds: BigInt(Math.floor((fakeNow - 60000) / 1000)), nanos: 0 },
       annotations: {}
     };
@@ -3646,6 +3667,14 @@ test('Main conversation titlebar renders side-question-style status pill (runnin
   nativeProbeFn();
   assert.equal(nPill.getAttribute('data-state'), 'completed');
   assert.ok(nPill.innerHTML.includes('已完成'));
+  nativeSandbox.__ag_metrics_by_cid = { 'conv-native-1': { status: { pendingKind: 'compact' } } };
+  nativeProbeFn();
+  assert.equal(nPill.getAttribute('data-state'), 'running');
+  nativeSandbox.readLiveCascadeRuntimeState = () => ({
+    matched: true, hasProvider: true, hasTrajectory: true, effRunStatus: 1
+  });
+  nativeProbeFn();
+  assert.equal(nPill.getAttribute('data-state'), 'completed');
 
   for (const fn of nativeSandbox.__ag_cleanup_fns || []) fn();
   assert.equal(nativeElementsById.get('ag-main-header-status'), undefined, 'Cleanup must remove #ag-main-header-status');

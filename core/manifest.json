@@ -49,8 +49,8 @@
       "bytes": 58680
     },
     "daemon/sqlite-metrics.mjs": {
-      "sha256": "0125d2471aaee81efaa569982164ed2a9c50ae6143384c6f89c1a3528dc9fa31",
-      "bytes": 33199
+      "sha256": "99b4f5d7d36d3e108d9668d1fd27acc513c1b9bda62feed966d0bac91bf28383",
+      "bytes": 33170
     },
     "daemon/ssh-remote.mjs": {
       "sha256": "52381c9fa1638befde667c7b1012bc98e596b3ffb8ea8386e80fa7b457c45601",
@@ -121,24 +121,24 @@
       "bytes": 4325
     },
     "runtime/30-antigravity-probe.js": {
-      "sha256": "2b44a153eff5bbd5836d0d981e85fadfd2e15f76729141749953cc083a5e91a7",
-      "bytes": 12406
+      "sha256": "208db4f2d78ee86ac8102c3b386fc2f7dc81740921af9cad246e1757fd647d1f",
+      "bytes": 15165
     },
     "runtime/40-status-machine.js": {
       "sha256": "8e004a79844939b26fabf9b86b03265a975e450d00980c1d8d1dabf50f7c4f6e",
       "bytes": 14478
     },
     "runtime/50-telemetry-ui.js": {
-      "sha256": "bc2b461fa24b47167b9aa458b050e4ec3e0b1da4cd06eb7847e22fae0f86defa",
-      "bytes": 154769
+      "sha256": "b2b8f09b0e917888fa1406af0e8e903ccbf9be83c3238d4d11b9d51a3f27cd83",
+      "bytes": 156762
     },
     "runtime/60-i18n-engine.js": {
       "sha256": "eaa942bd50dab9c9e1d672b50a766c4fbfa27dc5c05278181142bdf370927844",
       "bytes": 175410
     },
     "runtime/68-project-organizer.js": {
-      "sha256": "0b6d57834eb2424c3675140d14b486a148a789467ecb4788359b8bf69abe7a23",
-      "bytes": 257595
+      "sha256": "8dad5b98deb014114bef7e6c0ed7365ae648ddc1e7abca64aeeb70dd1635c974",
+      "bytes": 260075
     },
     "runtime/69-usage-analytics.js": {
       "sha256": "b7483e6f1c60e60981c8fa12136c47bd0b664a6f971eff7a2bc2723f4fa1c8cb",
