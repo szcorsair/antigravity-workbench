@@ -603,6 +603,10 @@ function createMockEnv({ isSwarmFrame = false } = {}) {
   }
 
   const docEl = new MockElement('HTML');
+  Object.defineProperty(docEl, 'lang', {
+    get() { return this.getAttribute('lang') || ''; },
+    set(value) { this.setAttribute('lang', value); }
+  });
   const head = new MockElement('HEAD');
   const body = new MockElement('BODY');
   docEl.appendChild(head);
@@ -1194,7 +1198,7 @@ test('Supports user/i18n.override.json overrides and lossless live toggle-off re
   assert.equal(shadowBtn.textContent, '知识库');
   assert.equal(shadowBtn.getAttribute('title'), '取消');
   assert.equal(env.sandbox.__ag_i18n_patch_version, '1.4.0-v1');
-  assert.equal(env.observers.size, 1);
+  assert.equal(env.observers.size, 2);
 
   // 2. Toggle i18n off -> lossless restore of main DOM + Shadow DOM & observer cleanup
   env.inject({ i18n: false, dict: {}, version: '1.4.0-v2' });
@@ -1213,7 +1217,7 @@ test('Supports user/i18n.override.json overrides and lossless live toggle-off re
   env.inject({ i18n: true, dict: FULL_DICT, version: '1.4.0-v3' });
   assert.equal(mainBtn.textContent, '系统设置');
   assert.equal(shadowBtn.textContent, '知识库');
-  assert.equal(env.observers.size, 1);
+  assert.equal(env.observers.size, 2);
   assert.equal(env.sandbox.__ag_i18n_patch_version, '1.4.0-v3');
 });
 
@@ -1744,4 +1748,54 @@ test('v2.41.1 thinking-collapsible-content & IME preedit guards, dynamic templat
   assert.equal(importedSummary.textContent, '已将 5 项导入 Antigravity。');
   assert.equal(envMenu.textContent, '插件环境：本地（离线）');
   assert.equal(orgBlocked.textContent, 'Linear 已被组织策略拦截');
+});
+
+test('v2.43.0 skips translations for native Chinese from either official language source', () => {
+  for (const source of ['document', 'chrome']) {
+    const env = createMockEnv();
+    env.doc.documentElement.lang = 'en';
+    const button = env.el('button', { text: 'Settings', attrs: { title: 'Settings' } });
+    env.body.appendChild(button);
+    env.inject();
+    assert.equal(button.textContent, '系统设置');
+    if (source === 'document') env.doc.documentElement.lang = 'zh-CN';
+    else env.sandbox.chrome = { i18n: { getUILanguage: () => 'zh-CN' } };
+    env.inject({ version: 'v2' });
+    assert.equal(button.textContent, 'Settings');
+    assert.equal(button.getAttribute('title'), 'Settings');
+    assert.equal(env.sandbox.__ag_i18n_patch_version, 'v2-native-zh');
+    assert.equal(env.observers.size, 0);
+  }
+});
+
+test('v2.43.0 native Chinese language change restores main and tracked shadow DOM and stops pending translation', () => {
+  const env = createMockEnv();
+  env.doc.documentElement.lang = 'en';
+  env.sandbox.navigator.language = 'zh-CN';
+  const button = env.el('button', { text: 'Settings', attrs: { title: 'Settings' } });
+  const host = env.el('div');
+  const shadow = host.attachShadow({ mode: 'open' });
+  const shadowButton = env.el('button', { text: 'Knowledge', attrs: { title: 'Cancel' } });
+  env.body.appendChild(button);
+  env.body.appendChild(host);
+  // Open root during initial scan; detach host after tracking to exercise tracked roots.
+  shadow.appendChild(shadowButton);
+  env.inject();
+  assert.equal(button.textContent, '系统设置');
+  assert.equal(shadowButton.textContent, '知识库');
+  host.remove();
+  const pending = env.el('button', { text: 'Settings' });
+  env.body.appendChild(pending);
+  env.doc.documentElement.lang = 'zh-CN';
+  env.flushMutations();
+  assert.equal(button.textContent, 'Settings');
+  assert.equal(button.getAttribute('title'), 'Settings');
+  assert.equal(shadowButton.textContent, 'Knowledge');
+  assert.equal(shadowButton.getAttribute('title'), 'Cancel');
+  assert.equal(pending.textContent, 'Settings');
+  assert.equal(env.sandbox.__ag_i18n_patch_version, '1.4.0-test-native-zh');
+  assert.equal(env.sandbox.__ag_i18n_observer, null);
+  assert.equal(env.sandbox.__ag_i18n_lang_observer, null);
+  assert.equal(env.sandbox.__ag_i18n_on_shadow_root, null);
+  assert.equal(env.observers.size, 0);
 });

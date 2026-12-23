@@ -9,6 +9,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import {
+  DEFAULT_MODEL_FAMILIES,
   deriveEffortFromModelId,
   parseAgyModelsOutput
 } from '../core/daemon/prompt-suggest.mjs';
@@ -663,4 +664,27 @@ test('60-i18n-engine translates dynamic quota-exhausted banners while preserving
   );
   assert.equal(textNodes[4].nodeValue, '请求过于频繁，请稍后再试！');
   assert.equal(textNodes[5].nodeValue, '查看套餐');
+});
+
+test('v2.43.0 fallback model families include Gemini Helium with four efforts', () => {
+  const expected = {
+    key: 'gemini-helium',
+    name: 'Gemini Helium',
+    recommended: false,
+    defaultEffort: 'High',
+    efforts: [
+      { label: 'Low', id: 'gemini-helium-low' },
+      { label: 'Medium', id: 'gemini-helium-medium' },
+      { label: 'High', id: 'gemini-helium-high' },
+      { label: 'Extra High', id: 'gemini-helium-xhigh' }
+    ]
+  };
+  const src = fs.readFileSync(path.join(ROOT_DIR, 'core/runtime/75-settings-ui.js'), 'utf8');
+  const fallback = src.match(/const AG_SETTINGS_FALLBACK_FAMILIES = (\[[\s\S]*?\n  \]);/)[1];
+  for (const families of [DEFAULT_MODEL_FAMILIES, JSON.parse(JSON.stringify(vm.runInNewContext(fallback)))]) {
+    const index = families.findIndex(f => f.key === expected.key);
+    assert.deepEqual(families[index], expected);
+    assert.equal(families[index - 1].key, 'gemini-4-carbon');
+    assert.equal(families[index + 1].key, 'gemini-4-neon');
+  }
 });

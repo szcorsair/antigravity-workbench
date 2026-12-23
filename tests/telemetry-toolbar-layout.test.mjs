@@ -1599,12 +1599,28 @@ test('Telemetry & settings CSS support Codex light/dark palettes and contain zer
 
   const baseCss = fs.readFileSync(path.join(ROOT_DIR, 'core', 'styles', '00-base.css'), 'utf8');
   const darkCss = fs.readFileSync(path.join(ROOT_DIR, 'core', 'styles', '20-dark-codex.css'), 'utf8');
-  const native = ':where([data-testid="chat-composer-stop-and-send"], .agy-stop-and-send-button, [data-testid="suggested-input-tab-badge"])';
+  const native = ':where([data-testid="chat-composer-split-send"], .agy-split-send, [data-testid="suggested-input-tab-badge"])';
   for (const css of [baseCss, darkCss]) {
     const rules = css.split('\n').filter(line => line.includes('agentSidePanelInputBox') && line.includes('voice-start-button'));
     assert.equal(rules.length, 2);
     for (const rule of rules) assert.ok(rule.includes(':not(' + native + ', ' + native + ' *)'));
   }
+  const split = ':is([data-testid="chat-composer-split-send"], .agy-split-send)';
+  const declarations = selector => {
+    const start = baseCss.indexOf(selector + ' {');
+    assert.ok(start >= 0, selector);
+    return baseCss.slice(start, baseCss.indexOf('}', start));
+  };
+  assert.match(declarations(split), /background-color: var\(--ag-send-btn-bg/);
+  assert.match(declarations(split), /border: 1px solid var\(--ag-send-btn-border/);
+  assert.match(declarations(split), /box-shadow: var\(--ag-send-btn-shadow/);
+  assert.match(declarations(split), /color: #FFFFFF/);
+  assert.match(declarations(split + ' > button'), /background-color: transparent !important/);
+  assert.match(declarations(split + ' > button'), /border: 0 !important/);
+  assert.match(declarations(split + ' > button'), /box-shadow: none !important/);
+  assert.match(declarations(split + ' > button:not(:disabled):not([aria-disabled="true"]):hover'), /rgba\(255, 255, 255, 0.14\)/);
+  assert.match(declarations(split + ' > button :is(span, svg)'), /color: #FFFFFF/);
+  assert.match(declarations(split + ' > span[aria-hidden="true"]'), /rgba\(255, 255, 255, 0.25\)/);
   assert.match(baseCss, /data-has-drawer-browser-hole="true"/);
   assert.match(baseCss, /var\(--body-background,\s*var\(--background\)\)/);
   assert.match(baseCss, /\.bg-sidebar:not\(\[data-has-browser-hole="true"\]\):not\(\.agy-titlebar\)/);

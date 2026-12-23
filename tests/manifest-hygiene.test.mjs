@@ -46,6 +46,9 @@ test('core/i18n.json is valid JSON with >= 5,129 entries and preserves model/eff
   const keys = Object.keys(dict);
   assert.ok(keys.length >= 5129, `Expected >= 5129 i18n entries, found ${keys.length}`);
   assert.equal(typeof dict.Settings, 'string');
+  assert.equal(dict['Cancel active turn and send now'], '取消当前轮次并立即发送');
+  assert.equal(dict['Manage your plan, model quota, and credits.'], '管理您的方案、模型配额和 AI 点数。');
+  assert.equal(dict['Response Language'], '回复语言');
   for (const keepEn of [
     'Minimal',
     'Low',
@@ -53,6 +56,10 @@ test('core/i18n.json is valid JSON with >= 5,129 entries and preserves model/eff
     'High',
     'Extra',
     'Extra High',
+    'Alt',
+    'Ctrl',
+    'Esc',
+    'Beta',
     'XHigh',
     'Max',
     'Orchestrator',

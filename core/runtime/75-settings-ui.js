@@ -29,6 +29,18 @@
       ]
     },
     {
+      key: 'gemini-helium',
+      name: 'Gemini Helium',
+      recommended: false,
+      defaultEffort: 'High',
+      efforts: [
+        { label: 'Low', id: 'gemini-helium-low' },
+        { label: 'Medium', id: 'gemini-helium-medium' },
+        { label: 'High', id: 'gemini-helium-high' },
+        { label: 'Extra High', id: 'gemini-helium-xhigh' }
+      ]
+    },
+    {
       key: 'gemini-4-neon',
       name: 'Gemini 4 Neon',
       recommended: false,

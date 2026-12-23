@@ -13,6 +13,10 @@
     } catch (e) {}
     window.__ag_i18n_observer = null;
   }
+  if (window.__ag_i18n_lang_observer) {
+    window.__ag_i18n_lang_observer.disconnect();
+    window.__ag_i18n_lang_observer = null;
+  }
   window.__ag_i18n_on_shadow_root = null;
 
   if (!window.__ag_i18n_shadow_roots) {
@@ -79,7 +83,19 @@
     attributeFilter: ['title', 'aria-label', 'placeholder', 'aria-labelledby', 'role']
   };
 
-  if (MODULES.i18n) {
+  function isOfficialChineseUi() {
+    const chinese = /^zh(?:-|_|$)/i;
+    return chinese.test(window.chrome?.i18n?.getUILanguage?.()) ||
+      chinese.test(document.documentElement?.lang);
+  }
+
+  function restoreI18n(suffix) {
+    restoreRootWithShadows(document.body);
+    forEachTrackedShadowRoot((sr) => restoreRootWithShadows(sr));
+    window.__ag_i18n_patch_version = PATCH_VERSION + suffix;
+  }
+
+  if (MODULES.i18n && !isOfficialChineseUi()) {
     function normI18nText(s) {
       if (!s) return '';
       return String(s)
@@ -3373,21 +3389,38 @@
       Element.prototype.attachShadow = hookedAttachShadow;
     }
 
-    if (Array.isArray(window.__ag_cleanup_fns)) {
-      window.__ag_cleanup_fns.push(() => {
-        disposed = true;
-        clearScheduledFlush();
-        dirtyRoots.clear();
-        forceRoots.clear();
-        pendingMenuTargets.clear();
-        window.__ag_i18n_on_shadow_root = null;
-        if (window.__ag_i18n_observer) {
-          try {
-            window.__ag_i18n_observer.disconnect();
-          } catch (e) {}
-          window.__ag_i18n_observer = null;
-        }
+    function stopI18n() {
+      disposed = true;
+      clearScheduledFlush();
+      dirtyRoots.clear();
+      forceRoots.clear();
+      pendingMenuTargets.clear();
+      scanBodyFn = null;
+      window.__ag_i18n_on_shadow_root = null;
+      if (window.__ag_i18n_observer) {
+        window.__ag_i18n_observer.disconnect();
+        window.__ag_i18n_observer = null;
+      }
+      if (window.__ag_i18n_lang_observer) {
+        window.__ag_i18n_lang_observer.disconnect();
+        window.__ag_i18n_lang_observer = null;
+      }
+    }
+
+    if (typeof MutationObserver === 'function' && document.documentElement) {
+      window.__ag_i18n_lang_observer = new MutationObserver(() => {
+        if (disposed || !isOfficialChineseUi()) return;
+        stopI18n();
+        restoreI18n('-native-zh');
       });
+      window.__ag_i18n_lang_observer.observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ['lang']
+      });
+    }
+
+    if (Array.isArray(window.__ag_cleanup_fns)) {
+      window.__ag_cleanup_fns.push(stopI18n);
     }
 
     if (document.body) {
@@ -3396,10 +3429,6 @@
       window.__ag_i18n_patch_version = PATCH_VERSION;
     }
   } else {
-    // 若用户在配置中关闭了 i18n 模块，实时将主文档及已追踪 Shadow DOM 中已翻译的文本与属性无损还原为原始英文
-    if (document.body) {
-      restoreRootWithShadows(document.body);
-    }
-    forEachTrackedShadowRoot((sr) => restoreRootWithShadows(sr));
-    window.__ag_i18n_patch_version = PATCH_VERSION + '-off';
+    // 用户关闭汉化或官方已启用中文时，无损还原所有已翻译内容。
+    restoreI18n(MODULES.i18n ? '-native-zh' : '-off');
   }
