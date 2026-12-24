@@ -234,21 +234,23 @@ test('telemetry normalizers compute unified thresholds, medians, union intervals
   ];
 
   const speed = summarizeSpeedMetrics(valid, 1450);
+  // valid[0] has stream=1.0s (<2.0s buffered burst window), so only valid[1] (stream=2.0s, out=300) counts for sustained decode
   assert.equal(speed.latestDecodeTps, 150);
-  assert.equal(speed.sessionDecodeTps, 166.7);
+  assert.equal(speed.sessionDecodeTps, 150);
   assert.equal(speed.e2eTps, 100);
+  assert.equal(speed.latestE2eTps, 93.8);
   assert.equal(speed.ttftLatestMs, 1200);
   assert.equal(speed.ttftP50Ms, 1000);
-  assert.equal(speed.peakDecodeTps, 200);
+  assert.equal(speed.peakDecodeTps, 150);
   assert.equal(speed.modelDurationMs, 5000);
   assert.equal(speed.toolDurationMs, 1450);
-  assert.deepEqual(speed.samples, [200, 150]);
+  assert.deepEqual(speed.samples, [111.1, 93.8]);
 
   const turns = buildTurnSummaries(valid, [1], 0, 256000);
   assert.equal(turns.length, 1);
   assert.equal(turns[0].turnIndex, 1);
   assert.equal(turns[0].stepCount, 2);
-  assert.equal(turns[0].decodeTps, 166.7);
+  assert.equal(turns[0].decodeTps, 150);
   assert.equal(turns[0].e2eTps, 100);
   assert.equal(turns[0].ttftMs, 1200);
   assert.equal(turns[0].totalTokens, 22500);
@@ -256,6 +258,27 @@ test('telemetry normalizers compute unified thresholds, medians, union intervals
   assert.equal(turns[0].cacheHitRate, 92.7);
   assert.equal(turns[0].contextUsed, 11900);
   assert.equal(turns[0].contextLevel, 'normal');
+
+  // Server-buffered short tool-call bursts (<2s stream) must not inflate decodeTps / peakDecodeTps
+  const burstySession = [
+    { outTok: 4347, thinkTok: 4203, respTok: 144, ttft: 8.5, stream: 38.23, totDur: 46.73, maxStepIdx: 2 },
+    { outTok: 241, thinkTok: 56, respTok: 185, ttft: 13.19, stream: 0.61, totDur: 13.8, maxStepIdx: 4 },
+    { outTok: 177, thinkTok: 28, respTok: 149, ttft: 17.97, stream: 0.61, totDur: 18.58, maxStepIdx: 6 }
+  ];
+  const burstSpeed = summarizeSpeedMetrics(burstySession, 0);
+  assert.equal(burstSpeed.e2eTps, 60.2);
+  assert.equal(burstSpeed.latestE2eTps, 9.5);
+  assert.equal(burstSpeed.sessionDecodeTps, 113.7);
+  assert.equal(burstSpeed.peakDecodeTps, 113.7);
+  assert.equal(burstSpeed.latestDecodeTps, null);
+  assert.deepEqual(burstSpeed.samples, [93, 17.5, 9.5]);
+
+  // All-short session has honest null decodeTps/peakDecodeTps while preserving real e2eTps
+  const shortOnly = summarizeSpeedMetrics([burstySession[1], burstySession[2]], 0);
+  assert.equal(shortOnly.e2eTps, 12.9);
+  assert.equal(shortOnly.sessionDecodeTps, null);
+  assert.equal(shortOnly.peakDecodeTps, null);
+  assert.equal(shortOnly.latestDecodeTps, null);
 
   assert.equal(fmtTok(1500), '1.5k');
   assert.equal(fmtTok(1500000), '1.50M');

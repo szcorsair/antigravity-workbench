@@ -13,9 +13,8 @@ export const STEP_BUCKET_DEFS = Object.freeze([
   { key: 'other', label: '其他步骤' }
 ]);
 
-const MIN_DECODE_DUR_SEC = 0.12;
-const SUSTAINED_DECODE_DUR_SEC = 0.5;
-const SUSTAINED_DECODE_MIN_TOKENS = 20;
+const SUSTAINED_DECODE_DUR_SEC = 2.0;
+const SUSTAINED_DECODE_MIN_TOKENS = 100;
 const MAX_SANITY_TPS = 3000;
 const MAX_SPEED_SAMPLES = 16;
 const MAX_CONTEXT_TREND_POINTS = 48;
@@ -279,7 +278,7 @@ export function summarizeSpeedMetrics(validItems, toolDurationMs = 0) {
 
   const ttftMsList = [];
   const sustainedSamples = [];
-  const relaxedSamples = [];
+  const e2eSamples = [];
 
   for (let i = 0; i < list.length; i++) {
     const it = list[i];
@@ -302,25 +301,24 @@ export function summarizeSpeedMetrics(validItems, toolDurationMs = 0) {
     if (out > 0 && totDur > 0) {
       e2eOutSum += out;
       e2eDurSum += totDur;
+      const stepE2e = out / totDur;
+      if (Number.isFinite(stepE2e) && stepE2e > 0 && stepE2e <= MAX_SANITY_TPS) {
+        e2eSamples.push(round1(stepE2e));
+      }
     }
-    if (out > 0 && stream >= MIN_DECODE_DUR_SEC) {
+    if (out >= SUSTAINED_DECODE_MIN_TOKENS && stream >= SUSTAINED_DECODE_DUR_SEC) {
       const tps = out / stream;
       if (Number.isFinite(tps) && tps > 0 && tps <= MAX_SANITY_TPS) {
-        const entry = { out, stream, tps };
-        relaxedSamples.push(entry);
-        if (stream >= SUSTAINED_DECODE_DUR_SEC && out >= SUSTAINED_DECODE_MIN_TOKENS) {
-          sustainedSamples.push(entry);
-        }
+        sustainedSamples.push({ out, stream, tps });
       }
     }
   }
 
-  const chosenSamples = sustainedSamples.length > 0 ? sustainedSamples : relaxedSamples;
   let sampledOut = 0;
   let sampledStream = 0;
   let peakDecodeTps = null;
-  for (let i = 0; i < chosenSamples.length; i++) {
-    const s = chosenSamples[i];
+  for (let i = 0; i < sustainedSamples.length; i++) {
+    const s = sustainedSamples[i];
     sampledOut += s.out;
     sampledStream += s.stream;
     if (peakDecodeTps === null || s.tps > peakDecodeTps) {
@@ -330,7 +328,7 @@ export function summarizeSpeedMetrics(validItems, toolDurationMs = 0) {
 
   const last = list.length > 0 ? list[list.length - 1] : null;
   let latestDecodeTps = null;
-  if (last && last.outTok > 0 && last.stream >= MIN_DECODE_DUR_SEC) {
+  if (last && last.outTok >= SUSTAINED_DECODE_MIN_TOKENS && last.stream >= SUSTAINED_DECODE_DUR_SEC) {
     const raw = last.outTok / last.stream;
     if (Number.isFinite(raw) && raw > 0 && raw <= MAX_SANITY_TPS) {
       latestDecodeTps = round1(raw);
@@ -346,7 +344,7 @@ export function summarizeSpeedMetrics(validItems, toolDurationMs = 0) {
   const ttftLatestMs = last && last.ttft > 0 ? Math.round(last.ttft * 1000) : null;
   const medianTtft = computeMedian(ttftMsList);
   const ttftP50Ms = medianTtft !== null ? Math.round(medianTtft) : null;
-  const samples = chosenSamples.slice(-MAX_SPEED_SAMPLES).map((s) => round1(s.tps));
+  const samples = e2eSamples.slice(-MAX_SPEED_SAMPLES);
 
   return {
     latestDecodeTps,
@@ -415,19 +413,30 @@ export function buildTurnSummaries(valid, userStepIdxs, manualLim, fallbackLim) 
     let respTokSum = 0;
     let streamSum = 0;
     let totDurSum = 0;
+    let sustainedOutSum = 0;
+    let sustainedStreamSum = 0;
     let nativeMaxCtx = 0;
     const ttftMsVals = [];
 
     for (let j = 0; j < gens.length; j++) {
       const g = gens[j];
+      const gOut = g.outTok || 0;
+      const gStream = g.stream || 0;
       inTokSum += g.inTok || 0;
       cacheWriteSum += g.cacheWrite || 0;
       cacheReadSum += g.cacheRead || 0;
-      outTokSum += g.outTok || 0;
+      outTokSum += gOut;
       thinkTokSum += g.thinkTok || 0;
       respTokSum += g.respTok || 0;
-      streamSum += g.stream || 0;
+      streamSum += gStream;
       totDurSum += g.totDur || 0;
+      if (gOut >= SUSTAINED_DECODE_MIN_TOKENS && gStream >= SUSTAINED_DECODE_DUR_SEC) {
+        const gTps = gOut / gStream;
+        if (Number.isFinite(gTps) && gTps > 0 && gTps <= MAX_SANITY_TPS) {
+          sustainedOutSum += gOut;
+          sustainedStreamSum += gStream;
+        }
+      }
       if (g.ttft > 0) ttftMsVals.push(g.ttft * 1000);
       if (g.maxCtx > 0) nativeMaxCtx = g.maxCtx;
     }
@@ -440,7 +449,7 @@ export function buildTurnSummaries(valid, userStepIdxs, manualLim, fallbackLim) 
     const contextPct = contextLimit > 0 ? round1((contextUsed / contextLimit) * 100) : 0;
     const contextLevel = classifyContextLevel(contextPct);
 
-    const rawDecode = streamSum >= MIN_DECODE_DUR_SEC && outTokSum > 0 ? outTokSum / streamSum : null;
+    const rawDecode = sustainedStreamSum > 0 && sustainedOutSum > 0 ? sustainedOutSum / sustainedStreamSum : null;
     const decodeTps =
       rawDecode !== null && Number.isFinite(rawDecode) && rawDecode > 0 && rawDecode <= MAX_SANITY_TPS
         ? round1(rawDecode)

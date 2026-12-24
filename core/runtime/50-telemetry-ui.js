@@ -649,6 +649,14 @@
     return '';
   }
 
+  function telResolvePrimarySpeedTps(sp) {
+    if (!sp || typeof sp !== 'object') return null;
+    if (telIsFiniteNonNeg(sp.e2eTps) && sp.e2eTps > 0) return sp.e2eTps;
+    if (telIsFiniteNonNeg(sp.latestE2eTps) && sp.latestE2eTps > 0) return sp.latestE2eTps;
+    if (telIsFiniteNonNeg(sp.sessionDecodeTps) && sp.sessionDecodeTps > 0) return sp.sessionDecodeTps;
+    return null;
+  }
+
   function telRenderSpeedCardHtml(snapshot, snap, pinned) {
     const sp = snapshot && snapshot.speed ? snapshot.speed : null;
     const isRunning = Boolean(
@@ -656,11 +664,7 @@
     );
     const { mood, stride, samples } = telComputeCatMoodAndStride(snapshot, isRunning);
     const view = telUiState.speedView;
-    const latestTps = sp && telIsFiniteNonNeg(sp.latestDecodeTps) && sp.latestDecodeTps > 0
-      ? sp.latestDecodeTps
-      : sp && telIsFiniteNonNeg(sp.sessionDecodeTps) && sp.sessionDecodeTps > 0
-      ? sp.sessionDecodeTps
-      : null;
+    const heroTps = telResolvePrimarySpeedTps(sp);
 
     const trailSvg =
       view === 'cat' ? telBuildPixelCatTrailSvg(samples, mood, stride) : telBuildWaveformTrailSvg(samples, isRunning);
@@ -692,12 +696,12 @@
       '<div class="ag-speed-hero-left">' +
       '<div class="ag-card-title-row">' +
       telSpeedIconSvgHtml(view, mood) +
-      '<span class="ag-card-title">生成速度</span>' +
+      '<span class="ag-card-title">端到端速度</span>' +
       chipHtml +
       '</div>' +
       '<div class="ag-hero-num-row">' +
       '<strong class="ag-hero-num">' +
-      escapeStatusHtml(telFmtRate(latestTps)) +
+      escapeStatusHtml(telFmtRate(heroTps)) +
       '</strong>' +
       '<span class="ag-hero-unit">tok/s</span>' +
       '</div>' +
@@ -720,17 +724,17 @@
       '</div>' +
       telRenderAlertNote(snap) +
       '<dl class="ag-stats-grid ag-stats-2">' +
-      '<div><dt>会话均值</dt><dd><strong>' +
+      '<div><dt>纯吐字均速</dt><dd><strong>' +
       escapeStatusHtml(telFmtRate(sp && sp.sessionDecodeTps)) +
       '</strong><span> tok/s</span></dd></div>' +
-      '<div><dt>端到端速度</dt><dd><strong>' +
-      escapeStatusHtml(telFmtRate(sp && sp.e2eTps)) +
+      '<div><dt>纯吐字峰值</dt><dd><strong>' +
+      escapeStatusHtml(telFmtRate(sp && sp.peakDecodeTps)) +
       '</strong><span> tok/s</span></dd></div>' +
       '<div><dt>首字延迟 P50 / 最新</dt><dd><strong>' +
       escapeStatusHtml(ttftDisplay) +
       '</strong></dd></div>' +
-      '<div><dt>峰值速度</dt><dd><strong>' +
-      escapeStatusHtml(telFmtRate(sp && sp.peakDecodeTps)) +
+      '<div><dt>最新单步体感</dt><dd><strong>' +
+      escapeStatusHtml(telFmtRate(sp && sp.latestE2eTps)) +
       '</strong><span> tok/s</span></dd></div>' +
       '</dl>' +
       '<div class="ag-card-meta-row">' +
@@ -1627,12 +1631,7 @@
 
     const speedBtn = host.querySelector('[data-ag-top-capsule="speed"]');
     if (speedBtn) {
-      const tpsVal =
-        sp && telIsFiniteNonNeg(sp.latestDecodeTps) && sp.latestDecodeTps > 0
-          ? sp.latestDecodeTps
-          : sp && telIsFiniteNonNeg(sp.sessionDecodeTps) && sp.sessionDecodeTps > 0
-          ? sp.sessionDecodeTps
-          : null;
+      const tpsVal = telResolvePrimarySpeedTps(sp);
       const valStr = tpsVal !== null ? tpsVal.toFixed(1) : '—';
       const html =
         telSpeedIconSvgHtml(telUiState.speedView, mood) +
@@ -1645,7 +1644,7 @@
         speedBtn.innerHTML = html;
       }
       speedBtn.setAttribute('data-running', isRunning ? 'true' : 'false');
-      speedBtn.setAttribute('aria-label', '生成速度 ' + valStr + ' tok/s');
+      speedBtn.setAttribute('aria-label', '端到端速度 ' + valStr + ' tok/s');
     }
 
     if (telUiState.topbarActiveCard) {
@@ -2302,17 +2301,12 @@
     // 2. Speed segment
     const isRunning = Boolean((snap && snap.isExecuting) || (sess && sess.status === 'running'));
     const { mood } = telComputeCatMoodAndStride(snapshot, isRunning);
-    const tpsVal =
-      sp && telIsFiniteNonNeg(sp.latestDecodeTps) && sp.latestDecodeTps > 0
-        ? sp.latestDecodeTps
-        : sp && telIsFiniteNonNeg(sp.sessionDecodeTps) && sp.sessionDecodeTps > 0
-        ? sp.sessionDecodeTps
-        : null;
+    const tpsVal = telResolvePrimarySpeedTps(sp);
     const speedText = tpsVal !== null ? tpsVal.toFixed(1) : '—';
     const speedSeg =
       '<button type="button" class="ag-bar-seg" data-ag-card="speed" aria-expanded="' +
       (telUiState.bottomActiveCard === 'speed' ? 'true' : 'false') +
-      '" aria-label="生成速度 ' +
+      '" aria-label="端到端速度 ' +
       escapeStatusHtml(speedText) +
       ' tok/s">' +
       telSpeedIconSvgHtml(telUiState.speedView, mood) +
@@ -3101,7 +3095,7 @@
 
     const decodeTps = typeof t.decodeTps === 'number' && Number.isFinite(t.decodeTps) && t.decodeTps > 0 ? t.decodeTps : null;
     const e2eTps = typeof t.e2eTps === 'number' && Number.isFinite(t.e2eTps) && t.e2eTps > 0 ? t.e2eTps : null;
-    const displayTps = decodeTps !== null ? decodeTps : e2eTps;
+    const displayTps = e2eTps !== null ? e2eTps : decodeTps;
     if (displayTps !== null) {
       parts.push('<span class="ag-turn-speed">∿ ' + escapeStatusHtml(displayTps.toFixed(1)) + ' tok/s</span>');
     }
@@ -3155,7 +3149,7 @@
             escapeStatusHtml(displayTps.toFixed(1)) +
             ' tok/s' +
             (e2eTps !== null && decodeTps !== null
-              ? ' <span class="ag-tmt-sub">(端到端 ' + escapeStatusHtml(e2eTps.toFixed(1)) + ' tok/s)</span>'
+              ? ' <span class="ag-tmt-sub">(纯吐字 ' + escapeStatusHtml(decodeTps.toFixed(1)) + ' tok/s)</span>'
               : '') +
             '</span>'
         );

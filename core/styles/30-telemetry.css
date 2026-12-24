@@ -640,8 +640,7 @@
   font-weight: 600 !important;
   color: var(--ag-c-ink) !important;
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  flex-shrink: 0;
 }
 
 .ag-card-ico {
@@ -686,6 +685,11 @@
   border-radius: 5px;
   font-size: 10px !important;
   font-weight: 600 !important;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 112px;
+  flex-shrink: 1;
   color: var(--ag-c-accent) !important;
   background-color: rgba(43, 127, 255, 0.12);
 }
@@ -868,6 +872,14 @@
   width: 14px;
   height: 9px;
   display: block;
+}
+
+.ag-card-speed .ag-speed-wave-icon {
+  width: 15px;
+  height: 10px;
+  flex: none;
+  display: inline-block;
+  color: var(--ag-c-accent) !important;
 }
 
 .ag-cat-badge {

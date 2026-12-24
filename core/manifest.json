@@ -57,8 +57,8 @@
       "bytes": 39042
     },
     "daemon/telemetry-renderer.mjs": {
-      "sha256": "77bd054018f385fdd5831a50f573659bd682684dff2f65d53ac6ad526499b22f",
-      "bytes": 24982
+      "sha256": "2b51a8a16b9b1fbc7e002381f6d40668e97019be0223ba5af8476f116087ed42",
+      "bytes": 25326
     },
     "daemon/usage-analytics.mjs": {
       "sha256": "2cf96e46add54b2dfd15a55a0cba9229fa8e152c1f127e8e1306927266808d7e",
@@ -129,8 +129,8 @@
       "bytes": 14478
     },
     "runtime/50-telemetry-ui.js": {
-      "sha256": "a16e93bab46c77231eb457afb757dc55e926ca072542711dcc5e4c4f95c0b47b",
-      "bytes": 156912
+      "sha256": "d0b6cdd9aa6f2b2267e3f960babaac4198dddcc9c3cd8d279457dcc7a9ff7d71",
+      "bytes": 156714
     },
     "runtime/60-i18n-engine.js": {
       "sha256": "eaa942bd50dab9c9e1d672b50a766c4fbfa27dc5c05278181142bdf370927844",
@@ -173,8 +173,8 @@
       "bytes": 8787
     },
     "styles/30-telemetry.css": {
-      "sha256": "914919ce8030a2e55ae4a9caa99eddde18dd2b51ccd5edbf1773eee38be58708",
-      "bytes": 46220
+      "sha256": "08d69526cc7af193626d9b51edbff21e92ad0ebd55cc342241a27113479b9f98",
+      "bytes": 46449
     },
     "styles/40-prompt-suggestions.css": {
       "sha256": "d68093e69bd2b9bd2604f40134784730ece7a7e99537d52662508dc687bc8e60",

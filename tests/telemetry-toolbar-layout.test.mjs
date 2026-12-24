@@ -1269,7 +1269,10 @@ test('Bottom bar renders 4 segments, enforces 250ms hover debounce & 350ms fast 
   assert.equal(tt.getAttribute('data-visible'), '1');
   assert.equal(tt.getAttribute('data-ag-card-type'), 'speed');
   assert.match(tt.innerHTML, /ag-speed-trail-wave/, 'default speed view should render waveform');
-  assert.match(tt.innerHTML, /145\.1/);
+  assert.match(tt.innerHTML, /118\.2/, 'speed card hero must lead with end-to-end speed');
+  assert.match(tt.innerHTML, /纯吐字均速.*132\.4/, 'speed card must retain sustained decode average');
+  assert.match(tt.innerHTML, /纯吐字峰值.*168\.5/, 'speed card must retain sustained decode peak');
+  assert.match(tt.innerHTML, /最新单步体感.*121\.0/, 'speed card must show latest single-step e2e speed');
 
   // Toggle waveform -> pixel cat inside Speed card
   const catBtn = tt.querySelector('[data-ag-speed-view="cat"]');
@@ -1438,7 +1441,8 @@ test('Per-turn trailing badges render agy-context-dashboard format, omit missing
   assert.equal(rowFull.getAttribute('data-ag-turn-row'), '1', 'action row must receive data-ag-turn-row="1"');
   assert.ok(badge1 && badge1.classList.contains('ag-turn-metrics'), 'badge must prepend to left of toolbar buttons');
   assert.match(badge1.innerHTML, /Gemini 4 Neon/);
-  assert.match(badge1.innerHTML, /∿ 145\.1 tok\/s/);
+  assert.match(badge1.innerHTML, /∿ 118\.2 tok\/s/);
+  assert.match(badge1.__agTurnTtHtml, /纯吐字 145\.1 tok\/s/);
   assert.match(badge1.innerHTML, /⛁ 589\.5K tok/);
   assert.match(badge1.innerHTML, /缓存 83\.8%/);
   assert.match(badge1.innerHTML, /16步/);
@@ -1502,7 +1506,7 @@ test('Cross-session cid isolation prevents leaking data to new/side panes, picks
   const sidePill = env.doc.getElementById('ag-side-metrics-pill');
   assert.ok(sidePill, 'side pane pill should mount');
   const sideText = sidePill.querySelector('.ag-live-metrics-text');
-  assert.doesNotMatch(sideText.innerHTML, /145\.1|589\.5K|78%/, 'uncached side pane must not leak cidA session metrics');
+  assert.doesNotMatch(sideText.innerHTML, /118\.2|145\.1|589\.5K|78%/, 'uncached side pane must not leak cidA session metrics');
 
   // Switch main route to uncached cidB -> main bar & topbar speed must reset to empty, never showing cidA's metrics!
   env.win.location.pathname = '/c/' + cidB;
@@ -1510,9 +1514,9 @@ test('Cross-session cid isolation prevents leaking data to new/side panes, picks
   env.win.__ag_on_route_change();
 
   const mainText = env.doc.getElementById('ag-live-metrics-pill').querySelector('.ag-live-metrics-text');
-  assert.doesNotMatch(mainText.innerHTML, /145\.1|589\.5K|78%/, 'switching to uncached cidB must not leak cidA metrics');
+  assert.doesNotMatch(mainText.innerHTML, /118\.2|145\.1|589\.5K|78%/, 'switching to uncached cidB must not leak cidA metrics');
   const topSpeed = env.doc.getElementById('ag-topbar-capsules').querySelector('[data-ag-top-capsule="speed"]');
-  assert.doesNotMatch(topSpeed.innerHTML, /145\.1/, 'topbar speed must not leak cidA speed into uncached cidB');
+  assert.doesNotMatch(topSpeed.innerHTML, /118\.2|145\.1/, 'topbar speed must not leak cidA speed into uncached cidB');
 
   // Push empty zero-output snapshot for cidB with FRESHER quota (fetchedAtMs: 2000, gemini 5h = 33.9%)
   const snapB = makeUnifiedSnapshot(cidB, {
@@ -1876,10 +1880,10 @@ test('Remote device route and DOM IDs select the correct telemetry snapshot', ()
   assert.deepEqual(Array.from(env.win.__ag_get_watched_cascade_ids()), [cid, sideCid]);
   env.win.__ag_render_metrics(makeUnifiedSnapshot(cid));
   const text = env.doc.getElementById('ag-live-metrics-pill').querySelector('.ag-live-metrics-text');
-  assert.match(text.innerHTML, /145\.1/);
+  assert.match(text.innerHTML, /118\.2/);
   assert.match(text.innerHTML, /589\.5K/);
   assert.match(text.innerHTML, /78%/);
-  assert.match(row.firstElementChild.innerHTML, /145\.1 tok\/s/);
+  assert.match(row.firstElementChild.innerHTML, /118\.2 tok\/s/);
   assert.match(row.firstElementChild.innerHTML, /589\.5K tok/);
   env.win.location.pathname = '/';
   assert.deepEqual(Array.from(env.win.__ag_get_watched_cascade_ids()), [cid, sideCid]);

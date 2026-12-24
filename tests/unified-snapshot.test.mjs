@@ -163,11 +163,12 @@ test('createMetricsReader produces complete UnifiedTelemetrySnapshot with stepBu
 
     assert.equal(fallbackSnap.speed.latestDecodeTps, 150);
     assert.equal(fallbackSnap.speed.sessionDecodeTps, 166.7);
+    assert.equal(fallbackSnap.speed.e2eTps, 125);
     assert.equal(fallbackSnap.speed.ttftLatestMs, 1400);
     assert.equal(fallbackSnap.speed.ttftP50Ms, 1000);
     assert.equal(fallbackSnap.speed.peakDecodeTps, 200);
     assert.equal(fallbackSnap.speed.toolDurationMs, 3000);
-    assert.deepEqual(fallbackSnap.speed.samples, [200, 150]);
+    assert.deepEqual(fallbackSnap.speed.samples, [153.8, 111.1]);
 
     assert.equal(fallbackSnap.tokens.uncachedInput, 10000);
     assert.equal(fallbackSnap.tokens.cacheWrite, 1000);
