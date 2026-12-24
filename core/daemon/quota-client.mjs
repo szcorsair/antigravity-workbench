@@ -1435,6 +1435,7 @@ export function createQuotaClient({
       const gmUpdate = trajectoryUpdate?.generatorMetadatasUpdate;
       const hostContext = parseHostContextUsage(frame);
       const runStatus = update?.status;
+      const fullyIdle = update?.fullyIdle === true;
       const totalSteps = safeTokenCount(stepUpdate?.totalLength) ?? cached?.value.totalSteps ?? 0;
       const gmCountFromCtx = hostContext?.generatorMetadataIndex != null ? hostContext.generatorMetadataIndex + 1 : null;
       const totalGm = Math.max(
@@ -1445,7 +1446,7 @@ export function createQuotaClient({
       const tailSteps = Array.isArray(stepUpdate?.steps) ? stepUpdate.steps : [];
       const tailIndices = stepUpdate?.indices ?? tailSteps.map((_, i) => totalSteps - tailSteps.length + i);
       const active = runStatus === 'CASCADE_RUN_STATUS_RUNNING';
-      const probeSig = createHash('sha256').update(JSON.stringify([runStatus, totalSteps, totalGm, hostContext, tailIndices, tailSteps])).digest('hex');
+      const probeSig = createHash('sha256').update(JSON.stringify([runStatus, fullyIdle, totalSteps, totalGm, hostContext, tailIndices, tailSteps])).digest('hex');
       const prev = cached?.value;
       if (cached?.complete && cached.probeSig === probeSig && prev.generatorMetadata.length === totalGm &&
           prev.steps.length === totalSteps && prev.steps.filter(Boolean).length === totalSteps && prev.generatorMetadata.filter(Boolean).length === totalGm) {
@@ -1468,11 +1469,12 @@ export function createQuotaClient({
         return fullTrajectory;
       }
 
-      async function paginate(method, field, offsetKey, total, previous, overlap, maxPages, extra = {}) {
+      async function paginate(method, field, offsetKey, total, previous, overlap, maxPages, extra = {}, earliestActiveIdx = -1) {
         if (total === 0) return [];
         const prior = previous ?? [];
         const firstMissing = prior.findIndex((item) => !item);
         let offset = total < prior.length ? 0 : Math.max(0, Math.min(firstMissing < 0 ? prior.length : firstMissing, prior.length - overlap));
+        if (earliestActiveIdx >= 0) offset = Math.min(offset, earliestActiveIdx);
         const items = prior.slice(0, offset);
         for (let page = 0; page < maxPages && offset < total; page++) {
           try {
@@ -1499,14 +1501,19 @@ export function createQuotaClient({
 
       const generatorMetadata = await paginate('GetCascadeTrajectoryGeneratorMetadata', 'generatorMetadata',
         'generatorMetadataOffset', totalGm, prev?.generatorMetadata, 1, 25);
-      const steps = await paginate('GetCascadeTrajectorySteps', 'steps', 'stepOffset', totalSteps, prev?.steps, 6, 30, { trajectoryVerbosity: 2 });
+      const lastUserStepIdx = prev?.steps.findLastIndex(step =>
+        ['14', 'USER_INPUT'].includes(String(step?.type).replace(/^CORTEX_STEP_TYPE_/, ''))) ?? -1;
+      const earliestActiveIdx = prev?.steps.findIndex((step, idx) => idx >= lastUserStepIdx &&
+        ['1', '2', '8', '9', '11', 'PENDING', 'RUNNING', 'WAITING', 'GENERATING', 'QUEUED']
+          .includes(String(step?.status).replace(/^CORTEX_STEP_STATUS_/, ''))) ?? -1;
+      const steps = await paginate('GetCascadeTrajectorySteps', 'steps', 'stepOffset', totalSteps, prev?.steps, 6, 30, { trajectoryVerbosity: 2 }, earliestActiveIdx);
       for (let i = 0; i < tailSteps.length; i++) {
         const idx = Number(tailIndices[i]);
         if (Number.isInteger(idx) && idx >= 0 && idx < totalSteps && !steps[idx]) steps[idx] = tailSteps[i];
       }
       if (!hostContext && !generatorMetadata.some(Boolean) && !steps.some(Boolean)) return null;
       const sig = createHash('sha256').update(JSON.stringify([probeSig, generatorMetadata, steps])).digest('hex');
-      const value = { cid, sig, runStatus, totalSteps, totalGm, hostContext, generatorMetadata, steps, active };
+      const value = { cid, sig, runStatus, fullyIdle, totalSteps, totalGm, hostContext, generatorMetadata, steps, active };
       if (hostMetricsPending.get(cid) === task) {
         setHostMetricsEntry(hostMetricsCache, cid, { value, probeSig, complete, at: nowFn() });
         hostMetricsFailedAt.delete(cid);

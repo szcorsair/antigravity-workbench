@@ -118,6 +118,7 @@
       let reduxTimer;
       let lastPathname = '';
       let lastActiveConvId = '';
+      let activeConvEnteredAt = 0;
       let lastLiveSig = '';
       let lastNativeSyncAt = 0;
       let lastRenderedBarHtml = '';
@@ -1531,6 +1532,7 @@
       async function navigateToConversation(convId) {
         if (!convId || !VALID_ID_RE.test(convId)) return;
         acknowledgeActiveConversation(convId, getActiveConversationId());
+        if (convId !== lastActiveConvId) activeConvEnteredAt = Date.now();
         lastActiveConvId = convId;
         renderOrganizer();
         const router = findTanStackRouter();
@@ -2140,7 +2142,10 @@
           convToProjectFromIndex.has(id) || indexes.topLevel?.[id]);
       }
 
-      function isBackendMetricsRunning(cid) {
+      function isBackendMetricsRunning(cid, activeConvId) {
+        if (!cid || cid !== activeConvId) return false;
+        const receivedAt = Number(window.__ag_metrics_received_at?.[cid] || 0);
+        if (activeConvEnteredAt > 0 && receivedAt > 0 && receivedAt < activeConvEnteredAt) return false;
         const payload = window.__ag_metrics_by_cid?.[cid];
         return payload?.session?.status === 'running' ||
           ['llm', 'tool', 'compact'].includes(payload?.status?.pendingKind);
@@ -2206,9 +2211,11 @@
             const ns = nativeMap.get(c.id);
             if (ns === 'RUN_STATE_RUNNING') {
               runState = 'RUN_STATE_RUNNING';
-            } else if (ns === 'RUN_STATE_IDLE' && runtimeState.nativeSawRunning[c.id]) {
+            } else if (ns === 'RUN_STATE_IDLE' && (runtimeState.nativeSawRunning[c.id] || (sum && Number(sum.status || 0) === 1))) {
               runState = 'RUN_STATE_IDLE';
             }
+          } else if (sum && Number(sum.status || 0) === 1) {
+            runState = 'RUN_STATE_IDLE';
           }
           if (activeConvId && c.id === activeConvId && liveActiveState) {
             if (liveActiveState === 'RUN_STATE_RUNNING' || !summaryActive) {
@@ -2216,7 +2223,7 @@
             }
           }
           const liveState = c.id === activeConvId ? liveActiveState : null;
-          if (liveState !== 'RUN_STATE_IDLE' && isBackendMetricsRunning(c.id)) {
+          if (liveState !== 'RUN_STATE_IDLE' && isBackendMetricsRunning(c.id, activeConvId)) {
             runState = 'RUN_STATE_RUNNING';
           }
           const archived =
@@ -2907,7 +2914,7 @@
         const liveState = cid === activeConvId ? probeCurrentConversationLiveState(activeConvId) : null;
         if (liveState === 'RUN_STATE_RUNNING' || summaryActive) return 'RUN_STATE_RUNNING';
         if (liveState === 'RUN_STATE_IDLE') return 'RUN_STATE_IDLE';
-        if (isBackendMetricsRunning(cid)) return 'RUN_STATE_RUNNING';
+        if (isBackendMetricsRunning(cid, activeConvId)) return 'RUN_STATE_RUNNING';
         if (nativeMap && nativeMap.has(cid)) return nativeMap.get(cid);
         if (sum) return 'RUN_STATE_IDLE';
         return '';
@@ -3505,6 +3512,7 @@
         let activeChanged = false;
         if (activeConvId !== lastActiveConvId) {
           acknowledgeActiveConversation(activeConvId, lastActiveConvId);
+          activeConvEnteredAt = Date.now();
           lastActiveConvId = activeConvId;
           activeChanged = true;
         }
@@ -5951,6 +5959,7 @@
         const curCid = getActiveConversationId();
         if (curCid !== lastActiveConvId) {
           acknowledgeActiveConversation(curCid, lastActiveConvId);
+          activeConvEnteredAt = Date.now();
           lastActiveConvId = curCid;
         }
         sideQuestionTick();
@@ -5998,6 +6007,7 @@
           const curCid = getActiveConversationId();
           if (curCid !== lastActiveConvId) {
             acknowledgeActiveConversation(curCid, lastActiveConvId);
+            activeConvEnteredAt = Date.now();
             lastActiveConvId = curCid;
           }
           sideQuestionTick();

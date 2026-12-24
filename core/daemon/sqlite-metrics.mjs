@@ -165,14 +165,17 @@ export function parseLsGeneratorMetadataItems(generatorMetadata = [], steps = []
   return derived.length ? derived : items;
 }
 
-export function parseLsStepsSummary(steps = [], runStatus) {
+export function parseLsStepsSummary(steps = [], runStatus, opts = {}) {
   const userStepIdxs = [];
   const stepCounts = {};
   const intervals = [];
   let lastCheckpoint = -1;
   let compactSummaryKb = 0;
   let compactionCount = 0;
-  let lastModelStep = -1;
+  const lastUserStepIdx = steps.findLastIndex(step => lsStepType(step) === 14);
+  const lastModelStep = steps.findLastIndex(step => lsStepType(step) === 15);
+  const lastDoneModelStep = steps.findLastIndex(step => step && lsStepType(step) === 15 && lsStepStatus(step) === 3);
+  const fullyIdle = opts?.fullyIdle === true && runStatus !== 'CASCADE_RUN_STATUS_RUNNING';
   let pendingStepIdx = -1;
   let pendingKind = 'idle';
   let pendingStartedAtMs = 0;
@@ -190,7 +193,6 @@ export function parseLsStepsSummary(steps = [], runStatus) {
       userStepIdxs.push(idx);
       lastErrorMsg = '';
     }
-    if (type === 15) lastModelStep = idx;
     if (type === 23 && status === 3) {
       compactionCount++;
       lastCheckpoint = idx;
@@ -202,7 +204,9 @@ export function parseLsStepsSummary(steps = [], runStatus) {
       const end = lsTime(meta.completedAt);
       if (start > 0 && end >= start) intervals.push([start, end]);
     }
-    if (type !== 14 && [1, 2, 8, 9, 11].includes(status)) {
+    const isToolLikeStep = type !== 15 && type !== 17 && type !== 23 && type !== 101;
+    if (!fullyIdle && type !== 14 && [1, 2, 8, 9, 11].includes(status) &&
+        (type === 23 || idx > lastDoneModelStep || (isToolLikeStep && (lastUserStepIdx < 0 || idx > lastUserStepIdx)))) {
       if (type === 23) compacting = true;
       if (pendingKind !== 'compact' || type === 23) {
         pendingKind = type === 23 ? 'compact' : type === 15 ? 'llm' : 'tool';
@@ -795,7 +799,7 @@ export function createMetricsReader({ getDatabaseSync, getConfig }) {
     if (cached?.sig === sig) return cached.payload;
     const allItems = parseLsGeneratorMetadataItems(lsData.generatorMetadata, lsData.steps);
     const validItems = allItems.filter((item) => item.ctx > 0 || item.outTok > 0);
-    const summary = parseLsStepsSummary(lsData.steps, lsData.runStatus);
+    const summary = parseLsStepsSummary(lsData.steps, lsData.runStatus, { fullyIdle: lsData.fullyIdle === true });
     summary.totalStepsCount = lsData.totalSteps ?? summary.totalStepsCount;
     summary.status.totalSteps = summary.totalStepsCount;
     summary.status.totalGenerations = lsData.totalGm ?? validItems.length;

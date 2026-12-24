@@ -3186,6 +3186,42 @@ test('Project organizer keeps conversations running during background tasks/suba
     liveProbeFn();
 
     assert.ok(body.innerHTML.includes('2 已完成'), 'Should transition cleanly to 2 已完成 once background tasks finish');
+
+    // Explicit Redux idle must clear stale ListConversations state, with and without a native row.
+    const idleLiveState = liveStateVal;
+    liveStateVal = { matched: false, hasProvider: false };
+    sandbox.__ag_on_project_organizer_data(lastReqId, {
+      ok: true,
+      lsAvailable: true,
+      conversations: [
+        { id: 'conv-bg-1', projectId: 'p1', title: '核查发票接口（旧运行状态）', runState: 'RUN_STATE_RUNNING' },
+        { id: 'conv-bg-2', projectId: 'p1', title: '后台巡检任务', runState: 'RUN_STATE_RUNNING' }
+      ]
+    });
+    await new Promise((r) => setImmediate(r));
+    liveProbeFn();
+    assert.ok(body.innerHTML.includes('核查发票接口（旧运行状态）'), 'Stale ListConversations response must be rendered');
+    assert.ok(!body.innerHTML.includes('data-run-state="running"'), 'Explicit Redux idle must override stale list running state');
+
+    // Cached metrics from a previous visit must not revive a finished background conversation.
+    liveStateVal = idleLiveState;
+    sandbox.__ag_metrics_by_cid = {
+      'conv-bg-1': { session: { status: 'running' } },
+      'conv-bg-2': { status: { pendingKind: 'tool' } }
+    };
+    sandbox.__ag_metrics_received_at = { 'conv-bg-1': Date.now() - 1000, 'conv-bg-2': Date.now() - 1000 };
+    liveProbeFn();
+    assert.ok(!body.innerHTML.includes('data-run-state="running"'), 'Background stale tool metrics must be ignored');
+    liveStateVal = { matched: false, hasProvider: false };
+    for (const nextCid of ['conv-bg-2', 'conv-bg-1', 'conv-bg-2']) {
+      sandbox.location.pathname = '/c/' + nextCid;
+      liveProbeFn();
+      assert.ok(!body.innerHTML.includes('data-run-state="running"'), 'Navigation must not revive finished conversations from stale metrics');
+    }
+    sandbox.__ag_metrics_received_at['conv-bg-2'] = Date.now();
+    liveProbeFn();
+    assert.ok(body.innerHTML.includes('data-run-state="running"'), 'Fresh active metrics must still report running');
+
   } finally {
     for (const fn of sandbox.__ag_cleanup_fns || []) fn();
   }

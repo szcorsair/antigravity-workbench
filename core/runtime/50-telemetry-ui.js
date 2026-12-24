@@ -56,6 +56,7 @@
   const AG_RING_C = Number((2 * Math.PI * AG_RING_R).toFixed(3));
 
   const metricsByCid = (window.__ag_metrics_by_cid = {});
+  const metricsReceivedAt = (window.__ag_metrics_received_at = {});
   const paneStates = (window.__ag_pane_states = {});
 
   function telIsMetricsEnabled() {
@@ -1967,9 +1968,11 @@
       delete metricsByCid[cid];
     }
     metricsByCid[cid] = payload;
+    metricsReceivedAt[cid] = Date.now();
     const keys = Object.keys(metricsByCid);
     if (keys.length > 12) {
       delete metricsByCid[keys[0]];
+      delete metricsReceivedAt[keys[0]];
     }
   }
 

@@ -45,12 +45,12 @@
       "bytes": 8784
     },
     "daemon/quota-client.mjs": {
-      "sha256": "3722fe0e51d7b63fd70fa6c25830dae48a3599cd55bf560b7f4686e8a47ee1b6",
-      "bytes": 58680
+      "sha256": "394ce33ae2f0b894c7ebcd72c9529b488a4a94211a750d4aaf228e1e73e9d55d",
+      "bytes": 59316
     },
     "daemon/sqlite-metrics.mjs": {
-      "sha256": "99b4f5d7d36d3e108d9668d1fd27acc513c1b9bda62feed966d0bac91bf28383",
-      "bytes": 33170
+      "sha256": "bee1e76580de6ebb992a88bbdd9681c8741011b89f44846b7c0ca28d393351aa",
+      "bytes": 33745
     },
     "daemon/ssh-remote.mjs": {
       "sha256": "52381c9fa1638befde667c7b1012bc98e596b3ffb8ea8386e80fa7b457c45601",
@@ -129,16 +129,16 @@
       "bytes": 14478
     },
     "runtime/50-telemetry-ui.js": {
-      "sha256": "b2b8f09b0e917888fa1406af0e8e903ccbf9be83c3238d4d11b9d51a3f27cd83",
-      "bytes": 156762
+      "sha256": "a16e93bab46c77231eb457afb757dc55e926ca072542711dcc5e4c4f95c0b47b",
+      "bytes": 156912
     },
     "runtime/60-i18n-engine.js": {
       "sha256": "eaa942bd50dab9c9e1d672b50a766c4fbfa27dc5c05278181142bdf370927844",
       "bytes": 175410
     },
     "runtime/68-project-organizer.js": {
-      "sha256": "8dad5b98deb014114bef7e6c0ed7365ae648ddc1e7abca64aeeb70dd1635c974",
-      "bytes": 260075
+      "sha256": "7cadd3b31f73729f8f84cd876b957b51169dc871eca828fd14d047680e4d67d2",
+      "bytes": 260748
     },
     "runtime/69-usage-analytics.js": {
       "sha256": "b7483e6f1c60e60981c8fa12136c47bd0b664a6f971eff7a2bc2723f4fa1c8cb",

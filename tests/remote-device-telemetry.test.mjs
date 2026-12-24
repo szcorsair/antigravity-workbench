@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createQuotaClient, isValidConversationId, normalizeConversationId } from '../core/daemon/quota-client.mjs';
-import { createMetricsReader } from '../core/daemon/sqlite-metrics.mjs';
+import { createMetricsReader, parseLsStepsSummary } from '../core/daemon/sqlite-metrics.mjs';
 import { isSupportedCascadeId } from '../core/daemon/cdp-bridge.mjs';
 import { createBundleController } from '../core/daemon/paths.mjs';
 import { buildUnifiedTelemetrySnapshot } from '../core/daemon/telemetry-renderer.mjs';
@@ -19,9 +19,10 @@ const steps = [
   { type: 15, status: 3, metadata: { modelUsage: usage, generatorModel: 'Gemini High', createdAt: '2026-01-01T00:00:00Z', viewableAt: '2026-01-01T00:00:01Z', finishedGeneratingAt: '2026-01-01T00:00:03Z' } },
   { type: 132, status: 3, metadata: { startedAt: '2026-01-01T00:00:03Z', completedAt: '2026-01-01T00:00:05Z' } }
 ];
-function fixture({ fail = false, fallback = false, count = 1, active = true, endpointLost = false } = {}) {
+function fixture({ fail = false, fallback = false, count = 1, active = true, endpointLost = false, initialSteps = null } = {}) {
   let now = 100000;
-  let currentSteps = Array.from({ length: count }, () => steps).flat();
+  let fullyIdle = false;
+  let currentSteps = initialSteps ?? Array.from({ length: count }, () => steps).flat();
   let currentGm = Array.from({ length: count }, (_, i) => ({ ...gm, stepIndices: [i * 3 + 1] }));
   const calls = [];
   const client = createQuotaClient({
@@ -32,8 +33,8 @@ function fixture({ fail = false, fallback = false, count = 1, active = true, end
       calls.push({ method, body, options });
       if (endpointLost && calls.length === 1) throw Object.assign(new Error('endpoint lost'), { code: 'ECONNREFUSED' });
       if (fail) throw new Error('unavailable');
-      return { update: { status: active ? 'CASCADE_RUN_STATUS_RUNNING' : 'CASCADE_RUN_STATUS_IDLE', contextWindowUsage,
-        mainTrajectoryUpdate: { stepsUpdate: { totalLength: currentSteps.length, steps: currentSteps, indices: currentSteps.map((_, i) => i) },
+      return { update: { status: active ? 'CASCADE_RUN_STATUS_RUNNING' : 'CASCADE_RUN_STATUS_IDLE', fullyIdle, contextWindowUsage,
+        mainTrajectoryUpdate: { stepsUpdate: { totalLength: currentSteps.length, steps: currentSteps.slice(-12), indices: currentSteps.map((_, i) => i).slice(-12) },
           generatorMetadatasUpdate: { totalLength: currentGm.length } } } };
     },
     rpcFn: async (server, method, body, options) => {
@@ -45,7 +46,7 @@ function fixture({ fail = false, fallback = false, count = 1, active = true, end
       throw new Error(method);
     }
   });
-  return { client, calls, tick: ms => { now += ms; }, append: () => { currentSteps = [...currentSteps, ...steps]; currentGm = [...currentGm, { ...gm, stepIndices: [4] }]; } };
+  return { client, calls, finishStep: idx => { currentSteps[idx] = { ...currentSteps[idx], status: 3 }; fullyIdle = true; active = false; }, tick: ms => { now += ms; }, append: () => { currentSteps = [...currentSteps, ...steps]; currentGm = [...currentGm, { ...gm, stepIndices: [4] }]; } };
 }
 
 test('conversation IDs validate paths and preserve remote case', () => {
@@ -156,4 +157,42 @@ test('LS telemetry surfaces stay enabled without node SQLite', () => {
   assert.equal(modules.bottomStatusBar, true);
   assert.equal(modules.turnMetrics, true);
   assert.equal(modules.sshRemote, false);
+});
+
+test('LS pagination rewinds to a previously running current-turn step outside the overlap', async () => {
+  const initialSteps = [steps[0], { type: 132, status: 'CORTEX_STEP_STATUS_RUNNING' }, ...Array(14).fill(steps[2])];
+  const f = fixture({ initialSteps, active: false });
+  const first = await f.client.fetchHostConversationMetrics(cid);
+  assert.equal(first.fullyIdle, false);
+  assert.equal(first.steps[1].status, 'CORTEX_STEP_STATUS_RUNNING');
+  const count = f.calls.length;
+  f.finishStep(1);
+  f.tick(3501);
+  const next = await f.client.fetchHostConversationMetrics(cid);
+  assert.equal(next.fullyIdle, true);
+  assert.equal(next.steps[1].status, 3);
+  assert.equal(f.calls.slice(count).find(x => x.method === 'GetCascadeTrajectorySteps').body.stepOffset, 1);
+  f.client.stop();
+});
+
+test('LS metrics distinguish fully idle, previous-turn stale steps and current-turn tools', () => {
+  const tool = { type: 132, status: 2, metadata: { startedAt: '2026-01-01T00:00:00Z' } };
+  const reader = createMetricsReader({ getConfig: () => ({}) });
+  const runStatus = 'CASCADE_RUN_STATUS_IDLE';
+  const cases = [
+    { steps: [steps[0], tool, steps[1], { type: 23, status: 2 }], fullyIdle: true, expected: 'idle', idx: -1 },
+    { steps: [steps[0], tool, steps[0], steps[1]], fullyIdle: false, expected: 'idle', idx: -1 },
+    { steps: [steps[0], tool, steps[1]], fullyIdle: false, expected: 'tool', idx: 1 },
+    { steps: [steps[0], steps[1], { type: 15, status: 2, metadata: { startedAt: '2026-01-01T00:00:00Z' } }], fullyIdle: false, expected: 'llm', idx: 2 }
+  ];
+  for (const [i, data] of cases.entries()) {
+    const summary = parseLsStepsSummary(data.steps, runStatus, { fullyIdle: data.fullyIdle });
+    assert.equal(summary.status.pendingKind, data.expected);
+    assert.equal(summary.compacting, false);
+    assert.equal(summary.status.pendingStepIdx, data.idx);
+    assert.equal(summary.status.pendingStartedAtMs, data.expected === 'idle' ? 0 : Date.parse(tool.metadata.startedAt));
+    const snapshot = reader.buildLsConversationMetrics(cid, { ...data, sig: `idle-${i}`, runStatus, generatorMetadata: [gm] });
+    assert.equal(snapshot.status.pendingKind, data.expected);
+    assert.equal(snapshot.session.status, data.expected === 'idle' ? 'ready' : 'running');
+  }
 });
