@@ -111,7 +111,33 @@
       let refreshTimer = null;
       let liveProbeTimer = null;
       let routeTimer = null;
-      let nameSaveTimer = null;
+      const nameSaveTimers = new Map();
+      let cloudConfigVersion = 0;
+      let pendingCloudConfig = null;
+      let chooseCreateLocation = false;
+      const collapseKey = 'ag_po_collapsed_envs_v1';
+      const collapsedEnvs = new Set();
+      try {
+        const saved = JSON.parse(window.localStorage?.getItem(collapseKey) ?? '[]');
+        if (Array.isArray(saved)) {
+          for (const id of saved) {
+            if (typeof id === 'string') collapsedEnvs.add(id);
+          }
+        }
+      } catch (error) {
+        console.warn('[分类卡] 无法读取大区折叠状态', error.message);
+      }
+
+      function setEnvCollapsed(location, collapsed) {
+        if (collapsed === collapsedEnvs.has(location)) return;
+        if (collapsed) collapsedEnvs.add(location);
+        else collapsedEnvs.delete(location);
+        try {
+          window.localStorage?.setItem(collapseKey, JSON.stringify([...collapsedEnvs]));
+        } catch (error) {
+          console.warn('[分类卡] 仅在当前窗口记住折叠状态', error.message);
+        }
+      }
       let editingLocation = '';
       let locationsSubscription;
       let reduxSubscription;
@@ -254,6 +280,7 @@
       }
 
       let localPoConfig = cleanLocalConfig(boot.projectOrganizer || boot.userConfig?.projectOrganizer);
+      let cloudPoConfig = cleanLocalConfig(boot.cloudProjectOrganizer || boot.userConfig?.cloudProjectOrganizer);
       let remoteOrganizersState = boot.remoteOrganizers || boot.userConfig?.remoteOrganizers || {};
       let viewMode = localPoConfig.viewMode;
       let poConfig = localPoConfig;
@@ -281,14 +308,20 @@
       }
 
       function selectedLocation() {
-        return view?.env?.startsWith('env:rc~') ? view.env.slice(4) : '';
+        return view?.env === 'env:cloud' ? 'cloud' : view?.env?.startsWith('env:rc~') ? view.env.slice(4) : '';
+      }
+
+      function organizerConfigAt(locationId) {
+        if (!locationId) return localPoConfig;
+        if (locationId === 'cloud') return cloudPoConfig;
+        return remoteSections.get(locationId)?.config;
       }
 
       function selectOrganizer(locationId) {
-        const section = remoteSections.get(locationId);
-        if (locationId && !section) return false;
+        const config = organizerConfigAt(locationId);
+        if (!config) return false;
         currentLocation = locationId;
-        poConfig = section ? section.config : localPoConfig;
+        poConfig = config;
         return true;
       }
 
@@ -304,10 +337,10 @@
           if (!locations.has(id)) locations.set(id, { id, meta, ids: new Set() });
           return locations.get(id);
         };
-        for (const loc of view.locations?.locationsProvider?.getState?.() || []) {
+        for (const loc of view.deviceList) {
           if (loc.id?.startsWith('rc~')) addLocation(loc.id, loc);
         }
-        if (selectedLocation()) addLocation(selectedLocation());
+        if (selectedLocation().startsWith('rc~')) addLocation(selectedLocation());
         const knownRemoteLocs = new Set();
         const primaryIds = [...nativeProjects.map(p => p.id), ...managedProjects.map(p => p.id)];
         const addProjectId = (id) => {
@@ -318,7 +351,7 @@
           if (scoped) {
             knownRemoteLocs.add(scoped.locationId);
             addLocation(scoped.locationId).ids.add(nativeId);
-          } else if (!id.startsWith('rc~')) {
+          } else if (!id.startsWith('rc~') && projectLocation(id) !== 'cloud') {
             local.add(id);
           }
         };
@@ -344,13 +377,9 @@
             scopeOrganizerConfigToLocation(entry?.config, id);
           remoteSections.set(id, { entry, config, label, deviceId: peer?.deviceId || '' });
           remoteLocations.push({ id, label, projectIds });
-          if (!view.environments.size) {
-            view.environments.set('', '全部');
-            view.environments.set('env:local', '本地');
-          }
           view.environments.set('env:' + id, label);
         }
-        return { localProjectIds: [...local], remoteLocations };
+        return { localProjectIds: [...local], cloudProjectIds: [...view.cloudIds], remoteLocations };
       }
 
       function escHtml(s) {
@@ -1853,6 +1882,14 @@
         openMenu?.refreshView?.();
       }
 
+      function switchEnvironment(key) {
+        const next = view.filters.filter(f => !f.startsWith('env:'));
+        if (key) next.push(key);
+        creatingCategory = false;
+        renamingCatId = '';
+        writeView({ projectsFilterBy: JSON.stringify(next) });
+      }
+
       function readView() {
         const storage = findStorageService();
         syncViewStorage(storage);
@@ -1886,13 +1923,12 @@
         const env = filters.find(id => id.startsWith('env:'));
         const locations = registry?.get('conversationLocations');
         subscribeToDevices(locations, findReduxStore());
-        const list = locations?.locationsProvider?.getState?.();
+        const deviceList = locations?.locationsProvider?.getState?.() ?? [];
         const environments = new Map();
-        if (list?.length > 1 || pms?.cloudEnabledProvider?.getState?.()) {
-          environments.set('', '全部');
-          for (const loc of list?.length > 1 ? list : [{ id: 'local' }, { id: 'cloud' }]) {
-            environments.set('env:' + loc.id, ({ local: '本地', cloud: '云端' })[loc.id] || loc.label || loc.name || loc.id);
-          }
+        environments.set('', '全部');
+        environments.set('env:local', '本地');
+        if (pms?.cloudEnabledProvider?.getState?.() || deviceList.some(loc => loc.id === 'cloud') || env === 'env:cloud') {
+          environments.set('env:cloud', '云端');
         }
         const showPlugins = Boolean(registry?.get('extensibility')?.showUISidecars?.getState?.());
         const labels = [];
@@ -1912,7 +1948,7 @@
             enabled: (read(option.persistentKey) ?? String(Boolean(option.defaultOn))) === 'true'
           }));
         return {
-          storage, keys, filters, defaults, days, env, environments, locations, pms, registry, showPlugins, custom, labels, decorators,
+          storage, keys, filters, defaults, days, env, environments, locations, deviceList, pms, registry, showPlugins, custom, labels, decorators,
           projectsState: pms?.projectsStateProvider?.getState?.(),
           archived: read('projectsArchivedOnlyView') === 'true',
           worktrees: registry?.get('vcsWorkspaceCreation')?.worktrees !== false,
@@ -1921,17 +1957,67 @@
         };
       }
 
-      function matchesProjectEnv(pid, conversationCloud = false) {
-        const { env, locations, pms } = view;
-        if (!env || view.archived) return true;
-        const location = locations?.locationIdForProject?.(pid) || parseRemoteControlScopedId(pid)?.locationId;
-        if (location?.startsWith('rc~')) return env === 'env:' + location;
-        if (env !== 'env:local' && env !== 'env:cloud') return env === 'env:' + location;
-        const backendType = getNativeProjectState(pid)?.project?.backendType;
+      function projectLocation(pid) {
+        const remote = parseRemoteControlScopedId(pid);
+        if (remote) return remote.locationId;
+        return view.cloudIds.has(pid) ? 'cloud' : '';
+      }
+
+      function isCloudProject(pid, backendType) {
+        const { locations, pms } = view;
+        const location = locations?.locationIdForProject?.(pid);
+        backendType ??= getNativeProjectState(pid)?.project?.backendType;
         const inGroup = group => group?.has?.(pid) || group?.includes?.(pid);
-        const cloud = conversationCloud || backendType === 2 || backendType === 3 || location === 'cloud' ||
+        return backendType === 2 || backendType === 3 || location === 'cloud' ||
           inGroup(pms?.cloudProjectIds) || inGroup(pms?.enterpriseProjectIds);
-        return (env === 'env:cloud') === Boolean(cloud);
+      }
+
+      function configProjectIds(cfg) {
+        return [...cfg.projectOrder, ...cfg.hibernatedProjectIds, ...cfg.expandedProjectIds,
+          ...Object.keys(cfg.projectNames), ...Object.keys(cfg.projectCategory)];
+      }
+
+      function matchesProjectEnv(pid, conversationCloud = false) {
+        if (!view.env) return true;
+        const location = projectLocation(pid);
+        return selectedLocation() === (conversationCloud && !location ? 'cloud' : location);
+      }
+
+      function splitCloudProjects(ids) {
+        if (!ids.size || hasMeaningfulContent(cloudPoConfig)) return;
+        const local = localPoConfig;
+        const moved = {};
+        const lists = ['projectOrder', 'hibernatedProjectIds', 'expandedProjectIds'];
+        for (const key of lists) {
+          moved[key] = local[key].filter(id => ids.has(id));
+        }
+        for (const key of ['projectCategory', 'projectNames']) {
+          moved[key] = Object.fromEntries(Object.entries(local[key]).filter(([id]) => ids.has(id)));
+        }
+        if (!hasMeaningfulContent(moved) && !moved.expandedProjectIds.length) return;
+        const referenced = new Set(Object.values(moved.projectCategory));
+        cloudPoConfig = cleanLocalConfig({
+          ...moved,
+          expandedProjectIds: [...cloudPoConfig.expandedProjectIds, ...moved.expandedProjectIds],
+          uncategorizedCollapsed: local.uncategorizedCollapsed,
+          categories: local.categories.filter(cat => referenced.has(cat.id))
+        });
+        // 云端写入确认后才清理本机项目映射，保留共享分类和本机空分类。
+        const version = ++localConfigVersion;
+        persistConfig('cloud').then(result => {
+          if (disposed) return;
+          if (!result?.ok) {
+            console.warn('[分类卡] 云端分类迁移未确认', result?.error);
+            return;
+          }
+          if (version !== localConfigVersion) return;
+          for (const key of lists) local[key] = local[key].filter(id => !ids.has(id));
+          for (const id of ids) {
+            delete local.projectCategory[id];
+            delete local.projectNames[id];
+          }
+          persistConfig('');
+        });
       }
 
       function matchesView(c) {
@@ -2063,7 +2149,7 @@
           openMenu.anchorEl = document.getElementById('ag-po-view-options-btn') || anchorEl;
         };
         openMenu = { type: 'view', anchorEl, refreshView };
-        refreshView(readView());
+        refreshView(view);
         positionMenu(menu, anchorEl);
       }
 
@@ -2109,14 +2195,10 @@
             projectsFilterBy: JSON.stringify(filters.filter(f => f !== 'last_7_days'))
           }));
         }
-        if (environments.size) {
+        if (environments.size > 2) {
           filterHtml += divider + '<div class="ag-po-menu-sec">运行环境</div>';
           for (const [id, label] of environments) {
-            filterHtml += row(id || 'env:', label, (env ?? '') === id, () => {
-              const next = filters.filter(f => !f.startsWith('env:'));
-              if (id) next.push(id);
-              writeView({ projectsFilterBy: JSON.stringify(next) });
-            });
+            filterHtml += row(id || 'env:', label, (env ?? '') === id, () => switchEnvironment(id));
           }
         }
         filterHtml += divider + custom.map(f => toggle(f.id, f.label)).join('') + toggle('scheduled', '显示自动化任务');
@@ -3230,14 +3312,14 @@
           for (const pid of allPids) {
             const nativePid = parseRemoteControlScopedId(pid)?.nativeId || pid;
             if (!pid || !VALID_ID_RE.test(pid) || seen.has(pid) || nativePid === 'outside-of-project' || nativePid === 'default-cli-project') continue;
-            if ((parseRemoteControlScopedId(pid)?.locationId || '') !== currentLocation) continue;
+            if (projectLocation(pid) !== currentLocation) continue;
             // 历史对话和排序可能残留已删项目。仅在原生服务不可用或远端项目列表尚未加载时以缓存/会话兜底。
             const managedProj = managedById.get(pid);
             const state = !managedProj && pms ? getNativeProjectState(pid) : null;
             const project = managedProj || state?.project;
             const cachedName = poConfig.projectNames[pid];
             const isHibernated = poConfig.hibernatedProjectIds.includes(pid);
-            const remoteConversation = Boolean(currentLocation && !managedProjects.length && !nativeProjects.length && convsByProject.has(pid));
+            const remoteConversation = Boolean(currentLocation.startsWith('rc~') && !managedProjects.length && !nativeProjects.length && convsByProject.has(pid));
             if (!isHibernated && !remoteConversation && !(pms ? project : cachedName)) continue;
             const pConvs = convsByProject.get(pid) || [];
             if (!isHibernated && !pConvs.length && !managedProj && pms && isHiddenEmptyNativeProject(pid, state)) continue;
@@ -3276,7 +3358,9 @@
         }
 
         // 远端名称和排序只补到内存，等用户编辑时一并保存。
-        if (!currentLocation && (namesDirty || orderDirty)) scheduleProjectNamesSave();
+        if (!currentLocation.startsWith('rc~') && (namesDirty || orderDirty)) {
+          scheduleProjectNamesSave(currentLocation);
+        }
         const requireConvs = view.archived || view.days !== 'any';
         if (!requireConvs && !view.env) return projects;
         return projects.filter(p => poConfig.hibernatedProjectIds.includes(p.id) ||
@@ -3351,6 +3435,19 @@
         renderOrganizer();
       };
 
+      window.__ag_on_cloud_organizer_sync = (nextCfg) => {
+        if (disposed || !nextCfg || typeof nextCfg !== 'object') return;
+        cloudConfigVersion++;
+        if (isDragActive()) {
+          pendingCloudConfig = nextCfg;
+          return;
+        }
+        clearTimeout(nameSaveTimers.get('cloud'));
+        nameSaveTimers.delete('cloud');
+        cloudPoConfig = cleanLocalConfig(nextCfg);
+        renderOrganizer({ fromSilentRefresh: true });
+      };
+
       window.__ag_on_remote_organizers_sync = (state) => {
         if (disposed || !state || typeof state !== 'object') return;
         remoteOrganizersState = state;
@@ -3359,9 +3456,9 @@
       };
 
       function persistConfig(locationId = currentLocation) {
+        clearTimeout(nameSaveTimers.get(locationId));
+        nameSaveTimers.delete(locationId);
         if (!locationId) {
-          clearTimeout(nameSaveTimer);
-          nameSaveTimer = null;
           localConfigVersion++;
           localPoConfig = cleanLocalConfig(localPoConfig);
           if (!currentLocation) poConfig = localPoConfig;
@@ -3369,6 +3466,14 @@
             scope: { kind: 'local' }, projectOrganizer: localPoConfig
           });
           return;
+        }
+        if (locationId === 'cloud') {
+          cloudConfigVersion++;
+          cloudPoConfig = cleanLocalConfig(cloudPoConfig);
+          if (currentLocation === 'cloud') poConfig = cloudPoConfig;
+          return callBinding('__agSaveProjectOrganizerConfig', {
+            scope: { kind: 'cloud' }, projectOrganizer: cloudPoConfig
+          });
         }
         const section = remoteSections.get(locationId);
         const { deviceId, config } = section;
@@ -3384,11 +3489,11 @@
         });
       }
 
-      function scheduleProjectNamesSave() {
-        clearTimeout(nameSaveTimer);
-        nameSaveTimer = setTimeout(() => {
-          if (!disposed) persistConfig('');
-        }, 1200);
+      function scheduleProjectNamesSave(location) {
+        clearTimeout(nameSaveTimers.get(location));
+        nameSaveTimers.set(location, setTimeout(() => {
+          if (!disposed) persistConfig(location);
+        }, 1200));
       }
 
       function hasActivePollingNeed() {
@@ -3435,6 +3540,7 @@
           return;
         }
         const reqVer = localConfigVersion;
+        const cloudVer = cloudConfigVersion;
         const remoteVer = remoteVersion;
         isRefreshing = true;
         refreshIsManual = !silent;
@@ -3447,6 +3553,10 @@
           }, 8000);
           if (disposed) return;
           if (res && res.ok) {
+            if (res.cloudConfig && cloudVer === cloudConfigVersion && !nameSaveTimers.has('cloud') &&
+                !creatingCategory && !renamingCatId && !isDragActive()) {
+              cloudPoConfig = cleanLocalConfig(res.cloudConfig);
+            }
             if (res.remoteOrganizers && remoteVer === remoteVersion) {
               remoteOrganizersState = res.remoteOrganizers;
               remoteVersion++;
@@ -3881,7 +3991,7 @@
       }
 
       function openProjectMenu(projectId, anchorEl, rowEl) {
-        const location = parseRemoteControlScopedId(projectId)?.locationId || '';
+        const location = projectLocation(projectId);
         if (!selectOrganizer(location)) return;
         if (openMenu && openMenu.type === 'project' && openMenu.id === projectId) {
           closeMenu();
@@ -3997,6 +4107,8 @@
             assignProjectToCategory(projectId, '');
           } else if (act === 'new-cat-assign') {
             creatingCategory = true;
+            chooseCreateLocation = false;
+            setEnvCollapsed(location, false);
             editingLocation = location;
             createAssignProjectId = projectId;
             renamingCatId = '';
@@ -4132,9 +4244,10 @@
           };
         }
         const pid = (conv && conv.projectId) || (sum && sum.trajectoryMetadata && sum.trajectoryMetadata.projectId) || '';
+        const config = pid && organizerConfigAt(projectLocation(pid));
         const pState = pid ? getNativeProjectState(pid) : null;
         const projectName =
-          (pid && (remoteSections.get(parseRemoteControlScopedId(pid)?.locationId)?.config || localPoConfig).projectNames[pid]) ||
+          (config && config.projectNames[pid]) ||
           (pState && pState.project && pState.project.name) ||
           '';
         return { conv, projectName, sum };
@@ -4790,7 +4903,47 @@
         return { catRunState, statusHtml };
       }
 
-      function renderToolbar(hibCount) {
+      function renderEnvChips(conversations) {
+        if (viewMode === 'native' || view.environments.size <= 2) return '';
+        const states = new Map();
+        for (const conv of conversations) {
+          if (conv.archived || !conv.projectId) continue;
+          const key = 'env:' + (projectLocation(conv.projectId) || 'local');
+          if (states.get(key) === 'running') continue;
+          const sideState = getOwnerSideQuestionSummary(conv.id).state;
+          if (isRunningState(conv.runState) || sideState === 'running') {
+            states.set(key, 'running');
+          } else if (runtimeState.completed[conv.id] || sideState === 'completed') {
+            states.set(key, 'completed');
+          }
+        }
+        let html = '<div class="ag-po-env-chips" aria-label="运行环境">';
+        for (const [key, label] of view.environments) {
+          const state = states.get(key);
+          html += '<button type="button" class="ag-po-env-chip" data-po-env="' + escHtml(key) +
+            '" aria-pressed="' + (key === (view.env || '')) + '">' +
+            (state ? '<span class="ag-po-dot" data-state="' + state + '" title="' +
+              (state === 'running' ? '运行中' : '已完成') + '"></span>' : '') + escHtml(label) + '</button>';
+        }
+        return html + '</div>';
+      }
+
+      function renderEnvHeader(location, kind, items, collapsed) {
+        const label = view.environments.get('env:' + (location || 'local'));
+        const icon = kind === 'local' ? 'M2 3h12v9H2zM5 14h6' :
+          kind === 'cloud' ? 'M5 13a3.5 3.5 0 0 1-1-6.85A4.6 4.6 0 0 1 13 7a3 3 0 0 1-1 6Z' :
+          'M2 3h12v9H2zM5 14h6M5 7h6M9 5l2 2-2 2';
+        const { statusHtml } = renderCategoryStatusHtml(items, false);
+        return '<div class="ag-po-env-header"><button type="button" data-po-env-toggle="1" aria-expanded="' +
+          !collapsed + '">' + SVG_CHEV.replace('class="ag-po-chev"', 'class="ag-po-chev" data-open="' + (collapsed ? '0' : '1') + '"') +
+          '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="' +
+          icon + '"/></svg><span class="ag-po-env-name" title="' + escHtml(label) + '">' + escHtml(label) +
+          '</span><span class="ag-po-env-count">' + items.length + '</span>' + statusHtml + '</button>' +
+          (viewMode === 'categories' ? '<button type="button" class="ag-po-icon-btn" data-po-env-add="1" title="在此环境新建分类">' + SVG_PLUS + '</button>' : '') +
+          '</div>';
+      }
+
+      function renderToolbar(hibCount, conversations) {
         const bar = document.getElementById('ag-project-organizer-bar');
         if (!bar) return;
         const mode = viewMode;
@@ -4808,6 +4961,7 @@
           (mode === 'native' ? '1' : '0') +
           '">原生</button>' +
           '</div>' +
+          renderEnvChips(conversations) +
           '<div class="ag-po-bar-actions">' +
           (mode === 'native' ? '' :
             '<button type="button" id="ag-po-view-options-btn" class="ag-po-icon-btn" title="视图筛选" aria-label="视图筛选" aria-haspopup="menu"' +
@@ -4825,7 +4979,10 @@
           '</div>';
         if (nextBarHtml === lastRenderedBarHtml && bar.innerHTML) return;
         lastRenderedBarHtml = nextBarHtml;
+        const scroll = bar.querySelector('.ag-po-env-chips')?.scrollLeft;
         bar.innerHTML = nextBarHtml;
+        const chips = bar.querySelector('.ag-po-env-chips');
+        if (chips && scroll) chips.scrollLeft = scroll;
       }
 
       function renderOrganizer(opts = {}) {
@@ -4845,25 +5002,42 @@
         }
         const nativeProjects = discoverNativeProjects();
         const managed = listNativeManagedProjects(view.pms);
+        view.cloudIds = new Set(configProjectIds(cloudPoConfig));
+        const managedTypes = new Map(managed.map(project => [project.id, project.backendType]));
+        const candidates = new Set([...nativeProjects.map(project => project.id), ...managedTypes.keys()]);
+        for (const id of configProjectIds(localPoConfig)) candidates.add(id);
+        for (const conv of effectiveConvs) {
+          if (typeof conv.projectId === 'string' && conv.projectId) candidates.add(conv.projectId);
+        }
+        for (const id of candidates) {
+          if (!id.startsWith('rc~') && isCloudProject(id, managedTypes.get(id))) view.cloudIds.add(id);
+        }
+        if (view.cloudIds.size || cloudPoConfig.categories.length) view.environments.set('env:cloud', '云端');
+        splitCloudProjects(view.cloudIds);
         view.inventory = projectInventory(nativeProjects, managed, effectiveConvs);
         const selected = selectedLocation();
-        const locations = view.env ? [selected] : ['', ...view.inventory.remoteLocations.map(loc => loc.id)];
+        const locations = view.env ? [selected] : [...view.environments.keys()]
+          .filter(key => key.startsWith('env:'))
+          .map(key => key === 'env:local' ? '' : key.slice(4));
         const convs = groupConversations(effectiveConvs);
         const sections = [];
         let totalHibernated = 0;
         for (const location of locations) {
-          selectOrganizer(location);
-          const belongs = p => (parseRemoteControlScopedId(p.id)?.locationId || '') === location;
+          if (!selectOrganizer(location)) continue;
+          const belongs = p => projectLocation(p.id) === location;
           const catalog = buildProjectCatalog(nativeProjects.filter(belongs), managed.filter(belongs), convs);
           const sleeping = new Set(poConfig.hibernatedProjectIds);
           const activeProjects = catalog.filter(p => !sleeping.has(p.id));
           const hibernatedProjects = catalog.filter(p => sleeping.has(p.id));
           totalHibernated += hibernatedProjects.length;
-          if (locations.length > 1 && !catalog.length && !poConfig.categories.length && !creatingCategory) continue;
+          if (!view.env && viewMode === 'hibernated' && !hibernatedProjects.length) continue;
+          if (!view.env && viewMode === 'categories' && !activeProjects.length &&
+              (!poConfig.categories.length || view.archived || view.days !== 'any') &&
+              !(creatingCategory && !chooseCreateLocation && editingLocation === location)) continue;
           sections.push({ location, activeProjects, hibernatedProjects });
         }
         selectOrganizer(selected);
-        renderToolbar(totalHibernated);
+        renderToolbar(totalHibernated, effectiveConvs);
         syncMainHeaderStatusIndicators(getActiveConversationId());
         if (viewMode === 'native') return;
 
@@ -4879,16 +5053,22 @@
             (view.archived ? '当前仅看已归档对话' : '已筛选：' + escHtml(view.labels.join(' · '))) +
             '</span><button type="button" data-view-reset="1">' + (view.archived ? '退出' : '重置') + '</button></div>';
         }
+        const grouped = !view.env && (sections.length > 1 || (creatingCategory && view.environments.size > 2));
+        if (creatingCategory && chooseCreateLocation) html += renderCreateForm();
+        if (!sections.length && !creatingCategory) {
+          html += renderDeviceProjects({ location: '', activeProjects: [], hibernatedProjects: [] }, activeConvId);
+        }
         for (const section of sections) {
-          const { location, hibernatedProjects } = section;
-          if (viewMode === 'hibernated' && !hibernatedProjects.length && totalHibernated) continue;
+          const { location, activeProjects, hibernatedProjects } = section;
           selectOrganizer(location);
-          const remote = remoteSections.get(location);
-          html += '<section data-po-location="' + escHtml(location) + '">';
-          if (remote && !selected) {
-            html += '<div class="ag-po-device-heading">云端设备 · ' + escHtml(remote.label) + '</div>';
+          const kind = location === 'cloud' ? 'cloud' : location ? 'remote' : 'local';
+          const collapsed = grouped && collapsedEnvs.has(location);
+          html += '<section data-po-location="' + escHtml(location) + '"' +
+            (grouped ? ' class="ag-po-env-section" data-po-env-kind="' + kind + '"' : '') + '>';
+          if (grouped) {
+            html += renderEnvHeader(location, kind, viewMode === 'hibernated' ? hibernatedProjects : activeProjects, collapsed);
           }
-          html += renderDeviceProjects(section, activeConvId);
+          if (!collapsed) html += renderDeviceProjects(section, activeConvId);
           html += '</section>';
         }
         selectOrganizer(selected);
@@ -4898,30 +5078,38 @@
         body.scrollTop = prevScroll;
       }
 
+      function renderCreateForm() {
+        let picker = '';
+        if (chooseCreateLocation) {
+          picker = '<select id="ag-po-create-env" aria-label="新分类所属环境">';
+          for (const [key, label] of view.environments) {
+            if (key) picker += '<option value="' + escHtml(key) + '">' + escHtml(label) + '</option>';
+          }
+          picker += '</select>';
+        }
+        const assignName =
+          createAssignProjectId && poConfig.projectNames[createAssignProjectId]
+            ? '（移入「' + poConfig.projectNames[createAssignProjectId] + '」）'
+            : '';
+        return '<form class="ag-po-inline-form" id="ag-po-create-form">' + picker +
+          '<input type="text" id="ag-po-create-input" class="ag-po-inline-input" maxlength="48" autocomplete="off" spellcheck="false" placeholder="' +
+          escHtml('输入分类名' + assignName + '…') +
+          '" />' +
+          '<button type="submit" class="ag-po-inline-ok">创建</button>' +
+          '<button type="button" class="ag-po-inline-cancel" data-po-cancel-create="1">取消</button>' +
+          '</form>';
+      }
+
       function renderDeviceProjects({ location, activeProjects, hibernatedProjects }, activeConvId) {
-        const filtered = view.archived || view.days !== 'any' || Boolean(view.env && !location);
+        const filtered = view.archived || view.days !== 'any';
         const catNameById = new Map(poConfig.categories.map(c => [c.id, c.name]));
         let html = '';
-        if (creatingCategory && editingLocation === location) {
-          const assignName =
-            createAssignProjectId && poConfig.projectNames[createAssignProjectId]
-              ? '（移入「' + poConfig.projectNames[createAssignProjectId] + '」）'
-              : '';
-          html +=
-            '<form class="ag-po-inline-form" id="ag-po-create-form">' +
-            '<input type="text" id="ag-po-create-input" class="ag-po-inline-input" maxlength="48" autocomplete="off" spellcheck="false" placeholder="' +
-            escHtml('输入分类名' + assignName + '…') +
-            '" />' +
-            '<button type="submit" class="ag-po-inline-ok">创建</button>' +
-            '<button type="button" class="ag-po-inline-cancel" data-po-cancel-create="1">取消</button>' +
-            '</form>';
-        }
-
+        if (creatingCategory && !chooseCreateLocation && editingLocation === location) html += renderCreateForm();
         if (viewMode === 'categories') {
           if (filtered && !activeProjects.length) {
             html += '<div class="ag-po-empty">' + (view.archived ? '暂无已归档对话' : '暂无符合条件的对话') + '</div>';
           }
-          if (!location && !filtered && poConfig.categories.length === 0 && hibernatedProjects.length === 0 && !creatingCategory) {
+          if (!filtered && poConfig.categories.length === 0 && hibernatedProjects.length === 0 && !creatingCategory) {
             html +=
               '<div class="ag-po-tip">点击右上角 <strong>+</strong> 新建分类，悬停项目点 <strong>···</strong> 可归类或休眠（保留全部历史对话）。</div>';
           }
@@ -5071,6 +5259,13 @@
       function attachListenersToBar(bar) {
         bar.addEventListener('click', (ev) => {
           selectOrganizer(selectedLocation());
+          const chip = ev.target?.closest?.('[data-po-env]');
+          if (chip) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            switchEnvironment(chip.getAttribute('data-po-env'));
+            return;
+          }
           const tabBtn = ev.target && ev.target.closest ? ev.target.closest('[data-po-tab]') : null;
           if (tabBtn) {
             ev.preventDefault();
@@ -5091,7 +5286,9 @@
             ev.stopPropagation();
             closeMenu();
             creatingCategory = true;
+            chooseCreateLocation = !view.env && view.environments.size > 2;
             editingLocation = currentLocation;
+            if (!chooseCreateLocation) setEnvCollapsed(currentLocation, false);
             createAssignProjectId = '';
             renamingCatId = '';
             if (viewMode !== 'categories') {
@@ -5163,6 +5360,13 @@
 
       function flushPendingSyncOrRender(shouldRender) {
         if (disposed) return;
+        if (pendingCloudConfig) {
+          clearTimeout(nameSaveTimers.get('cloud'));
+          nameSaveTimers.delete('cloud');
+          cloudPoConfig = cleanLocalConfig(pendingCloudConfig);
+          pendingCloudConfig = null;
+          shouldRender = true;
+        }
         if (pendingSyncConfig) {
           const next = pendingSyncConfig;
           pendingSyncConfig = null;
@@ -5219,6 +5423,14 @@
         const clampY = (y) => Math.max(bodyRect.top + 2, Math.min(bodyRect.bottom - 2, y));
 
         const section = dragState.section;
+        if (section !== body) {
+          const rect = section.getBoundingClientRect();
+          if (clientY < rect.top || clientY >= rect.bottom || clientX < rect.left || clientX >= rect.right) {
+            dragState.dropTarget = null;
+            hideDropLine(line);
+            return;
+          }
+        }
         if (dragState.type === 'category') {
           const catEls = Array.from(section.querySelectorAll('.ag-po-cat[data-cat-id]'));
           if (catEls.length < 2) {
@@ -5494,6 +5706,7 @@
           cleanupDragUi();
           return;
         }
+        if (dragState.hasMoved && Number.isFinite(ev.clientY)) updateDragPosition(ev.clientX, ev.clientY);
         const { type, id, dropTarget, location } = dragState;
         selectOrganizer(location);
         suppressClickUntil = Date.now() + 420;
@@ -5505,7 +5718,9 @@
           mutated = reorderProjectDrop(id, dropTarget);
         }
         if (mutated) {
-          pendingSyncConfig = null;
+          if (!location) pendingSyncConfig = null;
+          if (location === 'cloud') pendingCloudConfig = null;
+          flushPendingSyncOrRender(false);
         } else {
           flushPendingSyncOrRender(true);
         }
@@ -5626,7 +5841,18 @@
             const assignPid = createAssignProjectId;
             creatingCategory = false;
             createAssignProjectId = '';
-            if (selectOrganizer(editingLocation)) createCategory(val, assignPid);
+            const env = document.getElementById('ag-po-create-env')?.value;
+            if (chooseCreateLocation) {
+              if (!env || !view.environments.has(env)) {
+                renderOrganizer();
+                return;
+              }
+              editingLocation = env === 'env:local' ? '' : env.slice(4);
+            }
+            if (selectOrganizer(editingLocation)) {
+              setEnvCollapsed(editingLocation, false);
+              createCategory(val, assignPid);
+            }
             renderOrganizer();
             return;
           }
@@ -5708,6 +5934,25 @@
 
           const section = target.closest('[data-po-location]');
           if (!selectOrganizer(section?.getAttribute('data-po-location') ?? selectedLocation())) return;
+          const add = target.closest('[data-po-env-add]');
+          if (add || target.closest('[data-po-env-toggle]')) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            closeMenu();
+            if (add) {
+              creatingCategory = true;
+              chooseCreateLocation = false;
+              editingLocation = currentLocation;
+              createAssignProjectId = '';
+              renamingCatId = '';
+              setEnvCollapsed(currentLocation, false);
+            } else {
+              setEnvCollapsed(currentLocation, !collapsedEnvs.has(currentLocation));
+            }
+            renderOrganizer();
+            if (add) focusInlineInput('ag-po-create-input');
+            return;
+          }
           const badge = target.closest('[data-pr-url]');
           if (badge) {
             ev.preventDefault();
@@ -5795,7 +6040,7 @@
             ev.stopPropagation();
             closeMenu();
             const pid = restoreBtn.getAttribute('data-proj-restore') || '';
-            if (selectOrganizer(parseRemoteControlScopedId(pid)?.locationId || '')) restoreProject(pid);
+            if (selectOrganizer(projectLocation(pid))) restoreProject(pid);
             return;
           }
 
@@ -5834,7 +6079,7 @@
             ev.stopPropagation();
             closeMenu();
             const pid = projToggle.getAttribute('data-proj-toggle') || '';
-            if (selectOrganizer(parseRemoteControlScopedId(pid)?.locationId || '')) toggleProjectExpanded(pid);
+            if (selectOrganizer(projectLocation(pid))) toggleProjectExpanded(pid);
             return;
           }
 
@@ -6067,7 +6312,7 @@
             clearInterval(routeTimer);
             routeTimer = null;
           }
-          clearTimeout(nameSaveTimer);
+          for (const timer of nameSaveTimers.values()) clearTimeout(timer);
           clearTimeout(reduxTimer);
           for (const subscription of [locationsSubscription, reduxSubscription]) {
             if (typeof subscription === 'function') subscription();
@@ -6082,6 +6327,7 @@
           window.__ag_on_project_organizer_data = null;
           window.__ag_on_project_organizer_saved = null;
           window.__ag_on_project_organizer_sync = null;
+          window.__ag_on_cloud_organizer_sync = null;
           cleanupProjectOrganizerDom();
         });
       }

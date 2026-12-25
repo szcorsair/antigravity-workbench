@@ -148,6 +148,8 @@ body.dark #ag-po-drop-line {
 /* Top toolbar */
 #ag-project-organizer-bar {
   container-type: inline-size;
+  flex-wrap: nowrap;
+  min-width: 0;
   flex: 0 0 auto;
   display: flex;
   align-items: center;
@@ -160,6 +162,7 @@ body.dark #ag-po-drop-line {
 .ag-po-tabs {
   display: inline-flex;
   align-items: center;
+  flex-shrink: 0;
   gap: 2px;
   padding: 2px;
   border-radius: 8px;
@@ -214,8 +217,9 @@ body.dark #ag-po-drop-line {
 .ag-po-bar-actions {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
+  gap: 1px;
   flex-shrink: 0;
+  margin-left: auto;
 }
 
 .ag-po-icon-btn {
@@ -263,16 +267,122 @@ body.dark #ag-po-drop-line {
   user-select: none;
 }
 
-/* 全部视图下的云端设备分区标题随侧栏主题切换颜色。 */
-.ag-po-device-heading {
-  margin: 12px 2px 6px;
-  padding: 10px 8px 6px;
-  border-top: 1px solid var(--ag-po-border);
-  color: var(--ag-po-fg);
+/* 环境切换与侧栏分区 */
+#ag-project-organizer-bar:has(.ag-po-env-chips) .ag-po-tab {
+  font-size: 12.5px;
+  line-height: 18px;
+  padding: 3px 7px;
+  gap: 4px;
+}
+
+#ag-project-organizer-bar:has(.ag-po-env-chips) .ag-po-tab-badge {
+  font-size: 10.5px;
+  padding: 1.5px 4.5px;
+}
+
+#ag-project-organizer-bar:has(.ag-po-env-chips) .ag-po-icon-btn {
+  width: 26px;
+  height: 26px;
+}
+
+.ag-po-env-chips {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  box-sizing: border-box;
+  scrollbar-width: none;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--ag-po-surface);
+}
+
+.ag-po-env-chips::-webkit-scrollbar { display: none; }
+
+.ag-po-env-chip,
+.ag-po-env-header button[data-po-env-toggle] {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  background: transparent;
+  border: 0;
+  color: var(--ag-po-fg-muted);
+  cursor: pointer;
   font-size: 12px;
+  white-space: nowrap;
+}
+
+.ag-po-env-chip {
+  flex: none;
+  line-height: 18px;
+  padding: 3px 7px;
+  border-radius: 6px;
+  background: transparent;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.ag-po-env-chip:hover { color: var(--ag-po-fg); background: var(--ag-po-hover); }
+.ag-po-env-header:hover { background: var(--ag-po-selected); }
+
+.ag-po-env-chip[aria-pressed="true"] {
+  color: var(--ag-po-accent);
+  background: var(--ag-po-surface-active);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
   font-weight: 600;
-  line-height: 1.5;
-  overflow-wrap: anywhere;
+}
+
+.ag-po-env-section {
+  --ag-po-env-color: var(--ag-po-accent);
+  margin-bottom: 8px;
+  padding-left: 4px;
+  border-left: 2px solid color-mix(in srgb, var(--ag-po-env-color) 40%, transparent);
+}
+
+.ag-po-env-section[data-po-env-kind="cloud"] { --ag-po-env-color: var(--ag-po-done-dot); }
+.ag-po-env-section[data-po-env-kind="remote"] { --ag-po-env-color: #9873d6; }
+
+.ag-po-env-header {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  background: var(--ag-po-bg);
+  border-bottom: 1px solid var(--ag-po-border);
+}
+
+.ag-po-env-header button[data-po-env-toggle] {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  padding-inline: 4px;
+  color: var(--ag-po-fg);
+  font-weight: 600;
+}
+
+.ag-po-env-header svg { flex-shrink: 0; }
+.ag-po-env-header svg:not(.ag-po-chev) { color: var(--ag-po-env-color); }
+.ag-po-env-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ag-po-env-count { color: var(--ag-po-fg-muted); font-variant-numeric: tabular-nums; }
+.ag-po-env-header .ag-po-cat-status { margin-left: auto; }
+.ag-po-env-header [aria-expanded="false"] .ag-po-cat-status { font-weight: 650 !important; }
+.ag-po-env-header [data-po-env-add] { opacity: 0.35; }
+.ag-po-env-header:is(:hover, :focus-within) [data-po-env-add] { opacity: 1; }
+
+#ag-po-create-env {
+  max-width: 28%;
+  font-size: 12px;
+  color: var(--ag-po-fg);
+  background: var(--ag-po-surface-active);
+  border: 1px solid var(--ag-po-border);
+  border-radius: 6px;
+  padding: 3px;
 }
 
 /* Inline create/rename form */

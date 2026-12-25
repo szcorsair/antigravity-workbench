@@ -216,9 +216,10 @@ export function sanitizeConfigPatch(currentCfg, patch) {
     }
     base.sshHosts = out;
   }
-  if (patch.projectOrganizer && typeof patch.projectOrganizer === 'object') {
-    base.projectOrganizer = normalizeProjectOrganizerConfig({
-      updatedAtMs: Date.now(), ...patch.projectOrganizer
+  for (const field of ['projectOrganizer', 'cloudProjectOrganizer']) {
+    if (!patch[field] || typeof patch[field] !== 'object') continue;
+    base[field] = normalizeProjectOrganizerConfig({
+      updatedAtMs: Date.now(), ...patch[field]
     }, { stripRemoteIds: true });
   }
 
@@ -368,6 +369,7 @@ export function createBundleController({ safeMode = false, cliChannel = null, ha
     },
     sshHosts: [],
     projectOrganizer: normalizeProjectOrganizerConfig(DEFAULT_PROJECT_ORGANIZER),
+    cloudProjectOrganizer: normalizeProjectOrganizerConfig(DEFAULT_PROJECT_ORGANIZER, { stripRemoteIds: true }),
     themeVars: {},
     selectors: {},
     allowedOrigins: DEFAULT_ALLOWED_ORIGINS,
@@ -507,6 +509,11 @@ export function createBundleController({ safeMode = false, cliChannel = null, ha
       ? normalizeProjectOrganizerConfig(DEFAULT_PROJECT_ORGANIZER)
       : localOrganizer(userCfg.projectOrganizer);
 
+    const cloudProjectOrganizer = normalizeProjectOrganizerConfig(
+      safeMode ? DEFAULT_PROJECT_ORGANIZER : userCfg.cloudProjectOrganizer ?? DEFAULT_PROJECT_ORGANIZER,
+      { stripRemoteIds: true }
+    );
+
     activeConfig = {
       enabled,
       channel,
@@ -521,6 +528,7 @@ export function createBundleController({ safeMode = false, cliChannel = null, ha
       modules,
       sshHosts: Array.isArray(userCfg.sshHosts) ? userCfg.sshHosts : [],
       projectOrganizer,
+      cloudProjectOrganizer,
       themeVars,
       selectors: normalizedSelectors,
       allowedOrigins: Array.isArray(userCfg.allowedOrigins) ? userCfg.allowedOrigins : DEFAULT_ALLOWED_ORIGINS,
@@ -591,6 +599,7 @@ export function createBundleController({ safeMode = false, cliChannel = null, ha
       i18nDict: mergedDict,
       modules,
       projectOrganizer,
+      cloudProjectOrganizer,
       selectors: activeConfig.selectors,
       userConfig: {
         enabled,
@@ -603,6 +612,7 @@ export function createBundleController({ safeMode = false, cliChannel = null, ha
         promptSuggestionModel,
         sshHosts: activeConfig.sshHosts,
         projectOrganizer,
+        cloudProjectOrganizer,
         modules,
         themeVars
       },
@@ -662,6 +672,12 @@ export function createBundleController({ safeMode = false, cliChannel = null, ha
     if (!Number.isSafeInteger(updatedAtMs) || updatedAtMs < 0) return { ok: false, error: '分类卡时间无效' };
     const result = updateUserConfig({ projectOrganizer: { ...nextPo, updatedAtMs } });
     return result.ok ? { ok: true, projectOrganizer: result.config.projectOrganizer } : result;
+  }
+
+  function saveCloudProjectOrganizerConfig(nextPo, { updatedAtMs = Date.now() } = {}) {
+    if (!Number.isSafeInteger(updatedAtMs) || updatedAtMs < 0) return { ok: false, error: '云端分类卡时间无效' };
+    const result = updateUserConfig({ cloudProjectOrganizer: { ...nextPo, updatedAtMs } });
+    return result.ok ? { ok: true, cloudProjectOrganizer: result.config.cloudProjectOrganizer } : result;
   }
 
   const remotePath = path.join(USER_DIR, 'remote-organizers.json');
@@ -730,6 +746,7 @@ export function createBundleController({ safeMode = false, cliChannel = null, ha
     rebuildBundleIfNeeded,
     updateUserConfig,
     saveProjectOrganizerConfig,
+    saveCloudProjectOrganizerConfig,
     getRemoteOrganizersState,
     saveRemoteOrganizerConfig,
     mergeRemoteOrganizersFromServer,

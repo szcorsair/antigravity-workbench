@@ -523,6 +523,7 @@ export function createCdpManager({
   let lastOrganizerSync = 0;
   let organizerTimer, organizerPending;
   let localProjectIds = [];
+  let cloudProjectIds = new Set();
   let conversationProjectIds = [];
 
   function remoteState() {
@@ -534,13 +535,17 @@ export function createCdpManager({
     }
   }
 
-  async function broadcastOrganizer(config, remote, exceptId) {
-    const callback = remote ? '__ag_on_remote_organizers_sync' : '__ag_on_project_organizer_sync';
+  async function broadcastOrganizer(config, kind, exceptId) {
+    const callback = {
+      local: '__ag_on_project_organizer_sync',
+      cloud: '__ag_on_cloud_organizer_sync',
+      remote: '__ag_on_remote_organizers_sync'
+    }[kind];
     const expression = `if (typeof window.${callback} === 'function') { window.${callback}(${escapeJsonForEval(config)}); }`;
     await Promise.all([...attachedTargets].map(async ([id, entry]) => {
       if (!entry.hostConfirmed || entry.isSwarmIframe || entry.isSidecarSubtarget) return;
       try {
-        if (!remote) await entry.updateNewDocScript?.();
+        if (kind !== 'remote') await entry.updateNewDocScript?.();
         if (id !== exceptId) await entry.send?.('Runtime.evaluate', { expression, returnByValue: false });
       } catch (err) {
         if (attachedTargets.has(id)) console.warn('分类卡窗口刷新失败', err.message);
@@ -554,7 +559,7 @@ export function createCdpManager({
     const ownProjectIds = [...new Set([...localProjectIds, ...conversationProjectIds,
       ...ownConfig.projectOrder, ...ownConfig.hibernatedProjectIds, ...ownConfig.expandedProjectIds,
       ...Object.keys(ownConfig.projectCategory), ...Object.keys(ownConfig.projectNames)]
-      .filter(id => typeof id === 'string' && /^[a-zA-Z0-9._:~-]{1,200}$/.test(id) && !id.startsWith('rc~')))];
+      .filter(id => typeof id === 'string' && /^[a-zA-Z0-9._:~-]{1,200}$/.test(id) && !id.startsWith('rc~') && !cloudProjectIds.has(id)))];
     const pendingWrites = Object.values(state.peers).filter(peer => peer.dirty)
       .map(({ deviceId, config, updatedAtMs }) => ({ targetDeviceId: deviceId, config, updatedAtMs }));
     const result = await familyReporter.syncOrganizers({
@@ -568,10 +573,10 @@ export function createCdpManager({
     if (self?.config && self.updatedAtMs > current.projectOrganizer.updatedAtMs) {
       const saved = bundleCtrl.saveProjectOrganizerConfig(self.config, { updatedAtMs: self.updatedAtMs });
       if (!saved.ok) throw new Error(saved.error);
-      await broadcastOrganizer(saved.projectOrganizer, false);
+      await broadcastOrganizer(saved.projectOrganizer, 'local');
     }
     const merged = bundleCtrl.mergeRemoteOrganizersFromServer(result);
-    if (JSON.stringify(state) !== JSON.stringify(merged)) await broadcastOrganizer(merged, true);
+    if (JSON.stringify(state) !== JSON.stringify(merged)) await broadcastOrganizer(merged, 'remote');
   }
 
   function syncOrganizers(force = false, hasRemote = false) {
@@ -1471,6 +1476,7 @@ export function createCdpManager({
                   }
                 }
                 if (Array.isArray(req?.localProjectIds)) localProjectIds = req.localProjectIds;
+                if (Array.isArray(req?.cloudProjectIds)) cloudProjectIds = new Set(req.cloudProjectIds);
                 if (convRes.lsAvailable && Array.isArray(convRes.conversations))
                   conversationProjectIds = convRes.conversations.map(c => c.projectId);
                 // 本机会话强刷独立于云端手动刷新，编辑写回仍走防抖通道。
@@ -1483,6 +1489,7 @@ export function createCdpManager({
                   fetchedAtMs: Number(convRes.fetchedAtMs || 0),
                   error: String(convRes.error || ''),
                   config: bundleCtrl.getState().activeConfig.projectOrganizer,
+                  cloudConfig: bundleCtrl.getState().activeConfig.cloudProjectOrganizer,
                   conversations: Array.isArray(convRes.conversations) ? convRes.conversations : []
                 };
                 if (ws.readyState === WebSocket.OPEN) {
@@ -1509,22 +1516,29 @@ export function createCdpManager({
                 const scope = req?.scope ?? { kind: 'local' };
                 const remote = scope.kind === 'remote';
                 const updatedAtMs = Date.now();
-                const writeRes = remote
-                  ? bundleCtrl.saveRemoteOrganizerConfig({ locationId: scope.locationId,
-                      deviceId: scope.deviceId, config: nextPo, updatedAtMs })
-                  : scope.kind === 'local' && bundleCtrl.saveProjectOrganizerConfig
-                    ? bundleCtrl.saveProjectOrganizerConfig(nextPo, { updatedAtMs })
-                    : { ok: false, error: '分类卡保存范围无效' };
+                let writeRes;
+                if (remote) {
+                  writeRes = bundleCtrl.saveRemoteOrganizerConfig({ locationId: scope.locationId,
+                    deviceId: scope.deviceId, config: nextPo, updatedAtMs });
+                } else if (scope.kind === 'cloud') {
+                  writeRes = bundleCtrl.saveCloudProjectOrganizerConfig(nextPo, { updatedAtMs });
+                } else if (scope.kind === 'local' && bundleCtrl.saveProjectOrganizerConfig) {
+                  writeRes = bundleCtrl.saveProjectOrganizerConfig(nextPo, { updatedAtMs });
+                } else {
+                  writeRes = { ok: false, error: '分类卡保存范围无效' };
+                }
                 const { activeConfig } = bundleCtrl.getState();
                 const remoteOrganizers = writeRes.remoteOrganizers ?? remoteState();
                 if (writeRes.ok) {
-                  scheduleOrganizerPush();
-                  await broadcastOrganizer(remote ? remoteOrganizers : activeConfig.projectOrganizer, remote, target.id);
+                  if (scope.kind !== 'cloud') scheduleOrganizerPush();
+                  const config = scope.kind === 'cloud' ? activeConfig.cloudProjectOrganizer : activeConfig.projectOrganizer;
+                  await broadcastOrganizer(remote ? remoteOrganizers : config, scope.kind, target.id);
                 }
                 const out = {
                   ok: Boolean(writeRes.ok),
                   error: String(writeRes.error || ''),
                   config: activeConfig.projectOrganizer,
+                  cloudConfig: activeConfig.cloudProjectOrganizer,
                   remoteOrganizers
                 };
                 if (ws.readyState === WebSocket.OPEN) {

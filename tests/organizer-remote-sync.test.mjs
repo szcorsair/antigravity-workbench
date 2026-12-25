@@ -63,6 +63,21 @@ test('旧配置按内容取文件时间，空配置保持零，本机保存拒�
   assert.equal(empty.ctrl.getState().activeConfig.projectOrganizer.updatedAtMs,0);
 });
 
+test('官方云端独立落盘、过滤远程 ID，保留本地分类与时间', async t => {
+  const {ctrl,file} = await fixture(t,{...native,updatedAtMs:81});
+  const read = () => JSON.parse(fs.readFileSync(file,'utf8'));
+  assert.deepEqual(ctrl.getState().activeConfig.cloudProjectOrganizer.projectOrder,[]);
+  assert.equal(ctrl.saveCloudProjectOrganizerConfig(scoped,{updatedAtMs:-1}).ok,false);
+  const result = ctrl.saveCloudProjectOrganizerConfig({...scoped,projectOrder:['cloud','rc~pc~b']},{updatedAtMs:99});
+  assert.equal(result.ok,true);
+  assert.deepEqual(result.cloudProjectOrganizer.projectOrder,['cloud']);
+  assert.doesNotMatch(JSON.stringify(read().cloudProjectOrganizer),/rc~/);
+  assert.equal(read().projectOrganizer.updatedAtMs,81);
+  assert.equal(ctrl.saveProjectOrganizerConfig({}).ok,true);
+  assert.deepEqual(read().cloudProjectOrganizer,result.cloudProjectOrganizer);
+  assert.equal(ctrl.getState().activeConfig.cloudProjectOrganizer.updatedAtMs,99);
+});
+
 test('远端私有缓存独立，待写回在旧版本和等时冲突时保留，确认或更新后清除',async t=>{
   const {ctrl,file,remote} = await fixture(t,native);
   const before = fs.readFileSync(file,'utf8');
@@ -200,4 +215,21 @@ test('CDP 多窗口同步合并原生项目、热更新本机、远端保存防�
   await flush();
   assert.equal(calls.length,3);
   assert.equal(readCount(),1);
+});
+
+test('官方云端保存只广播给同机其他窗口，读取返回独立配置', async t => {
+  const {ctrl,sockets,flush,calls} = await cdpFixture(t);
+  const local = ctrl.getState().activeConfig.projectOrganizer;
+  sockets[0].binding('__agSaveProjectOrganizerConfig',{scope:{kind:'cloud'},projectOrganizer:{projectOrder:['cloud-only']}});
+  await flush();
+  assert.deepEqual(ctrl.getState().activeConfig.projectOrganizer,local);
+  const broadcast = line => line.includes('__ag_on_cloud_organizer_sync') && line.includes('cloud-only');
+  assert.ok(sockets[1].expressions.some(broadcast));
+  assert.ok(!sockets[0].expressions.some(broadcast));
+  assert.equal(calls.length,0);
+  sockets[0].binding('__agGetProjectOrganizerData',{reqId:'cloud-read',localProjectIds:['ui'],cloudProjectIds:['ls']});
+  await flush();
+  assert.ok(sockets[0].expressions.some(line => line.includes('cloud-read') && line.includes('"cloudConfig"') && line.includes('cloud-only')));
+  assert.doesNotMatch(JSON.stringify(calls),/cloud-only/);
+  assert.deepEqual(calls[0].ownProjectIds.sort(), ['a','b','ui']);
 });

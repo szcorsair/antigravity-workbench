@@ -1199,7 +1199,7 @@ test('Project organizer renders mixed running/completed category badge, acknowle
   );
 });
 
-async function createOrganizerMenuFixture(config = {}, { storageReady = true, pmsReady = true, mounted = true } = {}) {
+async function createOrganizerMenuFixture(config = {}, { cloudProjectOrganizer, localStorage, storageReady = true, pmsReady = true, mounted = true } = {}) {
   const runtimeDir = path.join(ROOT_DIR, 'core', 'runtime');
   const script = ['00-head.js', '68-project-organizer.js', '90-tail.js']
     .map((f) => fs.readFileSync(path.join(runtimeDir, f), 'utf8'))
@@ -1479,6 +1479,7 @@ async function createOrganizerMenuFixture(config = {}, { storageReady = true, pm
 
   let lastReqId = '';
   const sandbox = {
+    localStorage,
     console,
     URL,
     URLSearchParams,
@@ -1522,12 +1523,14 @@ async function createOrganizerMenuFixture(config = {}, { storageReady = true, pm
     __agSaveProjectOrganizerConfig(raw) {
       saves.push(JSON.parse(raw));
       savedConfigs.push(saves.at(-1).projectOrganizer);
+      sandbox.__ag_on_project_organizer_saved(saves.at(-1).reqId,{ok:true});
     }
   };
   sandbox.window = sandbox;
   sandbox.window.top = sandbox;
 
   const bootPayload = {
+    cloudProjectOrganizer,
     version: '1.4.1-test',
     enabled: true,
     modules: { theme: false, i18n: false, metrics: false, projectOrganizer: true },
@@ -1729,8 +1732,9 @@ test('来源开关保留空分类和项目，环境按项目过滤，时间筛�
   assert.ok(visible('local') && visible('cloud') && visible('enterprise'));
   mockStorage.store('projectsFilterBy', '["scheduled","plugins","extra","env:local"]');
   assert.ok(visible('local') && !visible('cloud') && !visible('enterprise'));
-  assert.doesNotMatch(body.innerHTML, /data-cat-id="cat_dev"/);
+  assert.match(body.innerHTML, /data-cat-id="cat_dev"/);
   mockStorage.store('projectsFilterBy', '["env:cloud"]');
+  assert.doesNotMatch(body.innerHTML, /data-cat-id="cat_dev"/);
   assert.ok(!visible('local') && visible('cloud') && visible('enterprise'));
   mockStorage.store('sidebar_last_activity_days', '7');
   assert.ok(!visible('cloud') && !visible('enterprise'));
@@ -2949,6 +2953,21 @@ test('Project organizer keeps project order fixed while running and supports lon
   assert.equal(docEl.getAttribute('data-ag-po-dragging'), null);
   assert.equal(savedConfigs.length, savedBeforeEsc, 'Cancelled drag must not persist config');
 
+  // 同一来源区内已有合法落点，指针松开时已越过分区边界，不能沿用原落点。
+  const section = makeEl('section');
+  section.setAttribute('data-po-location', '');
+  section._rect = {left:0,top:0,right:260,bottom:300,width:260,height:300};
+  section.querySelectorAll = organizerBody.querySelectorAll;
+  for (const head of [opsHead, geom.projHeadEls.get('p1')]) {
+    const closest = head.closest;
+    head.closest = sel => sel === '[data-po-location]' ? section : closest(sel);
+    organizerBody.dispatch('pointerdown', {button:0, pointerId:7, clientX:60, clientY:50, target:head});
+    assert.equal(fireDragTimer(),true);
+    dispatchWin('pointermove',{pointerId:7,clientX:60,clientY:210,preventDefault() {}});
+    dispatchWin('pointerup',{pointerId:7,clientX:60,clientY:310});
+    assert.equal(savedConfigs.length,savedBeforeEsc);
+  }
+
   for (const fn of sandbox.__ag_cleanup_fns) fn();
 });
 
@@ -3849,7 +3868,7 @@ test('单设备创建、归类、休眠与恢复均使用原生项目 ID，切�
 test('全部视图按设备分区，热更新与同名分类隔离，延迟到达的项目和对话触发刷新', async () => {
   const { organizerBody: body, click, saves, sandbox, state, changes, mockState, timers, reduxListeners, headers } =
     await remoteOrganizerFixture();
-  assert.match(body.innerHTML, /核心项目.*ag-po-device-heading.*工作站.*远端研发.*远程项目/);
+  assert.match(body.innerHTML, /核心项目.*ag-po-env-header.*工作站.*远端研发.*远程项目/);
   click(body, 'data-proj-toggle', 'rc~peer~proj');
   assert.equal(saves.at(-1).scope.deviceId, 'workstation');
   assert.match(body.innerHTML, /裸项目对话/);
@@ -4003,4 +4022,193 @@ test('首次配对空设备保留独立分类，交互时迁入设备，已有�
     fallbackByLocation: { 'rc~peer': fallback }, peers: { pc: { ...peer, updatedAtMs: 1 } }
   });
   assert.doesNotMatch(organizerBody.innerHTML, /离线分组/);
+});
+
+function envClick(f, location, attr) {
+  const section = f.makeEl('section');
+  section.setAttribute('data-po-location', location);
+  const button = f.makeEl('button');
+  button.closest = sel => sel === '[data-po-location]' ? section : sel === '[' + attr + ']' ? button : null;
+  f.organizerBody.dispatch('click', { target: button, preventDefault() {}, stopPropagation() {} });
+}
+
+function submitCategory(f, name) {
+  const input = f.makeEl('input');
+  input.setAttribute('id', 'ag-po-create-input');
+  input.value = name;
+  f.organizerBody.dispatch('submit', {target: {id:'ag-po-create-form'}, preventDefault() {}, stopPropagation() {}});
+}
+
+test('云端迁移分类定义与项目状态，保留本地分类，云端编辑与窗口同步隔离', async () => {
+  const f = await createOrganizerMenuFixture({
+    categories: [{id:'both',name:'共享',collapsed:true},{id:'own',name:'仅本机'}],
+    projectOrder:['cloud','p1'], projectNames:{cloud:'旧云端名称',p1:'核心项目'},
+    projectCategory:{cloud:'both',p1:'both'}, expandedProjectIds:['cloud','p1'], hibernatedProjectIds:['cloud']
+  });
+  const cloud = f.saves.find(save => save.scope.kind === 'cloud').projectOrganizer;
+  const local = f.saves.find(save => save.scope.kind === 'local').projectOrganizer;
+  assert.deepEqual(cloud.categories,[{id:'both',name:'共享',collapsed:true}]);
+  assert.deepEqual(cloud.projectCategory,{cloud:'both'});
+  assert.deepEqual(cloud.projectOrder,['cloud']);
+  assert.deepEqual(cloud.expandedProjectIds,['cloud']);
+  assert.deepEqual(cloud.hibernatedProjectIds,['cloud']);
+  assert.equal(cloud.projectNames.cloud,'旧云端名称');
+  assert.equal(local.categories.length,2);
+  assert.doesNotMatch(JSON.stringify(local),/cloud/);
+  f.click(f.bar,'data-po-tab','hibernated');
+  f.click(f.organizerBody,'data-proj-restore','cloud');
+  assert.equal(f.saves.at(-1).scope.kind,'cloud');
+  assert.deepEqual(f.saves.at(-1).projectOrganizer.hibernatedProjectIds,[]);
+  f.click(f.bar,'data-po-tab','categories');
+  f.sandbox.__ag_on_cloud_organizer_sync({categories:[{id:'both',name:'独立分类'}],projectCategory:{cloud:'both'}});
+  assert.match(f.organizerBody.innerHTML,/共享.*独立分类.*云端项目/);
+  f.click(f.organizerBody,'data-proj-toggle','cloud');
+  assert.equal(f.saves.at(-1).scope.kind,'cloud');
+  assert.doesNotMatch(JSON.stringify(f.saves.at(-1)),/核心项目/);
+});
+
+test('胶囊保留其他筛选与后台运行状态，单选和原生模式收起大区', async () => {
+  const f = await remoteOrganizerFixture();
+  const {bar,click,organizerBody:body,choose,storageMap} = f;
+  assert.match(bar.innerHTML,/data-po-env="".*全部.*env:local.*data-state="running".*本地.*env:cloud.*云端.*env:rc~peer.*工作站/);
+  assert.doesNotMatch(body.innerHTML,/data-po-env-kind="cloud"/);
+  click(bar,'data-po-env','env:rc~peer');
+  assert.deepEqual(JSON.parse(storageMap.get('projectsFilterBy')),['scheduled','plugins','extra','env:rc~peer']);
+  assert.match(bar.innerHTML,/env:local.*data-state="running".*env:rc~peer" aria-pressed="true"/);
+  f.mockState.trajectorySummaries.summaries['c-run'].status = 1;
+  click(bar,'#ag-po-refresh-btn');
+  f.sandbox.__ag_on_project_organizer_data(f.requests.at(-1).reqId, {
+    ok: true, lsAvailable: true, conversations: [
+      { id: 'c-run', projectId: 'p1', title: '运行结束', runState: 'RUN_STATE_IDLE', updateTimeMs: Date.now() }
+    ]
+  });
+  await f.flushMicrotasks();
+  assert.match(bar.innerHTML, /env:local" aria-pressed="false"><span class="ag-po-dot" data-state="completed"/);
+  assert.doesNotMatch(body.innerHTML,/ag-po-env-section|核心项目/);
+  choose('filters','env:local');
+  assert.match(bar.innerHTML,/env:local" aria-pressed="true"/);
+  click(bar,'data-po-tab','native');
+  assert.doesNotMatch(bar.innerHTML,/ag-po-env-chip/);
+});
+
+test('大区折叠跨启动记忆，大区加号锁定云端，顶部选择环境后展开', async () => {
+  const storage = new Map();
+  const localStorage = { getItem:key => storage.get(key), setItem:(key,value) => storage.set(key,value) };
+  const setup = () => createOrganizerMenuFixture({}, {localStorage,cloudProjectOrganizer:{projectOrder:['cloud']}});
+  const f = await setup();
+  assert.match(f.organizerBody.innerHTML,/data-po-env-kind="local".*data-po-location="cloud".*云端项目/);
+  envClick(f,'cloud','data-po-env-toggle');
+  assert.doesNotMatch(f.organizerBody.innerHTML,/data-project-id="cloud"/);
+  const g = await setup();
+  assert.match(g.organizerBody.innerHTML,/data-po-location="cloud".*aria-expanded="false"/);
+  envClick(g,'cloud','data-po-env-add');
+  assert.match(g.organizerBody.innerHTML,/data-po-location="cloud".*ag-po-create-form/);
+  assert.doesNotMatch(g.organizerBody.innerHTML,/ag-po-create-env/);
+  submitCategory(g,'云端独立');
+  assert.equal(g.saves.at(-1).scope.kind,'cloud');
+  envClick(g,'cloud','data-po-env-toggle');
+  g.click(g.bar,'#ag-po-add-cat-btn');
+  assert.match(g.organizerBody.innerHTML,/ag-po-create-env.*env:local.*env:cloud.*ag-po-env-section/);
+  const picker = g.makeEl('select');
+  picker.setAttribute('id','ag-po-create-env');
+  picker.value='env:cloud';
+  submitCategory(g,'第二个分类');
+  assert.equal(g.saves.at(-1).scope.kind,'cloud');
+  assert.match(g.organizerBody.innerHTML,/云端独立.*第二个分类/);
+  assert.deepEqual(JSON.parse(storage.get('ag_po_collapsed_envs_v1')),[]);
+});
+
+test('全部休眠视图按环境隔离同名项目，恢复后隐藏空区', async () => {
+  const f = await createOrganizerMenuFixture({hibernatedProjectIds:['p1']},
+    {cloudProjectOrganizer:{hibernatedProjectIds:['cloud']}});
+  f.headers.push({type:'header',id:'header-cloud',label:'核心项目'});
+  f.click(f.bar,'data-po-tab','hibernated');
+  const body = f.organizerBody;
+  assert.match(body.innerHTML,/data-po-env-kind="local".*data-proj-restore="p1".*data-po-env-kind="cloud".*data-proj-restore="cloud"/);
+  envClick(f,'cloud','data-po-env-toggle');
+  assert.doesNotMatch(body.innerHTML,/data-proj-restore="cloud"/);
+  envClick(f,'cloud','data-po-env-toggle');
+  f.click(body,'data-proj-restore','cloud');
+  assert.equal(f.saves.at(-1).scope.kind,'cloud');
+  assert.doesNotMatch(body.innerHTML,/ag-po-env-section|data-proj-restore="cloud"/);
+  f.click(body,'data-proj-restore','p1');
+  assert.equal(f.saves.at(-1).scope.kind,'local');
+  assert.equal(body.innerHTML.match(/暂无休眠项目/g)?.length,1);
+});
+
+test('分区吸顶层使用侧栏背景，顶栏单排且胶囊可横向滚动', () => {
+  const css = fs.readFileSync(path.join(ROOT_DIR,'core/styles/42-project-organizer.css'),'utf8');
+  assert.match(css,/#ag-project-organizer-bar\s*\{[^}]*flex-wrap: nowrap/);
+  assert.match(css,/\.ag-po-env-header\s*\{[^}]*position: sticky;[^}]*top: 0;[^}]*background: var\(--ag-po-bg\)/);
+  assert.match(css,/\.ag-po-env-chips\s*\{[^}]*overflow-x: auto/);
+});
+
+test('分类卡云端已有内容时保留独立配置，环境顶部可指定远程或本地', async () => {
+  const f = await remoteOrganizerFixture();
+  f.sandbox.__ag_on_cloud_organizer_sync({categories:[{id:'cat_dev',name:'云业务'}]});
+  f.sandbox.__ag_on_project_organizer_sync({categories:[{id:'cat_dev',name:'本机业务'}],projectCategory:{cloud:'cat_dev'}});
+  assert.match(f.organizerBody.innerHTML,/本机业务.*云业务/);
+  f.click(f.bar,'#ag-po-add-cat-btn');
+  assert.match(f.organizerBody.innerHTML,/ag-po-create-env.*env:rc~peer/);
+  const localPicker = f.makeEl('select');
+  localPicker.setAttribute('id','ag-po-create-env');
+  localPicker.value='env:local';
+  submitCategory(f,'本机新增');
+  assert.equal(f.saves.at(-1).scope.kind,'local');
+  f.click(f.bar,'#ag-po-add-cat-btn');
+  const picker = f.makeEl('select');
+  picker.setAttribute('id','ag-po-create-env');
+  picker.value='env:rc~peer';
+  submitCategory(f,'工作站新增');
+  assert.equal(f.saves.at(-1).scope.deviceId,'workstation');
+  assert.doesNotMatch(JSON.stringify(f.saves.at(-1)),/本机新增|云业务/);
+  f.select('env:cloud');
+  f.click(f.bar,'#ag-po-add-cat-btn');
+  assert.doesNotMatch(f.organizerBody.innerHTML,/ag-po-create-env/);
+  submitCategory(f,'官方新增');
+  assert.equal(f.saves.at(-1).scope.kind,'cloud');
+  assert.match(f.organizerBody.innerHTML,/云业务.*官方新增/);
+  assert.doesNotMatch(f.organizerBody.innerHTML,/工作站新增|本机业务/);
+});
+
+test('单环境精简显示，云端项目出现后同名分类只在目标大区移动', async () => {
+  const f = await createOrganizerMenuFixture();
+  f.core.projectManagementService.cloudEnabledProvider.getState = () => false;
+  f.mockStorage.store('projectsFilterBy','["scheduled","plugins"]');
+  assert.doesNotMatch(f.bar.innerHTML,/ag-po-env-chip/);
+  f.headers.push({type:'header',id:'header-cloud',label:'云端项目'});
+  f.sandbox.__ag_on_cloud_organizer_sync({categories:[{id:'cat_dev',name:'云业务'}]});
+  assert.match(f.bar.innerHTML,/env:cloud/);
+  f.click(f.organizerBody,'data-proj-menu','cloud');
+  const menu = f.elementsById.get('ag-po-menu');
+  assert.match(menu.innerHTML,/云业务/);
+  assert.doesNotMatch(menu.innerHTML,/研发/);
+  const button = f.makeEl('button');
+  button.setAttribute('data-act','assign');
+  button.setAttribute('data-cat-id','cat_dev');
+  button.closest = () => button;
+  menu.dispatch('click',{target:button,stopPropagation() {}});
+  assert.equal(f.saves.at(-1).scope.kind,'cloud');
+  assert.deepEqual(f.saves.at(-1).projectOrganizer.projectCategory,{cloud:'cat_dev'});
+  envClick(f,'cloud','data-po-env-toggle');
+  f.click(f.bar,'data-po-env','env:cloud');
+  assert.match(f.organizerBody.innerHTML,/云业务.*云端项目/);
+  assert.doesNotMatch(f.organizerBody.innerHTML,/ag-po-env-section/);
+});
+
+test('云端写入失败时本机仍保留旧分类映射', async () => {
+  const f = await createOrganizerMenuFixture();
+  const errors = [];
+  f.sandbox.console = { ...console, warn: (...args) => errors.push(args) };
+  f.sandbox.__agSaveProjectOrganizerConfig = raw => {
+    const save = JSON.parse(raw);
+    f.saves.push(save);
+    f.sandbox.__ag_on_project_organizer_saved(save.reqId,{ok:false,error:'保存失败'});
+  };
+  f.sandbox.__ag_on_project_organizer_sync({categories:[{id:'src',name:'升级前'}],projectCategory:{cloud:'src'}});
+  await f.flushMicrotasks();
+  assert.deepEqual(f.saves.map(save => save.scope.kind),['cloud']);
+  assert.equal(errors.at(-1).at(-1),'保存失败');
+  f.click(f.organizerBody,'data-proj-toggle','p1');
+  assert.deepEqual(f.saves.at(-1).projectOrganizer.projectCategory,{cloud:'src'});
 });
