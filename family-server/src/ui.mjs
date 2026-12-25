@@ -187,20 +187,43 @@ function dashboard() {
     if (s.totalDropEvents) alerts.push('未归因 '+pct(s.totalUnattributedPct)+' · '+s.totalDropEvents+' 次');
     if (s.overLimitCount) alerts.push(s.overLimitCount+' 人超限');
     const observed = Object.values(pools).some(p=>p.lastObservedAtMs);
-    if (d) card('设备状态与额度估算',d.memberName,
+    if (d) card('设备状态与周额度',d.memberName,
       box('',box('row',statusBadge(d),...(s.totalDropEvents?[el('mark','全组未归因 '+pct(s.totalUnattributedPct))]:[])),
-        ...Object.entries(d.poolBreakdown).map(([k,v])=>box('head',el('b',names[k]),el('b',observed?pct(v.estimatedPoolPct):'待同步')))),
+        weekly(d,pools)),
       platform(d) || '最后在线 '+time(d.lastSeenMs));
     else card('共享池与黑洞状态','在线 '+s.onlineDevices+'/'+s.approvedDevices+' (待批 '+s.pendingCount+')',
       box('row',...(alerts.length?alerts.map(a=>el('mark',a)):[observed?el('mark','●  状态正常','ok'):el('small','等待额度观测')])),
-      '按同模型池上报用量估算个人份额');
+      '按当前重置周期内同池用量分摊');
     const mix = Object.entries(s.sourceMix).map(([k,v])=>sourceNames[k]+' '+Math.round(v.pct)+'%');
     card('缓存命中与端侧',mix.join(' · '),el('div',s.cacheHitPct.toFixed(1)+'%','big'),
       '省约参考 '+(s.unpricedCacheRead && s.unpricedCacheRead===s.cacheRead?'—':money(s.cacheSavedUsd)+'（约 '+cny(s.cacheSavedCny)+'）')+
       (s.unpricedCacheRead?'（仅已定价）':'')+' · 思考 '+tok(s.thinkTok));
   }
+  function weekly(entry,pools) {
+    const limit = entry.quotaLimitPct ?? 100;
+    return box('weekly',...Object.entries(entry.poolBreakdown).map(([key,part])=>{
+      const used = part.weeklyPoolPct, over = used > limit;
+      const label = pools[key].lastObservedAtMs ? pct(used)+' / '+pct(limit) : '待同步';
+      return box(over?'danger':'',box('head',el('span',names[key]),el('b',label+(over?' 超限':''))),
+        bar([[100*used/limit,over?'var(--bad)':key==='gemini'?colors[1]:colors[2]]]));
+    }));
+  }
+  const effortNames = {xhigh:'Extra High',high:'High',medium:'Medium',low:'Low',minimal:'Minimal',max:'Max',unspecified:'未记档'};
+  const effortLabel = part => effortNames[part.effort]+' '+pct(part.sharePct);
+  function modelLabel(m) {
+    const label = box('row modelLabel',el('b',m.baseModel),el('span',effortNames[m.effort],'tier'));
+    label.title = m.model;
+    return label;
+  }
+  function modelSummary(entry) {
+    const node = box('modelSummary');
+    for (const m of entry.topModels) node.append(box('head',modelLabel(m),el('span',pct(m.sharePct))));
+    if (entry.effortBreakdown.length) node.append(el('small','档次 · '+entry.effortBreakdown.map(effortLabel).join(' · ')));
+    else node.append(el('small','暂无模型用量'));
+    node.append(el('small',deviceMix(entry)),el('small','缓存命中率 '+pct(entry.cacheHitPct)));
+    return node;
+  }
   function memberRanking({members,pools,summary:s}) {
-    const hasQuota = Object.values(pools).some(p=>p.lastObservedAtMs);
     const hasPlan = s.periodPlanCostCny != null;
     const root = $('#ranking'), legend = box('legend','已上报用量占比');
     const stack = members.map(m=>[m.reportedSharePct,color(m),m.displayName+' '+pct(m.reportedSharePct)]);
@@ -220,33 +243,30 @@ function dashboard() {
       }
       return tr;
     }
-    row(['家庭成员','估算份额与进度','占比与换算金额 ↓','Tokens / 轮次','主要模型与端'],'th');
+    row(['家庭成员','本周期周额度','占比与换算金额 ↓','Tokens / 轮次','主要模型与端'],'th');
     for (const m of members) {
       const name = el('button',null,'name');
-      const limit = m.quotaLimitPct, used = m.estimatedWeeklyPoolPct;
-      const progress = box('',el('b',(hasQuota?pct(used):'待同步')+(limit?' / '+pct(limit):'')),
-        bar([[100*used/(limit??100),m.overLimitRatio?colors[0]:color(m)]]));
-      progress.title = Object.entries(m.poolBreakdown).map(([k,v])=>names[k]+' '+pct(v.estimatedPoolPct)).join(' · ');
-      if (m.overLimitRatio) progress.append(el('small','超限 · '+m.overLimitRatio.toFixed(1)+'×','danger'));
-      const mix = Object.entries(m.sourceMix).filter(([,v])=>v>0).map(([k,v])=>sourceNames[k.slice(0,-3)]+' '+pct(v));
       const shareCell = box('',el('b',pct(m.reportedSharePct)),el('small',money(m.costUsd)+' · '+cny(m.costCny)));
       if (hasPlan && m.planCostCny != null) shareCell.append(el('small','摊订阅 '+cny(m.planCostCny)));
       shareCell.title = '占比 '+pct(m.reportedSharePct)+' · 参考 '+money(m.costUsd)+'（约 '+cny(m.costCny)+'）'+
         (hasPlan && m.planCostCny != null?' · 摊订阅 '+cny(m.planCostCny):'');
-      const tr = row([box('',name,el('small',m.maskedEmail)),progress,
+      const tr = row([box('',name,el('small',m.maskedEmail)),weekly(m,pools),
         shareCell,
         box('',el('b',tok(m.totalTokens)),el('small',m.calls+' 轮')),
-        box('',el('b',m.topModel?m.topModel+' '+pct(m.topModelPct):'—'),el('small',mix.join(' · ')))]);
+        modelSummary(m)]);
       tr.className = 'member';
-      tr.cells[4].title = [m.topModel,...mix].join(' · ');
       const list = box('');
       for (const d of m.devices) {
-        list.append(box('device',box('head',el('b',d.label+(d.revokedAtMs?' · 已撤销':'')),
-          el('span',tok(d.totalTokens)+' Tokens · '+d.calls+' 轮 · '+money(d.costUsd)+' / '+cny(d.costCny)+
-            (hasPlan && d.planCostCny != null?' · 摊订阅 '+cny(d.planCostCny):''))),
-          el('small',[platform(d),d.sources.join('/'),'最后在线 '+time(d.lastSeenMs)].filter(Boolean).join(' · ')),
-          box('head',el('small','缓存 '+pct(d.cacheHitPct)+' · 主力模型 '+(d.topModel?d.topModel+' '+pct(d.topModelPct):'—')),
-            button('查看单机分析 →',()=>selectDevice(d.deviceId)))));
+        list.append(box('device',
+          box('head',box('row',el('b',d.label),statusBadge(d),el('span','占全组 '+pct(d.reportedSharePct)),el('small',deltaLabel(d))),
+            button('查看单机分析 →',()=>selectDevice(d.deviceId))),
+          box('deviceStats',box('',el('b','本周期周额度'),weekly(d,pools)),
+            box('',el('b',tok(d.totalTokens)+' Tokens · '+d.calls+' 轮'),
+              el('span','参考 '+money(d.costUsd)+' / '+cny(d.costCny)+' · 摊订阅 '+(d.planCostCny==null?'未设置':cny(d.planCostCny))),
+              el('small','输入 '+tok(d.inTok)+' · 缓存读 '+tok(d.cacheRead)+' · 缓存写 '+tok(d.cacheWrite)),
+              el('small','输出 '+tok(d.outTok)+' · 思考 '+tok(d.thinkTok)+' · 缓存命中率 '+pct(d.cacheHitPct))),
+            modelSummary(d)),
+          el('small',[platform(d),'最后在线 '+time(d.lastSeenMs)].filter(Boolean).join(' · '))));
       }
       if (!m.devices.length) list.append(el('p','尚未登记设备','device'));
       const fold = box('fold',list);
@@ -293,20 +313,18 @@ function dashboard() {
     return table;
   }
   function deviceRanking(data) {
-    const hasQuota = Object.values(data.pools).some(p=>p.lastObservedAtMs);
     const root = $('#ranking'), legend = box('legend','已上报设备占比');
     const stack = data.devices.map(d=>[d.reportedSharePct,color(d),d.label+' · '+d.memberName+' '+pct(d.reportedSharePct)]);
     for (const [,fill,title] of stack) legend.append(box('row',dot(fill),el('span',title)));
     if (!data.devices.length) return root.replaceChildren(el('p','暂无已登记设备，请在家庭组管理中批准设备','empty'));
-    const table = tableFor(['设备 / 成员','估算份额与进度','占比与换算金额 ↓','Tokens / 轮次','缓存 / 模型 / 端侧'],
+    const table = tableFor(['设备 / 成员','本周期周额度','占比与换算金额 ↓','Tokens / 轮次','主要模型与端'],
       data.devices.map(d=>[
         box('',box('row',dot(color(d)),button(d.label,()=>selectDevice(d.deviceId),'name')),box('row',dot(d.online?'var(--good)':d.revokedAtMs?'var(--bad)':'var(--dim)'),el('small',status(d)+' · '+d.memberName))),
-        box('',el('b',hasQuota?pct(d.estimatedWeeklyPoolPct):'待同步'),bar([[d.estimatedWeeklyPoolPct,color(d)]]),
-          el('small',Object.entries(d.poolBreakdown).map(([k,v])=>names[k]+' '+(hasQuota?pct(v.estimatedPoolPct):'待同步')).join(' · '))),
+        weekly(d,data.pools),
         box('',el('b',pct(d.reportedSharePct)),el('small',money(d.costUsd)+' / '+cny(d.costCny)),
           ...(d.planCostCny!=null?[el('small','摊订阅 '+cny(d.planCostCny))]:[])),
         box('',el('b',tok(d.totalTokens)),el('small',d.calls+' 轮'),el('small',deltaLabel(d))),
-        box('',el('b','缓存 '+pct(d.cacheHitPct)),el('small',d.topModel?d.topModel+' '+pct(d.topModelPct):'—'),el('small',deviceMix(d)))
+        modelSummary(d)
       ]));
     [...table.rows].slice(1).forEach((row,i)=>{
       row.className='member';
@@ -316,7 +334,6 @@ function dashboard() {
     root.replaceChildren(bar(stack,true),legend,box('scroll',table));
   }
   function deviceDetail(data) {
-    const hasQuota = Object.values(data.pools).some(p=>p.lastObservedAtMs);
     const d = data.selectedDevice, root = $('#ranking');
     const table = tableFor(['端侧','Tokens / 占比','输入 / 缓存读 / 缓存写','输出 / 思考','缓存命中 / 轮次','参考金额'],
       Object.entries(d.bySource).map(([k,v])=>[
@@ -330,8 +347,8 @@ function dashboard() {
       box('poolDetail',el('h2',names[k]+' 池'),el('b',tok(v.totalTokens)+' Tokens · '+v.calls+' 轮'),
         el('small',money(v.costUsd)+' / '+cny(v.costUsd*data.summary.usdCnyRate)),
         el('small','占该池全组 '+pct(v.sharePct)),bar([[v.sharePct,k==='gemini'?colors[1]:colors[0]]]),
-        el('b','估算周期额度消耗 '+(hasQuota?pct(v.estimatedPoolPct):'待同步')))));
-    root.replaceChildren(el('h2','按端侧拆解','subheading'),box('scroll',table),el('h2','模型池估算','subheading'),pools,
+        el('b','本周期周额度消耗 '+(data.pools[k].lastObservedAtMs?pct(v.weeklyPoolPct):'待同步')))));
+    root.replaceChildren(el('h2','按端侧拆解','subheading'),box('scroll',table),el('h2','模型池周额度','subheading'),pools,
       el('h2','快速切换设备','subheading'),box('row quickDevices',button('全部设备',()=>selectDevice('all')),
         ...data.devices.map(item=>button(item.label+' · '+item.memberName,()=>selectDevice(item.deviceId),item.deviceId===d.deviceId?'selected':''))));
   }
@@ -394,10 +411,18 @@ function dashboard() {
     root.replaceChildren();
     if (!modelBreakdown.length) root.append(el('p','暂无模型用量','empty'));
     for (const m of modelBreakdown) {
-      root.append(box('model',box('head',el('b',m.model),el('b',pct(m.sharePct)+' ('+money(m.costUsd)+' / '+cny(m.costCny)+')')),
+      root.append(box('model',box('head',modelLabel(m),el('b',pct(m.sharePct)+' ('+money(m.costUsd)+' / '+cny(m.costCny)+')')),
         bar([[m.sharePct,m.poolKey==='gemini'?colors[1]:colors[0]]]),
         box('head',el('small',tok(m.totalTokens)+' · '+m.calls+' 轮'),el('small',m.pricingLabel || '暂无定价'))));
     }
+    const tiers = box('legend');
+    const segments = s.effortBreakdown.map(part=>{
+      const fill = colors[Object.keys(effortNames).indexOf(part.effort)];
+      const text = effortLabel(part);
+      tiers.append(box('row',dot(fill),el('span',text)));
+      return [part.sharePct,fill,text];
+    });
+    root.append(box('composition',box('head',el('b','思考档次分布'),el('small',scope)),bar(segments,true),tiers));
     // 思考是输出的子集，构成图只计算一次。
     const think = Math.min(s.thinkTok,s.outTok);
     const legend = box('legend');

@@ -69,3 +69,13 @@ label input[type=checkbox]{width:auto;accent-color:var(--accent)}
 .subheading{margin-top:20px}.devicePools{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:10px}.poolDetail{display:grid;gap:8px;padding:14px;border:1px solid var(--line);border-radius:10px;background:var(--bg)}.selected{border-color:var(--accent);color:var(--accent);font-weight:600}.subheading+.row{margin-top:10px}.device .head{gap:8px}.device .head button{font-size:12px}
 @media(max-width:480px){.devicePools{grid-template-columns:1fr}#device{width:100%;max-width:100%}}
 .quickDevices button{white-space:normal;overflow-wrap:anywhere;text-align:left}
+.weekly{min-width:175px;font-size:12px}
+.weekly .bar{margin:4px 0 7px;height:5px}
+.weekly .danger{color:var(--bad)}
+.modelSummary{display:grid;gap:4px;min-width:230px;max-width:320px;white-space:normal}
+.modelLabel{gap:5px;min-width:0;overflow-wrap:anywhere}
+.tier{border-radius:5px;padding:1px 6px;background:var(--track);font-size:11px;white-space:nowrap}
+.deviceStats{display:grid;grid-template-columns:minmax(180px,1fr) 1.5fr 1.4fr;gap:20px;margin:12px 0}
+.deviceStats>div{display:grid;align-content:start;gap:5px}
+.device b,.device small,.modelSummary small,.modelLabel b{max-width:none;white-space:normal;overflow-wrap:anywhere}
+@media(max-width:800px){.deviceStats{grid-template-columns:1fr 1fr}.deviceStats .modelSummary{grid-column:1/-1}}

@@ -5,7 +5,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { setImmediate as yieldToDaemon } from 'node:timers/promises';
 import { parseProto, parseGenMetadataRow, extractStepStartMs } from './protobuf.mjs';
-import { resolveQuotaPoolKey, estimateRequestCostUsd, computeWeightedTokens } from './usage-analytics.mjs';
+import { extractExplicitEffort, resolveQuotaPoolKey, estimateRequestCostUsd, computeWeightedTokens } from './usage-analytics.mjs';
 
 const base = path.join(os.homedir(), '.gemini');
 export const defaultSources = ['desktop', 'ide', 'cli'].map(source => ({
@@ -49,7 +49,7 @@ function inventory(sources) {
       if (!stat) continue;
       const wal = fs.statSync(file + '-wal', { throwIfNoEntry: false });
       const mtimeMs = Math.max(stat.mtimeMs, wal?.mtimeMs ?? 0);
-      const sig = ['v3', stat.ino, stat.size, stat.mtimeMs, wal?.size, wal?.mtimeMs].join(':');
+      const sig = ['v4', stat.ino, stat.size, stat.mtimeMs, wal?.size, wal?.mtimeMs].join(':');
       if (!files.has(id) || mtimeMs > files.get(id).mtimeMs) files.set(id, { id, file, source, sig, mtimeMs });
     }
   }
@@ -61,6 +61,11 @@ function cutoff(refs, present) {
 }
 
 const validTime = ms => Number.isFinite(ms) && ms > 0 && ms < 253402300800000;
+
+function effortFromText(text) {
+  const tag = text?.match(/(?:^|[^a-z0-9])((?:extra|x)[ _-]*high|high|medium|low|minimal|max)(?![a-z0-9])/i);
+  return tag && extractExplicitEffort(tag[1]);
+}
 
 function readEntry(db, { id, sig, source, mtimeMs }, present) {
   db.exec('BEGIN');
@@ -94,8 +99,11 @@ function readEntry(db, { id, sig, source, mtimeMs }, present) {
     if (!validTime(ms)) continue;
     // 服务端只接受可归入额度池的模型标识，不透传任意展示文本。
     const label = p.modelName.replace(/[ ()]+/g, '-').replace(/-$/, '');
-    const model = [p.modelIdRaw, label, p.plannerModelRaw].find(validModel);
-    if (!model) continue;
+    const baseModel = [p.modelIdRaw, label, p.plannerModelRaw].find(validModel);
+    if (!baseModel) continue;
+    const effort = !extractExplicitEffort(baseModel) &&
+      [p.plannerModelRaw, p.modelDisplayRaw, p.modelName].map(effortFromText).find(Boolean);
+    const model = effort && validModel(baseModel + '-' + effort) ? baseModel + '-' + effort : baseModel;
     const { inTok, cacheRead, cacheWrite, outTok, thinkTok } = p;
     if (![inTok, cacheRead, cacheWrite, outTok, thinkTok].every(n => Number.isSafeInteger(n) && n >= 0)) continue;
     // 没有公开单价时，保留调用量，费用按零计。

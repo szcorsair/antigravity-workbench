@@ -9,7 +9,8 @@ import { join } from 'node:path';
 import { loadConfig, rules } from '../family-server/src/config.mjs';
 import { openDb, prune } from '../family-server/src/db.mjs';
 import { createFamilyServer } from '../family-server/src/server.mjs';
-import { computeWeightedTokens, resolvePoolKey, rangeStart, windowBounds } from '../family-server/src/analytics.mjs';
+import { overview } from '../family-server/src/ledger.mjs';
+import { parseModelEffort, effectiveRowCostUsd, computeWeightedTokens, resolvePoolKey, rangeStart, windowBounds } from '../family-server/src/analytics.mjs';
 
 import { createCfAccessVerifier } from '../family-server/src/cf-access.mjs';
 
@@ -213,8 +214,9 @@ test('CSRF、管理页 CSP 与 Access 退出',async t=>{
     assert.ok(html.body.includes(text));
   assert.match(html.body,/\{today:'今天',week:'本周',month:'本月','24h':'24H','7d':'7D','30d':'30D','90d':'90D'\}/);
   assert.equal(html.headers['x-frame-options'],'DENY');
+  assert.doesNotMatch(html.body,/估算/);
   assert.match(html.body,/<select id="device" aria-label="设备筛选">/);
-  for (const text of ['按成员','按设备','单机明细分析','快速切换设备','返回全部设备','按端侧拆解','模型池估算'])
+  for (const text of ['按成员','按设备','单机明细分析','快速切换设备','返回全部设备','按端侧拆解','模型池周额度','本周期周额度','思考档次分布','Extra High','未记档','查看单机分析 →'])
     assert.ok(html.body.includes(text),text);
   assert.match(html.headers['content-security-policy'],/default-src 'self'/);
   assert.doesNotMatch(html.body,/alert\(1\)|innerHTML|example\.invalid/);
@@ -266,7 +268,7 @@ test('审批、Host 隔离、设备认证、整批白名单与独立高水位',a
   for (const row of [bucket,bucket,{...bucket,calls:1,inTok:1,estCostUsd:0},{...bucket,calls:3,estCostUsd:0}]) {
     const result = await send({email,buckets:[row]},{...auth,'cf-connecting-ip':'local','cf-ipcountry':'ZZ'});
     assert.equal(result.code,200);
-    assert.deepEqual(result.body,approved);
+    assert.deepEqual(result.body,{...approved,tierReplace:true});
   }
   const rows = db.prepare('SELECT * FROM usage_hourly').all();
   assert.equal(rows.length,1);
@@ -394,8 +396,9 @@ test('限流键满时拒绝新键，保留已锁定的登记 IP，过期后回�
 });
 
 test('双周期额度、满额待计时、可选字段和严格校验',async t=>{
-  const {approve,quota,api,db} = await fixture(t);
+  const {approve,quota,api,db,send} = await fixture(t);
   await approve({canReportQuota:true});
+  await send({email,buckets:[bucket]});
   const now = Date.now();
   const idle = {poolKey:'gemini',remainingPct:100,resetAtMs:null,observedAtMs:now-1000};
   for (const bad of [{remainingPct:99},{resetAtMs:0},{remaining5hPct:-1},{remaining5hPct:101},
@@ -405,6 +408,7 @@ test('双周期额度、满额待计时、可选字段和严格校验',async t=>
   assert.equal((await quota([idle,active])).code,200);
   assert.equal(db.prepare("SELECT reset_at_ms FROM quota_snapshots WHERE pool_key='gemini'").get().reset_at_ms,0);
   const {gemini,claude} = (await api('overview')).body.pools;
+  assert.equal((await api('overview')).body.devices[0].poolBreakdown.gemini.cycleTokens,0);
   assert.deepEqual([gemini.resetAtMs,gemini.idleFull,gemini.remaining5hPct,gemini.reset5hAtMs],[null,true,null,null]);
   assert.deepEqual([claude.resetAtMs,claude.remaining5hPct,claude.reset5hAtMs,claude.idleFull],[active.resetAtMs,53.5,active.reset5hAtMs,false]);
   await quota([{...active,poolKey:'gemini',observedAtMs:now,remaining5hPct:null,reset5hAtMs:null}]);
@@ -728,7 +732,7 @@ test('分类卡同步鉴权、同成员写回、版本冲突及设备转移隔�
   for (const deviceId of ['peer','pending']) assert.equal((await enroll({deviceId})).code,202);
   await api('pending/peer/approve','POST',{});
   const peerAuth = {...auth,'X-Device-Id':'peer'};
-  const config = {categories:[{id:'cat',name:'分类'}],projectOrder:['a','rc~pc~a'],
+  const config = {categories:[{id:'cat',name:'分类'}],hibernatedCategoryIds:['cat','missing'],projectOrder:['a','rc~pc~a'],
     projectCategory:{a:'cat','rc~pc~b':'cat'},projectNames:{a:'本地','rc~pc~b':'远端'},
     hibernatedProjectIds:['rc~pc~a'],expandedProjectIds:['rc~pc~b']};
   const write = {targetDeviceId:'peer',config,updatedAtMs:20};
@@ -741,6 +745,7 @@ test('分类卡同步鉴权、同成员写回、版本冲突及设备转移隔�
   const old = await sync({ownUpdatedAtMs:8,ownConfig:{},ownProjectIds:['b'],writes:[{...write,config:{}}]});
   assert.deepEqual(old.body.self.projectIds,['b']);
   assert.deepEqual(old.body.self.config.projectOrder,['a']);
+  assert.deepEqual(old.body.self.config.hibernatedCategoryIds,['cat']);
   const peer = (await sync({ownConfig:{},ownUpdatedAtMs:19},peerAuth)).body.self;
   assert.equal(peer.updatedByDeviceId,'mac');
   assert.equal(peer.updatedAtMs,20);
@@ -769,6 +774,7 @@ test('分类卡字段白名单、数量与时间边界', async t => {
   for (const body of [{unexpected:true},{ownUpdatedAtMs:-1},{ownUpdatedAtMs:null},
     {ownUpdatedAtMs:Number.MAX_SAFE_INTEGER+1},{writes:[{...write,updatedAtMs:1.5}]},
     {writes:Array(9).fill(write)},{ownConfig:{categories:Array(65).fill({})}},
+    {ownConfig:{hibernatedCategoryIds:Array(65).fill('c')}},
     {ownConfig:{projectOrder:Array(513).fill('a')}},{ownConfig:{expandedProjectIds:Array(129).fill('a')}},
     {ownConfig:{hibernatedProjectIds:Array(257).fill('a')}},{ownConfig:{projectNames:[]}}])
     assert.equal((await sync(body)).code,400);
@@ -1137,7 +1143,7 @@ test('多设备排行、单机统计与趋势、全组额度分摊及设备 CSV'
   assert.equal(d.deltaTokensPct,100);
   assert.equal(d.topModel,cli.model);
   assert.equal(d.topModelPct,75);
-  assert.equal(d.estimatedWeeklyPoolPct,d.poolBreakdown.gemini.estimatedPoolPct+d.poolBreakdown.claude.estimatedPoolPct);
+  assert.equal(d.estimatedWeeklyPoolPct,Math.max(d.poolBreakdown.gemini.weeklyPoolPct,d.poolBreakdown.claude.weeklyPoolPct));
   assert.equal(d.bySource.cli.totalTokens,122);
   assert.equal(d.bySource.cli.costCny,22.5);
   assert.equal(d.bySource.cli.cacheHitPct,10/114*100);
@@ -1212,4 +1218,101 @@ test('多设备排行、单机统计与趋势、全组额度分摊及设备 CSV'
   assert.ok(full.body.includes(lines[1]));
   await api('config','PATCH',{monthlyPlanCostCny:0});
   assert.equal((await get('&device=mac')).summary.devicePlanCostCny,null);
+});
+
+test('分池按各自重置周期和全端分母分摊，超限不叠加，到点独立归零',async t=>{
+  const {api,approve,send,quota,db} = await fixture(t);
+  const {id} = await approve({canReportQuota:true});
+  await api('members/'+id,'PATCH',{quotaLimitPct:60});
+  const now = Date.now(), reset = now+hour;
+  const earlier = hours=>new Date(Date.parse(bucket.hourBucket)-hours*hour).toISOString().replace('.000Z','Z');
+  await send({email,buckets:[bucket,{...bucket,source:'ide',hourBucket:earlier(48),estCostUsd:3},
+    {...bucket,hourBucket:earlier(192),estCostUsd:50},{...bucket,model:'claude-sonnet',estCostUsd:2}]});
+  const get = (range='today',source='all',at=now)=>overview(db,range,at,source).members[0];
+  assert.equal(get().poolBreakdown.gemini.cycleCalls,0);
+  assert.equal((await quota([{poolKey:'gemini',remainingPct:20,resetAtMs:reset,observedAtMs:now},
+    {poolKey:'claude',remainingPct:40,resetAtMs:reset+hour,observedAtMs:now}])).code,200);
+  for (const range of ['today','30d']) {
+    const m = get(range);
+    assert.equal(m.estimatedWeeklyPoolPct,80);
+    assert.deepEqual(m.overLimitPools,['gemini']);
+    assert.equal(m.overLimitRatio,80/60);
+    for (const entry of [m,m.devices[0]]) {
+      const g = entry.poolBreakdown.gemini;
+      assert.equal(g.costUsd,range==='today'?1:54);
+      assert.deepEqual([g.cycleTokens,g.cycleCostUsd,g.cycleWeightedTokens,g.cycleCalls,g.cycleSharePct],[244,4,292,4,100]);
+      assert.equal(g.estimatedPoolPct,80);
+      assert.equal(entry.poolBreakdown.claude.weeklyPoolPct,60);
+    }
+  }
+  const cli = get('today','cli');
+  assert.equal(cli.poolBreakdown.gemini.cycleSharePct,25);
+  assert.equal(cli.devices[0].poolBreakdown.gemini.weeklyPoolPct,20);
+  assert.equal(cli.overLimitRatio,null);
+  const expired = get('today','all',reset);
+  assert.equal(expired.poolBreakdown.gemini.cycleTokens,0);
+  assert.equal(expired.devices[0].poolBreakdown.gemini.weeklyPoolPct,0);
+  assert.equal(expired.estimatedWeeklyPoolPct,60);
+  assert.deepEqual(expired.overLimitPools,[]);
+});
+
+test('按小时和端替换旧行，混合档次重传幂等，模型与档次分布一致',async t=>{
+  const {approve,send,api} = await fixture(t);
+  await approve();
+  assert.equal((await send({email,buckets:[]})).body.tierReplace,true);
+  const base = {...bucket,model:'gemini-4-neon',estCostUsd:20};
+  const high = {...base,model:base.model+'-high',estCostUsd:4};
+  const low = {...base,model:base.model+'-low',estCostUsd:2};
+  const other = {...base,source:'ide',estCostUsd:1};
+  const get = async q=>(await api('overview?range=today'+q)).body;
+  await send({email,buckets:[base,other]});
+  await send({email,buckets:[high,low]});
+  assert.equal((await get('')).summary.costUsd,7);
+  for (let i=0;i<2;i++) await send({email,buckets:[{...base,estCostUsd:1},high,low,
+    {...high,model:'gemini-4-helium-high',estCostUsd:2}]});
+  const data = await get('');
+  for (const entry of [data.summary,data.members[0],data.devices[0]]) {
+    assert.equal(entry.costUsd,10);
+    assert.equal(entry.topModels.length,3);
+    assert.equal(entry.topModel,high.model);
+    assert.equal(entry.topModels[0].baseModel,base.model);
+    assert.equal(entry.topModels[0].effort,'high');
+    assert.deepEqual(entry.effortBreakdown.map(e=>e.sharePct),[60,20,20]);
+    assert.equal(entry.effortBreakdown[0].calls,4);
+    assert.equal(entry.effortBreakdown[0].totalTokens,244);
+    assert.equal(entry.effortBreakdown[0].costCny,6*data.summary.usdCnyRate);
+  }
+  assert.equal(data.modelBreakdown.find(m=>m.model===base.model).effort,'unspecified');
+  assert.equal(data.modelBreakdown[0].baseModel,base.model);
+  assert.equal((await get('&device=mac&source=ide')).summary.topModels[0].effort,'unspecified');
+  assert.deepEqual(parseModelEffort('gemini-4-carbon-ultra-b-Extra-High'),{baseModel:'gemini-4-carbon-ultra-b',effort:'xhigh'});
+  for (const [model,cost] of [['gemini-4-neon-high',3],['gemini-4-hydrogen-low',1.5],['gemini-4-helium-medium',1.5]])
+    assert.equal(effectiveRowCostUsd({model,inTok:1e6,costUsd:0}),cost);
+});
+
+test('09:15:30 重置时 09 点桶仅归新周期，08 点桶仅归上一周期',async t=>{
+  const {api,approve,enroll,send,quota,db} = await fixture(t);
+  const {id} = await approve({canReportQuota:true});
+  const second = await api('members','POST',{email:'later@example.invalid',displayName:'乙'});
+  await enroll({deviceId:'later'});
+  assert.equal((await api('pending/later/approve','POST',{memberId:second.body.id,isFamilyDedicated:true})).code,200);
+  const now = Date.now();
+  const first = new Date(now-24*hour).setUTCHours(9,0,0,0);
+  const start = first+15*60000+30000;
+  const row = (offset,cost)=>({...bucket,hourBucket:new Date(first+offset*hour).toISOString().replace('.000Z','Z'),estCostUsd:cost});
+  assert.equal((await send({email,buckets:[row(-1,50),row(0,3)]})).code,200);
+  assert.equal((await send({buckets:[row(1,1)]},{...auth,'X-Device-Id':'later'})).code,200);
+  assert.equal((await quota([
+    {poolKey:'gemini',remainingPct:50,resetAtMs:start,observedAtMs:start-1},
+    {poolKey:'gemini',remainingPct:60,resetAtMs:start+168*hour,observedAtMs:now}
+  ])).code,200);
+  const snapshots = db.prepare('SELECT observed_cost_usd,reported_calls FROM quota_snapshots ORDER BY observed_at_ms').all();
+  assert.deepEqual(snapshots.map(s=>[s.observed_cost_usd,s.reported_calls]),[[50,2],[4,4]]);
+  const {members} = overview(db,'30d',now);
+  const early = members.find(m=>m.memberId===id);
+  for (const entry of [early,early.devices[0]]) {
+    const g = entry.poolBreakdown.gemini;
+    assert.deepEqual([g.costUsd,g.cycleCostUsd,g.cycleCalls,g.cycleSharePct,g.weeklyPoolPct],[53,3,2,75,30]);
+  }
+  assert.equal(members.find(m=>m.memberId===second.body.id).poolBreakdown.gemini.weeklyPoolPct,10);
 });

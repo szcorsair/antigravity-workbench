@@ -233,6 +233,17 @@
             if (categories.length >= 64) break;
           }
         }
+        const hibernatedCategoryIds = [];
+        const seenHibCats = new Set();
+        if (Array.isArray(src.hibernatedCategoryIds)) {
+          for (let i = 0; i < src.hibernatedCategoryIds.length; i++) {
+            const cid = typeof src.hibernatedCategoryIds[i] === 'string' ? src.hibernatedCategoryIds[i].trim() : '';
+            if (!cid || !catIds.has(cid) || seenHibCats.has(cid)) continue;
+            seenHibCats.add(cid);
+            hibernatedCategoryIds.push(cid);
+            if (hibernatedCategoryIds.length >= 64) break;
+          }
+        }
         const projectCategory = {};
         if (src.projectCategory && typeof src.projectCategory === 'object') {
           for (const [k, v] of Object.entries(src.projectCategory)) {
@@ -267,6 +278,7 @@
         return {
           viewMode,
           categories,
+          hibernatedCategoryIds,
           projectCategory,
           projectOrder: dedupIds(src.projectOrder, 512),
           hibernatedProjectIds: dedupIds(src.hibernatedProjectIds, 256),
@@ -2001,7 +2013,8 @@
           ...moved,
           expandedProjectIds: [...cloudPoConfig.expandedProjectIds, ...moved.expandedProjectIds],
           uncategorizedCollapsed: local.uncategorizedCollapsed,
-          categories: local.categories.filter(cat => referenced.has(cat.id))
+          categories: local.categories.filter(cat => referenced.has(cat.id)),
+          hibernatedCategoryIds: local.hibernatedCategoryIds.filter(id => referenced.has(id))
         });
         // 云端写入确认后才清理本机项目映射，保留共享分类和本机空分类。
         const version = ++localConfigVersion;
@@ -3297,9 +3310,15 @@
             const mp = managedProjects[i];
             managedById.set(mp.id, mp);
           }
+          const hibernatedCatSet = new Set(poConfig.hibernatedCategoryIds);
+          const hibernatedCatPids = [];
+          for (const [pid, cid] of Object.entries(poConfig.projectCategory)) {
+            if (hibernatedCatSet.has(cid)) hibernatedCatPids.push(pid);
+          }
           const allPids = new Set(nativeProjects.length ? [
             ...managedById.keys(),
             ...poConfig.hibernatedProjectIds,
+            ...hibernatedCatPids,
             ...convsByProject.keys()
           ] : [
             ...managedById.keys(),
@@ -3319,7 +3338,7 @@
             const state = !managedProj && pms ? getNativeProjectState(pid) : null;
             const project = managedProj || state?.project;
             const cachedName = poConfig.projectNames[pid];
-            const isHibernated = poConfig.hibernatedProjectIds.includes(pid);
+            const isHibernated = poConfig.hibernatedProjectIds.includes(pid) || hibernatedCatSet.has(poConfig.projectCategory[pid]);
             const remoteConversation = Boolean(currentLocation.startsWith('rc~') && !managedProjects.length && !nativeProjects.length && convsByProject.has(pid));
             if (!isHibernated && !remoteConversation && !(pms ? project : cachedName)) continue;
             const pConvs = convsByProject.get(pid) || [];
@@ -3364,7 +3383,7 @@
         }
         const requireConvs = view.archived || view.days !== 'any';
         if (!requireConvs && !view.env) return projects;
-        return projects.filter(p => poConfig.hibernatedProjectIds.includes(p.id) ||
+        return projects.filter(p => isProjectHibernated(p.id) ||
           ((!requireConvs || p.convs.length) && matchesProjectEnv(p.id)));
       }
 
@@ -3737,6 +3756,21 @@
         syncDropdownTriggerState();
       }
 
+      function isCategoryHibernated(catId, cfg = poConfig) {
+        return Boolean(catId && Array.isArray(cfg?.hibernatedCategoryIds) && cfg.hibernatedCategoryIds.includes(catId));
+      }
+
+      function isProjectHibernated(projectId, cfg = poConfig) {
+        if (!projectId || !cfg) return false;
+        if (Array.isArray(cfg.hibernatedProjectIds) && cfg.hibernatedProjectIds.includes(projectId)) return true;
+        return isCategoryHibernated(cfg.projectCategory?.[projectId], cfg);
+      }
+
+      function getVisibleCategories(hibernatedOnly = viewMode === 'hibernated', cfg = poConfig) {
+        const cats = Array.isArray(cfg?.categories) ? cfg.categories : [];
+        return cats.filter((c) => isCategoryHibernated(c.id, cfg) === Boolean(hibernatedOnly));
+      }
+
       function createCategory(rawName, assignPid = '') {
         const name = String(rawName || '').trim().slice(0, 48);
         if (!name) return false;
@@ -3745,6 +3779,7 @@
         if (existing) {
           targetId = existing.id;
           existing.collapsed = false;
+          poConfig.hibernatedCategoryIds = poConfig.hibernatedCategoryIds.filter((id) => id !== existing.id);
         } else {
           targetId = 'cat_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6);
           poConfig.categories.push({ id: targetId, name, collapsed: false });
@@ -3771,21 +3806,66 @@
       }
 
       function moveCategory(catId, delta) {
-        const idx = poConfig.categories.findIndex((c) => c.id === catId);
-        if (idx < 0) return;
-        const nextIdx = idx + delta;
-        if (nextIdx < 0 || nextIdx >= poConfig.categories.length) return;
-        const [item] = poConfig.categories.splice(idx, 1);
-        poConfig.categories.splice(nextIdx, 0, item);
+        const visible = getVisibleCategories(isCategoryHibernated(catId));
+        const vIdx = visible.findIndex((c) => c.id === catId);
+        if (vIdx < 0) return;
+        const nextVIdx = vIdx + delta;
+        if (nextVIdx < 0 || nextVIdx >= visible.length) return;
+        const fromIdx = poConfig.categories.findIndex((c) => c.id === catId);
+        const targetId = visible[nextVIdx].id;
+        if (fromIdx < 0) return;
+        const [item] = poConfig.categories.splice(fromIdx, 1);
+        const targetIdx = poConfig.categories.findIndex((c) => c.id === targetId);
+        poConfig.categories.splice(delta > 0 ? targetIdx + 1 : targetIdx, 0, item);
         persistConfig();
         renderOrganizer();
       }
 
       function deleteCategory(catId) {
+        const wasHib = isCategoryHibernated(catId);
         poConfig.categories = poConfig.categories.filter((c) => c.id !== catId);
+        poConfig.hibernatedCategoryIds = poConfig.hibernatedCategoryIds.filter((id) => id !== catId);
         for (const [pid, cid] of Object.entries(poConfig.projectCategory)) {
-          if (cid === catId) delete poConfig.projectCategory[pid];
+          if (cid === catId) {
+            if (wasHib && !poConfig.hibernatedProjectIds.includes(pid) && poConfig.hibernatedProjectIds.length < 256) {
+              poConfig.hibernatedProjectIds.push(pid);
+            }
+            delete poConfig.projectCategory[pid];
+          }
         }
+        persistConfig();
+        renderOrganizer();
+      }
+
+      function hibernateCategory(catId) {
+        if (!catId) return;
+        const cat = poConfig.categories.find((c) => c.id === catId);
+        if (!cat) return;
+        if (!poConfig.hibernatedCategoryIds.includes(catId)) {
+          poConfig.hibernatedCategoryIds.push(catId);
+        }
+        for (const [pid, cid] of Object.entries(poConfig.projectCategory)) {
+          if (cid === catId && !poConfig.hibernatedProjectIds.includes(pid) && poConfig.hibernatedProjectIds.length < 256) {
+            poConfig.hibernatedProjectIds.push(pid);
+          }
+        }
+        persistConfig();
+        renderOrganizer();
+      }
+
+      function restoreCategory(catId) {
+        if (!catId) return;
+        const cat = poConfig.categories.find((c) => c.id === catId);
+        if (!cat) return;
+        poConfig.hibernatedCategoryIds = poConfig.hibernatedCategoryIds.filter((id) => id !== catId);
+        const memberPids = new Set();
+        for (const [pid, cid] of Object.entries(poConfig.projectCategory)) {
+          if (cid === catId) memberPids.add(pid);
+        }
+        if (memberPids.size > 0) {
+          poConfig.hibernatedProjectIds = poConfig.hibernatedProjectIds.filter((id) => !memberPids.has(id));
+        }
+        cat.collapsed = false;
         persistConfig();
         renderOrganizer();
       }
@@ -3809,14 +3889,25 @@
       }
 
       function reorderCategoryToIndex(catId, insertIndex) {
+        const visible = getVisibleCategories(isCategoryHibernated(catId));
+        const fromVIdx = visible.findIndex((c) => c.id === catId);
+        if (fromVIdx < 0) return false;
+        let toVIdx = insertIndex > fromVIdx ? insertIndex - 1 : insertIndex;
+        if (toVIdx < 0) toVIdx = 0;
+        if (toVIdx >= visible.length) toVIdx = visible.length - 1;
+        if (toVIdx === fromVIdx) return false;
         const fromIdx = poConfig.categories.findIndex((c) => c.id === catId);
         if (fromIdx < 0) return false;
-        let toIdx = insertIndex > fromIdx ? insertIndex - 1 : insertIndex;
-        if (toIdx < 0) toIdx = 0;
-        if (toIdx >= poConfig.categories.length) toIdx = poConfig.categories.length - 1;
-        if (toIdx === fromIdx) return false;
         const [item] = poConfig.categories.splice(fromIdx, 1);
-        poConfig.categories.splice(toIdx, 0, item);
+        const restVisible = visible.filter((c) => c.id !== catId);
+        if (toVIdx >= restVisible.length) {
+          const anchor = restVisible[restVisible.length - 1];
+          const anchorIdx = anchor ? poConfig.categories.findIndex((c) => c.id === anchor.id) : poConfig.categories.length - 1;
+          poConfig.categories.splice(anchorIdx + 1, 0, item);
+        } else {
+          const anchorIdx = poConfig.categories.findIndex((c) => c.id === restVisible[toVIdx].id);
+          poConfig.categories.splice(anchorIdx >= 0 ? anchorIdx : poConfig.categories.length, 0, item);
+        }
         persistConfig();
         renderOrganizer();
         return true;
@@ -3911,7 +4002,11 @@
         if (!projectId) return;
         poConfig.hibernatedProjectIds = poConfig.hibernatedProjectIds.filter((id) => id !== projectId);
         const catId = poConfig.projectCategory[projectId];
-        if (catId) {
+        if (catId && isCategoryHibernated(catId)) {
+          delete poConfig.projectCategory[projectId];
+          poConfig.uncategorizedCollapsed = false;
+          placeProjectAtCategoryEnd(projectId, '');
+        } else if (catId) {
           const cat = poConfig.categories.find((c) => c.id === catId);
           if (cat) cat.collapsed = false;
         } else {
@@ -4023,7 +4118,7 @@
         }
         closeMenu();
         const curCatId = poConfig.projectCategory[projectId] || '';
-        const isHib = poConfig.hibernatedProjectIds.includes(projectId);
+        const isHib = isProjectHibernated(projectId);
         const nativeCaps = getProjectNativeCapabilities(projectId);
         const menu = document.createElement('div');
         menu.id = 'ag-po-menu';
@@ -4044,8 +4139,9 @@
           '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8a5 5 0 1 1 1.5 3.6M3 4.5V8h3.5"/></svg>';
 
         let html = '<div class="ag-po-menu-sec">移至分类</div>';
-        for (let i = 0; i < poConfig.categories.length; i++) {
-          const cat = poConfig.categories[i];
+        const activeCats = getVisibleCategories(false);
+        for (let i = 0; i < activeCats.length; i++) {
+          const cat = activeCats[i];
           const selected = curCatId === cat.id;
           html +=
             '<button type="button" class="ag-po-menu-item" data-act="assign" data-cat-id="' +
@@ -4164,7 +4260,9 @@
           return;
         }
         closeMenu();
-        const idx = poConfig.categories.findIndex((c) => c.id === catId);
+        const isHib = isCategoryHibernated(catId);
+        const visible = getVisibleCategories(isHib);
+        const idx = visible.findIndex((c) => c.id === catId);
         if (idx < 0) return;
 
         const menu = document.createElement('div');
@@ -4182,10 +4280,22 @@
             '<span class="ag-po-menu-label">上移</span>' +
             '</button>';
         }
-        if (idx < poConfig.categories.length - 1) {
+        if (idx < visible.length - 1) {
           html +=
             '<button type="button" class="ag-po-menu-item" data-act="down">' +
             '<span class="ag-po-menu-label">下移</span>' +
+            '</button>';
+        }
+        html += '<div class="ag-po-menu-div"></div>';
+        if (isHib) {
+          html +=
+            '<button type="button" class="ag-po-menu-item" data-act="restore">' +
+            '<span class="ag-po-menu-label">恢复分类（含卡内项目）</span>' +
+            '</button>';
+        } else {
+          html +=
+            '<button type="button" class="ag-po-menu-item" data-act="hibernate">' +
+            '<span class="ag-po-menu-label">休眠分类（含卡内项目）</span>' +
             '</button>';
         }
         html +=
@@ -4213,6 +4323,10 @@
             moveCategory(catId, -1);
           } else if (act === 'down') {
             moveCategory(catId, 1);
+          } else if (act === 'hibernate') {
+            hibernateCategory(catId);
+          } else if (act === 'restore') {
+            restoreCategory(catId);
           } else if (act === 'delete') {
             deleteCategory(catId);
           }
@@ -5192,15 +5306,21 @@
           if (!selectOrganizer(location)) continue;
           const belongs = p => projectLocation(p.id) === location;
           const catalog = buildProjectCatalog(nativeProjects.filter(belongs), managed.filter(belongs), convs);
+          const sleepingCats = new Set(poConfig.hibernatedCategoryIds);
           const sleeping = new Set(poConfig.hibernatedProjectIds);
-          const activeProjects = catalog.filter(p => !sleeping.has(p.id));
-          const hibernatedProjects = catalog.filter(p => sleeping.has(p.id));
-          totalHibernated += hibernatedProjects.length;
+          const isSleepingProj = p => sleeping.has(p.id) || sleepingCats.has(poConfig.projectCategory[p.id]);
+          const activeProjects = catalog.filter(p => !isSleepingProj(p));
+          const hibernatedProjects = catalog.filter(p => isSleepingProj(p));
+          const activeCategories = poConfig.categories.filter(c => !sleepingCats.has(c.id));
+          const hibernatedCategories = poConfig.categories.filter(c => sleepingCats.has(c.id));
+          const hibProjectCats = new Set(hibernatedProjects.map(p => poConfig.projectCategory[p.id]).filter(Boolean));
+          const emptyHibernatedCats = hibernatedCategories.filter(c => !hibProjectCats.has(c.id)).length;
+          totalHibernated += hibernatedProjects.length + emptyHibernatedCats;
           for (const p of activeProjects) modeStates.categories = mergeRunState(modeStates.categories, p.runBadgeState);
           for (const p of hibernatedProjects) modeStates.hibernated = mergeRunState(modeStates.hibernated, p.runBadgeState);
-          if (!view.env && viewMode === 'hibernated' && !hibernatedProjects.length) continue;
+          if (!view.env && viewMode === 'hibernated' && !hibernatedProjects.length && !hibernatedCategories.length) continue;
           if (!view.env && viewMode === 'categories' && !activeProjects.length &&
-              (!poConfig.categories.length || view.archived || view.days !== 'any') &&
+              (!activeCategories.length || view.archived || view.days !== 'any') &&
               !(creatingCategory && !chooseCreateLocation && editingLocation === location)) continue;
           sections.push({ location, activeProjects, hibernatedProjects });
         }
@@ -5268,23 +5388,101 @@
           '</form>';
       }
 
+      function renderCategoryCard(cat, items, { location, activeConvId, isHibernated = false }) {
+        const isOpen = !cat.collapsed;
+        const chevHtml = SVG_CHEV.replace('class="ag-po-chev"', 'class="ag-po-chev" data-open="' + (isOpen ? '1' : '0') + '"');
+        const { catRunState, statusHtml } = renderCategoryStatusHtml(items, true);
+
+        let html =
+          '<div class="ag-po-cat" data-cat-id="' +
+          escHtml(cat.id) +
+          '"' +
+          (isHibernated ? ' data-hibernated="1"' : '') +
+          '>';
+        if (renamingCatId === cat.id && editingLocation === location) {
+          html +=
+            '<form class="ag-po-inline-form" id="ag-po-rename-form" data-rename-cat-id="' +
+            escHtml(cat.id) +
+            '">' +
+            '<input type="text" id="ag-po-rename-input" class="ag-po-inline-input" maxlength="48" autocomplete="off" spellcheck="false" value="' +
+            escHtml(cat.name) +
+            '" />' +
+            '<button type="submit" class="ag-po-inline-ok">保存</button>' +
+            '<button type="button" class="ag-po-inline-cancel" data-po-cancel-rename="1">取消</button>' +
+            '</form>';
+        } else {
+          html +=
+            '<div class="ag-po-cat-head" data-cat-toggle="' +
+            escHtml(cat.id) +
+            '" data-open="' +
+            (isOpen ? '1' : '0') +
+            '"' +
+            (catRunState ? ' data-run-state="' + catRunState + '"' : '') +
+            '>' +
+            chevHtml +
+            SVG_CAT_FOLDER +
+            '<span class="ag-po-cat-name" title="' +
+            escHtml(cat.name) +
+            '">' +
+            escHtml(cat.name) +
+            '</span>' +
+            statusHtml +
+            '<span class="ag-po-cat-count" data-hide-on-hover="1">' +
+            items.length +
+            '</span>' +
+            '<span class="ag-po-cat-actions">' +
+            (isHibernated
+              ? '<button type="button" class="ag-po-restore-btn" data-cat-restore="' +
+                escHtml(cat.id) +
+                '" title="恢复分类及卡内项目">恢复</button>'
+              : '') +
+            '<button type="button" class="ag-po-mini-btn" data-cat-menu="' +
+            escHtml(cat.id) +
+            '" title="分类操作">' +
+            SVG_MORE +
+            '</button>' +
+            '</span>' +
+            '</div>';
+        }
+
+        if (isOpen) {
+          html += '<div class="ag-po-cat-list">';
+          if (items.length === 0) {
+            html +=
+              '<div class="ag-po-cat-empty">' +
+              (isHibernated ? '暂无项目' : '暂无项目（点项目右侧 ··· 移入）') +
+              '</div>';
+          } else {
+            for (let j = 0; j < items.length; j++) {
+              html += renderProjectNode(items[j], { isHibernated, activeConvId });
+            }
+          }
+          html += '</div>';
+        }
+        html += '</div>';
+        return html;
+      }
+
       function renderDeviceProjects({ location, activeProjects, hibernatedProjects }, activeConvId) {
         const filtered = view.archived || view.days !== 'any';
         const catNameById = new Map(poConfig.categories.map(c => [c.id, c.name]));
+        const sleepingCatIds = new Set(poConfig.hibernatedCategoryIds);
+        const activeCategories = poConfig.categories.filter(c => !sleepingCatIds.has(c.id));
+        const hibernatedCategories = poConfig.categories.filter(c => sleepingCatIds.has(c.id));
         let html = '';
         if (creatingCategory && !chooseCreateLocation && editingLocation === location) html += renderCreateForm();
         if (viewMode === 'categories') {
           if (filtered && !activeProjects.length) {
             html += '<div class="ag-po-empty">' + (view.archived ? '暂无已归档对话' : '暂无符合条件的对话') + '</div>';
           }
-          if (!filtered && poConfig.categories.length === 0 && hibernatedProjects.length === 0 && !creatingCategory) {
+          if (!filtered && activeCategories.length === 0 && hibernatedCategories.length === 0 && hibernatedProjects.length === 0 && !creatingCategory) {
             html +=
-              '<div class="ag-po-tip">点击右上角 <strong>+</strong> 新建分类，悬停项目点 <strong>···</strong> 可归类或休眠（保留全部历史对话）。</div>';
+              '<div class="ag-po-tip">点击右上角 <strong>+</strong> 新建分类，悬停分类或项目点 <strong>···</strong> 可归类或休眠（保留全部历史对话）。</div>';
           }
 
           const byCat = new Map();
-          for (let i = 0; i < poConfig.categories.length; i++) {
-            byCat.set(poConfig.categories[i].id, []);
+          for (let i = 0; i < activeCategories.length; i++) {
+            byCat.set(activeCategories[i].id, []);
           }
           const uncat = [];
           for (let i = 0; i < activeProjects.length; i++) {
@@ -5297,73 +5495,16 @@
             }
           }
 
-          // Render each user category
-          for (let i = 0; i < poConfig.categories.length; i++) {
-            const cat = poConfig.categories[i];
+          // Render each active user category
+          for (let i = 0; i < activeCategories.length; i++) {
+            const cat = activeCategories[i];
             const items = sortProjects(byCat.get(cat.id) || []);
             if (filtered && !items.length) continue;
-            const isOpen = !cat.collapsed;
-            const chevHtml = SVG_CHEV.replace('class="ag-po-chev"', 'class="ag-po-chev" data-open="' + (isOpen ? '1' : '0') + '"');
-            const { catRunState, statusHtml } = renderCategoryStatusHtml(items, true);
-
-            html += '<div class="ag-po-cat" data-cat-id="' + escHtml(cat.id) + '">';
-            if (renamingCatId === cat.id && editingLocation === location) {
-              html +=
-                '<form class="ag-po-inline-form" id="ag-po-rename-form" data-rename-cat-id="' +
-                escHtml(cat.id) +
-                '">' +
-                '<input type="text" id="ag-po-rename-input" class="ag-po-inline-input" maxlength="48" autocomplete="off" spellcheck="false" value="' +
-                escHtml(cat.name) +
-                '" />' +
-                '<button type="submit" class="ag-po-inline-ok">保存</button>' +
-                '<button type="button" class="ag-po-inline-cancel" data-po-cancel-rename="1">取消</button>' +
-                '</form>';
-            } else {
-              html +=
-                '<div class="ag-po-cat-head" data-cat-toggle="' +
-                escHtml(cat.id) +
-                '" data-open="' +
-                (isOpen ? '1' : '0') +
-                '"' +
-                (catRunState ? ' data-run-state="' + catRunState + '"' : '') +
-                '>' +
-                chevHtml +
-                SVG_CAT_FOLDER +
-                '<span class="ag-po-cat-name" title="' +
-                escHtml(cat.name) +
-                '">' +
-                escHtml(cat.name) +
-                '</span>' +
-                statusHtml +
-                '<span class="ag-po-cat-count" data-hide-on-hover="1">' +
-                items.length +
-                '</span>' +
-                '<span class="ag-po-cat-actions">' +
-                '<button type="button" class="ag-po-mini-btn" data-cat-menu="' +
-                escHtml(cat.id) +
-                '" title="分类操作">' +
-                SVG_MORE +
-                '</button>' +
-                '</span>' +
-                '</div>';
-            }
-
-            if (isOpen) {
-              html += '<div class="ag-po-cat-list">';
-              if (items.length === 0) {
-                html += '<div class="ag-po-cat-empty">暂无项目（点项目右侧 ··· 移入）</div>';
-              } else {
-                for (let j = 0; j < items.length; j++) {
-                  html += renderProjectNode(items[j], { activeConvId });
-                }
-              }
-              html += '</div>';
-            }
-            html += '</div>';
+            html += renderCategoryCard(cat, items, { location, activeConvId, isHibernated: false });
           }
 
           // Render Uncategorized section
-          if (uncat.length > 0 || (!filtered && poConfig.categories.length === 0)) {
+          if (uncat.length > 0 || (!filtered && activeCategories.length === 0)) {
             const sortedUncat = sortProjects(uncat);
             const isOpen = !poConfig.uncategorizedCollapsed;
             const chevHtml = SVG_CHEV.replace('class="ag-po-chev"', 'class="ag-po-chev" data-open="' + (isOpen ? '1' : '0') + '"');
@@ -5396,16 +5537,39 @@
             html += '</div>';
           }
         } else if (viewMode === 'hibernated') {
-          const sortedHib = sortProjects(hibernatedProjects);
-          if (sortedHib.length === 0) {
+          const hibByCat = new Map();
+          for (let i = 0; i < hibernatedCategories.length; i++) {
+            hibByCat.set(hibernatedCategories[i].id, []);
+          }
+          const standaloneHib = [];
+          for (let i = 0; i < hibernatedProjects.length; i++) {
+            const p = hibernatedProjects[i];
+            const cid = poConfig.projectCategory[p.id];
+            if (cid && hibByCat.has(cid)) {
+              hibByCat.get(cid).push(p);
+            } else {
+              standaloneHib.push(p);
+            }
+          }
+          const visibleHibCats = hibernatedCategories.filter((cat) => {
+            const items = hibByCat.get(cat.id) || [];
+            return !filtered || items.length > 0;
+          });
+          const sortedStandalone = sortProjects(standaloneHib);
+          if (visibleHibCats.length === 0 && sortedStandalone.length === 0) {
             html +=
               '<div class="ag-po-empty">' +
               '<div class="ag-po-empty-title">暂无休眠项目</div>' +
-              '<div class="ag-po-empty-desc">在「分类」视图点项目右侧 <strong>···</strong> 选择休眠即可暂存这里，不删项目也不删历史对话，随时恢复。</div>' +
+              '<div class="ag-po-empty-desc">在「分类」视图点分类或项目右侧 <strong>···</strong> 选择休眠即可暂存这里，不删分类和项目，也不删历史对话，随时恢复。</div>' +
               '</div>';
           } else {
-            for (let i = 0; i < sortedHib.length; i++) {
-              const p = sortedHib[i];
+            for (let i = 0; i < visibleHibCats.length; i++) {
+              const cat = visibleHibCats[i];
+              const items = sortProjects(hibByCat.get(cat.id) || []);
+              html += renderCategoryCard(cat, items, { location, activeConvId, isHibernated: true });
+            }
+            for (let i = 0; i < sortedStandalone.length; i++) {
+              const p = sortedStandalone[i];
               const origCatId = poConfig.projectCategory[p.id];
               const origCatName = origCatId ? catNameById.get(origCatId) || '' : '';
               html += renderProjectNode(p, { isHibernated: true, origCatName, activeConvId });
@@ -5638,7 +5802,16 @@
 
         // Project drag
         if (viewMode === 'hibernated') {
-          const projEls = Array.from(section.querySelectorAll('.ag-po-proj[data-project-id]'));
+          const sourceCatEl = dragState.sourceCatId
+            ? Array.from(section.querySelectorAll('.ag-po-cat[data-cat-id]')).find(
+                (el) => el.getAttribute('data-cat-id') === dragState.sourceCatId
+              )
+            : null;
+          const projEls = sourceCatEl
+            ? Array.from(sourceCatEl.querySelectorAll('.ag-po-proj[data-project-id]'))
+            : Array.from(section.querySelectorAll('.ag-po-proj[data-project-id]')).filter(
+                (el) => !el.closest('.ag-po-cat')
+              );
           if (projEls.length < 2) {
             dragState.dropTarget = { isNoop: true };
             hideDropLine(line);
@@ -5937,13 +6110,15 @@
           sourceCatId = catEl ? catEl.getAttribute('data-cat-id') || '' : '';
           const siblings = catEl
             ? Array.from(catEl.querySelectorAll('.ag-po-proj[data-project-id]'))
-            : Array.from(section.querySelectorAll('.ag-po-proj[data-project-id]'));
+            : Array.from(section.querySelectorAll('.ag-po-proj[data-project-id]')).filter(
+                (el) => !el.closest('.ag-po-cat')
+              );
           sourceIdxInGroup = siblings.indexOf(itemEl);
           const nameEl = projHead.querySelector('.ag-po-proj-name');
           label = (nameEl && nameEl.textContent ? nameEl.textContent.trim() : '') || poConfig.projectNames[id] || '项目';
         } else if (catHead) {
           id = catHead.getAttribute('data-cat-toggle') || '';
-          if (!id || id === '__uncat__' || poConfig.categories.length < 2) return;
+          if (!id || id === '__uncat__' || getVisibleCategories(viewMode === 'hibernated').length < 2) return;
           itemEl = catHead.closest('.ag-po-cat[data-cat-id]');
           if (!itemEl) return;
           type = 'category';
@@ -6199,6 +6374,15 @@
             if (showAllConvsForProject.has(pid)) showAllConvsForProject.delete(pid);
             else showAllConvsForProject.add(pid);
             renderOrganizer();
+            return;
+          }
+
+          const catRestoreBtn = target.closest('[data-cat-restore]');
+          if (catRestoreBtn) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            closeMenu();
+            restoreCategory(catRestoreBtn.getAttribute('data-cat-restore') || '');
             return;
           }
 

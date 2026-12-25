@@ -27,6 +27,7 @@ test('normalizeProjectOrganizerConfig validates fields, drops orphan categories,
       { id: 'cat_empty', name: '   ' },
       { id: 'cat_ops', name: '运营内容', collapsed: false }
     ],
+    hibernatedCategoryIds: ['cat_ops', 'cat_ops', 'cat_deleted', 'bad id!'],
     projectCategory: {
       'proj-1': 'cat_dev',
       'proj-2': 'cat_deleted',
@@ -47,6 +48,7 @@ test('normalizeProjectOrganizerConfig validates fields, drops orphan categories,
     { id: 'cat_dev', name: '开发工具', collapsed: true },
     { id: 'cat_ops', name: '运营内容', collapsed: false }
   ]);
+  assert.deepEqual(res.hibernatedCategoryIds, ['cat_ops']);
   assert.deepEqual(res.projectCategory, {
     'proj-1': 'cat_dev',
     'proj-3': 'cat_ops'
@@ -4282,4 +4284,99 @@ test('云端写入失败时本机仍保留旧分类映射', async () => {
   assert.equal(errors.at(-1).at(-1),'保存失败');
   f.click(f.organizerBody,'data-proj-toggle','p1');
   assert.deepEqual(f.saves.at(-1).projectOrganizer.projectCategory,{cloud:'src'});
+});
+
+test('分类卡片休眠连带卡内项目进入休眠，支持整卡恢复、单项目恢复与空分类休眠', async () => {
+  const f = await createOrganizerMenuFixture({
+    categories: [
+      { id: 'cat_a', name: '业务线A', collapsed: false },
+      { id: 'cat_b', name: '空分类B', collapsed: false }
+    ],
+    projectCategory: { p1: 'cat_a', p2: 'cat_a' },
+    hibernatedProjectIds: [],
+    hibernatedCategoryIds: []
+  });
+  f.headers.push(
+    { type: 'header', id: 'header-p2', label: '项目二' },
+    { type: 'header', id: 'header-p3', label: '未归类项目' }
+  );
+  f.sandbox.__ag_on_project_organizer_sync({
+    viewMode: 'categories',
+    categories: [
+      { id: 'cat_a', name: '业务线A', collapsed: false },
+      { id: 'cat_b', name: '空分类B', collapsed: false }
+    ],
+    projectCategory: { p1: 'cat_a', p2: 'cat_a' },
+    hibernatedProjectIds: [],
+    hibernatedCategoryIds: []
+  });
+
+  const clickMenuAct = (act) => {
+    const menu = f.elementsById.get('ag-po-menu');
+    assert.ok(menu, 'Menu should be open');
+    const btn = f.makeEl('button');
+    btn.setAttribute('data-act', act);
+    btn.closest = () => btn;
+    menu.dispatch('click', { target: btn, stopPropagation() {} });
+  };
+
+  // 1) 在「分类」视图休眠分类卡 cat_a：卡内 p1、p2 连带进入休眠
+  f.click(f.organizerBody, 'data-cat-menu', 'cat_a');
+  assert.match(f.elementsById.get('ag-po-menu').innerHTML, /休眠分类（含卡内项目）/);
+  clickMenuAct('hibernate');
+  assert.deepEqual(f.saves.at(-1).projectOrganizer.hibernatedCategoryIds, ['cat_a']);
+  assert.deepEqual(f.saves.at(-1).projectOrganizer.hibernatedProjectIds.sort(), ['p1', 'p2']);
+  assert.doesNotMatch(f.organizerBody.innerHTML, /业务线A|data-project-id="p1"|data-project-id="p2"/);
+  assert.match(f.organizerBody.innerHTML, /空分类B/);
+  assert.match(f.organizerBody.innerHTML, /data-project-id="p3"/);
+
+  // 未休眠项目的「移至分类」菜单不显示已休眠分类 cat_a
+  f.click(f.organizerBody, 'data-proj-menu', 'p3');
+  assert.doesNotMatch(f.elementsById.get('ag-po-menu').innerHTML, /业务线A/);
+  assert.match(f.elementsById.get('ag-po-menu').innerHTML, /空分类B/);
+  f.click(f.organizerBody, 'data-proj-menu', 'p3');
+
+  // 2) 休眠空分类卡 cat_b，切到「休眠」视图：休眠徽章计入 2 个项目 + 1 个空分类 = 3
+  f.click(f.organizerBody, 'data-cat-menu', 'cat_b');
+  clickMenuAct('hibernate');
+  assert.deepEqual(f.saves.at(-1).projectOrganizer.hibernatedCategoryIds, ['cat_a', 'cat_b']);
+  f.pickMode('hibernated');
+  assert.match(f.bar.innerHTML, /id="ag-po-mode-btn".*休眠.*ag-po-tab-badge">3</);
+  assert.match(f.organizerBody.innerHTML, /data-cat-id="cat_a" data-hibernated="1"/);
+  assert.match(f.organizerBody.innerHTML, /data-cat-restore="cat_a"/);
+  assert.match(f.organizerBody.innerHTML, /data-cat-id="cat_b" data-hibernated="1"/);
+  assert.doesNotMatch(f.organizerBody.innerHTML, /原属：业务线A/);
+
+  // 3) 休眠视图内对 cat_b 上移排序，顺序变更为 cat_b -> cat_a
+  f.click(f.organizerBody, 'data-cat-menu', 'cat_b');
+  assert.match(f.elementsById.get('ag-po-menu').innerHTML, /恢复分类（含卡内项目）/);
+  assert.match(f.elementsById.get('ag-po-menu').innerHTML, /上移/);
+  clickMenuAct('up');
+  assert.deepEqual(f.saves.at(-1).projectOrganizer.categories.map((c) => c.id), ['cat_b', 'cat_a']);
+
+  // 4) 单独恢复休眠分类卡 cat_a 里的 p1：p1 回到未分类，cat_a 与 p2 继续留在休眠视图
+  f.click(f.organizerBody, 'data-proj-restore', 'p1');
+  assert.deepEqual(f.saves.at(-1).projectOrganizer.hibernatedCategoryIds, ['cat_a', 'cat_b']);
+  assert.deepEqual(f.saves.at(-1).projectOrganizer.hibernatedProjectIds, ['p2']);
+  assert.equal(f.saves.at(-1).projectOrganizer.projectCategory.p1, undefined);
+  assert.equal(f.saves.at(-1).projectOrganizer.projectCategory.p2, 'cat_a');
+
+  // 5) 点击 cat_a 的整卡「恢复」按钮：cat_a 与卡内剩余项目 p2 连带恢复活跃
+  f.click(f.organizerBody, 'data-cat-restore', 'cat_a');
+  assert.deepEqual(f.saves.at(-1).projectOrganizer.hibernatedCategoryIds, ['cat_b']);
+  assert.deepEqual(f.saves.at(-1).projectOrganizer.hibernatedProjectIds, []);
+  assert.doesNotMatch(f.organizerBody.innerHTML, /data-cat-id="cat_a"/);
+  assert.match(f.organizerBody.innerHTML, /data-cat-id="cat_b"/);
+
+  // 切回「分类」视图验证恢复结果
+  f.pickMode('categories');
+  assert.match(f.organizerBody.innerHTML, /data-cat-id="cat_a".*data-project-id="p2"/);
+  assert.match(f.organizerBody.innerHTML, /data-uncat="1".*data-project-id="p1"/);
+
+  // 6) 删除休眠中的空分类 cat_b 后休眠列表归零
+  f.pickMode('hibernated');
+  f.click(f.organizerBody, 'data-cat-menu', 'cat_b');
+  clickMenuAct('delete');
+  assert.deepEqual(f.saves.at(-1).projectOrganizer.hibernatedCategoryIds, []);
+  assert.match(f.organizerBody.innerHTML, /暂无休眠项目/);
 });

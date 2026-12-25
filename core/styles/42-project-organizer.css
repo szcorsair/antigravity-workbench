@@ -544,8 +544,17 @@ body.dark #ag-po-drop-line {
 .ag-po-cat-actions {
   display: none;
   align-items: center;
-  gap: 1px;
+  gap: 3px;
   flex-shrink: 0;
+}
+
+.ag-po-cat[data-hibernated="1"] .ag-po-cat-icon {
+  opacity: 0.72;
+}
+
+.ag-po-cat[data-hibernated="1"] .ag-po-cat-head:hover .ag-po-cat-icon,
+.ag-po-cat[data-hibernated="1"] .ag-po-cat-head[data-menu-open="1"] .ag-po-cat-icon {
+  opacity: 0.95;
 }
 
 .ag-po-cat-head:hover .ag-po-cat-actions,

@@ -9,8 +9,8 @@ import { normalizeProjectOrganizerConfig, parseRemoteControlScopedId, isRemoteCo
   hasMeaningfulProjectOrganizerContent } from '../core/shared.mjs';
 
 const locationId = 'rc~pc';
-const native = normalizeProjectOrganizerConfig({ categories:[{id:'cat',name:'工具'}],projectNames:{a:'项目'},
-  projectCategory:{a:'cat'},projectOrder:['a'],expandedProjectIds:['a'],hibernatedProjectIds:['b'] });
+const native = normalizeProjectOrganizerConfig({ categories:[{id:'cat',name:'工具'}],hibernatedCategoryIds:['cat'],
+  projectNames:{a:'项目'},projectCategory:{a:'cat'},projectOrder:['a'],expandedProjectIds:['a'],hibernatedProjectIds:['b'] });
 const scoped = scopeOrganizerConfigToLocation(native,locationId);
 
 test('项目 ID 限定、跨位置过滤及原生 ID 往返', () => {
@@ -19,6 +19,7 @@ test('项目 ID 限定、跨位置过滤及原生 ID 往返', () => {
   assert.deepEqual(parseRemoteControlScopedId('rc~pc~a'),{locationId,peerId:'pc',nativeId:'a'});
   for (const id of ['rc~pc','rc~~a','rc~pc~','a',null]) assert.equal(parseRemoteControlScopedId(id),null);
   assert.deepEqual(scoped.categories,native.categories);
+  assert.deepEqual(scoped.hibernatedCategoryIds,['cat']);
   assert.deepEqual(scoped.projectCategory,{'rc~pc~a':'cat'});
   assert.deepEqual(scoped.projectNames,{'rc~pc~a':'项目'});
   assert.deepEqual(scoped.expandedProjectIds,['rc~pc~a']);

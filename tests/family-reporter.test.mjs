@@ -18,7 +18,7 @@ const now = Math.floor(Date.now() / 3600000) * 3600000;
 const email = 'alice@example.test';
 const secrets = 'PRIVATE_PROMPT PRIVATE_CODE PRIVATE_TITLE /home/private/path PRIVATE_REPLY PRIVATE_ERROR';
 const hourBucket = new Date(now).toISOString().replace('.000Z', 'Z');
-const sample = { source: 'cli', hourBucket, model: 'gemini-4-neon', inTok: 10, cacheRead: 5,
+const sample = { source: 'cli', hourBucket, model: 'gemini-4-neon-high', inTok: 10, cacheRead: 5,
   cacheWrite: 4, outTok: 7, thinkTok: 2, calls: 1, estCostUsd: 0.00014775 };
 
 function temp(t) {
@@ -49,12 +49,12 @@ function database(dir, id, steps, parent) {
   db.prepare('INSERT INTO trajectory_metadata_blob VALUES (?)').run(field(2, field(1, now / 1000)));
   if (parent) db.prepare('INSERT INTO parent_references VALUES (?)')
     .run(Buffer.concat([field(6, parent), field(2, 2)]));
-  for (const [idx, ms] of steps) {
+  for (const [idx, ms, model = 'gemini-4-neon', display = 'Gemini 4 Neon (High)', planner] of steps) {
     db.prepare('INSERT INTO steps VALUES (?,?,?,?)').run(idx, ms ? field(1, field(1, ms / 1000)) : null, secrets, secrets);
     const usage = Buffer.concat([field(2, 10), field(3, 7), field(4, 4), field(5, 5), field(9, 2)]);
-    const chat = Buffer.concat([field(4, usage), field(19, sample.model), field(21, 'Gemini 4 Neon (High)'),
+    const chat = Buffer.concat([field(4, usage), field(19, model), field(21, display),
       field(17, field(3, secrets))]);
-    db.prepare('INSERT INTO gen_metadata VALUES (?,?)').run(idx, idx == null ? field(1, chat) : Buffer.concat([field(1, chat), field(2, idx)]));
+    db.prepare('INSERT INTO gen_metadata VALUES (?,?)').run(idx, idx == null ? field(1, chat) : Buffer.concat([field(1, chat), field(2, idx), ...(planner ? [field(3, field(28, planner))] : [])]));
   }
   db.close();
   return file;
@@ -182,6 +182,8 @@ test('headless fallback, LS priority, non-primary chunking and whitelist rejecti
   env.AG_FAMILY_EMAIL = email;
   let current = null;
   let buckets = Array.from({ length: 401 }, (_, i) => ({ ...sample, model: 'gemini-' + i }));
+  buckets[0].model = 'gemini-4-neon';
+  buckets[400].model = 'gemini-4-neon-high';
   const reporter = createFamilyReporter({ ...opts, env, allowStaticEmailFallback: true,
     config: { isFamilyDedicated: true }, log: () => {}, scanner: { scan: () => buckets },
     quotaClient: { getUserEmail: () => current, getCachedQuota: () => assert.fail('non-primary') } });
@@ -189,6 +191,7 @@ test('headless fallback, LS priority, non-primary chunking and whitelist rejecti
   assert.equal(requests[0].body.isFamilyDedicated, true);
   assert.equal(requests[0].body.email, email);
   assert.deepEqual(requests.slice(1).map(r => r.body.buckets.length), [200, 200, 1]);
+  assert.ok(requests[1].body.buckets.some(b => b.model === 'gemini-4-neon-high'));
   current = 'other@example.test';
   buckets = [sample];
   await reporter.tick();
@@ -264,7 +267,7 @@ test('state URL, dedicated primary, invalid weekly snapshots and denial backoff'
   const { requests, env } = await mock(t, () => [403, { status: 'denied' }]);
   fs.mkdirSync(path.dirname(opts.deviceFile));
   fs.writeFileSync(opts.deviceFile, JSON.stringify({
-    reportUrl: env.AG_FAMILY_REPORT_URL, status: 'approved', bindMode: 'family_dedicated_primary',
+    reportUrl: env.AG_FAMILY_REPORT_URL, status: 'approved', bindMode: 'family_dedicated_primary', tierBackfillVersion: 1,
     deviceId: randomUUID(), deviceSecret: 'a'.repeat(64), emailOverride: email
   }));
   const snapshot = { available: true, resetAtMs: Date.now() + 60000, remainingPct: 101 };
@@ -328,8 +331,9 @@ test('offline desktop pauses only this tick and refreshes primary quota before r
   current = email;
   assert.equal((await reporter.tick({ force: true })).status, 'approved');
   assert.deepEqual(calls, [true, 'read', true, 'read']);
-  assert.deepEqual(requests.map(r => r.url), ['/api/enroll', '/api/report']);
-  assert.equal(requests[1].body.buckets[0].calls, 1);
+  assert.deepEqual(requests.map(r => r.url), ['/api/enroll', '/api/report', '/api/report']);
+  assert.deepEqual(requests[1].body.buckets, []);
+  assert.equal(requests[2].body.buckets[0].calls, 1);
 });
 
 test('same UTC hour retains family usage on both sides of an inclusive account exclusion', async t => {
@@ -425,4 +429,120 @@ test('分类卡复用设备认证，未批准、账号不符及断网跳过，�
   assert.deepEqual(requests[0].body,{email,...own,writes});
   t.mock.method(globalThis,'fetch',async()=>{ throw new TypeError('断网'); });
   assert.deepEqual(await reporter.syncOrganizers(),skipped);
+});
+
+test('分类卡同步遇旧版服务端返回 400 时自动去掉 hibernatedCategoryIds 重试', async t => {
+  const { deviceFile } = temp(t);
+  fs.mkdirSync(path.dirname(deviceFile));
+  const deviceSecret = randomUUID();
+  fs.writeFileSync(deviceFile, JSON.stringify({
+    deviceId: 'mac', deviceSecret, boundEmail: email, status: 'approved', bindMode: 'shared_device'
+  }));
+  let callCount = 0;
+  const { requests, env } = await mock(t, () => {
+    callCount += 1;
+    if (callCount === 1) return [400, { ok: false, error: 'unexpected_field' }];
+    return [200, { ok: true, status: 'approved', selfDeviceId: 'mac', self: null, peers: [] }];
+  });
+  const reporter = createFamilyReporter({ deviceFile, env, quotaClient: { getUserEmail: async () => email },
+    scanner: { scan: () => assert.fail('分类卡不应扫描用量') }, log: () => {} });
+  const res = await reporter.syncOrganizers({
+    ownConfig: { categories: [{ id: 'c1', name: '旧项', collapsed: false }], hibernatedCategoryIds: ['c1'] },
+    ownUpdatedAtMs: 99,
+    ownProjectIds: [],
+    pendingWrites: [{ targetDeviceId: 'pc', config: { hibernatedCategoryIds: ['c2'] }, updatedAtMs: 100 }]
+  });
+  assert.equal(res.ok, true);
+  assert.equal(requests.length, 2);
+  assert.deepEqual(requests[0].body.ownConfig.hibernatedCategoryIds, ['c1']);
+  assert.equal('hibernatedCategoryIds' in requests[1].body.ownConfig, false);
+  assert.equal('hibernatedCategoryIds' in requests[1].body.writes[0].config, false);
+});
+
+test('v4 重扫、显式档次优先级与参考定价', async t => {
+  const opts = temp(t);
+  const file = database(opts.sources[0].dir, randomUUID(), [
+    [1, now, 'gemini-4-helium', 'Medium'], [2, now, 'gemini-4-hydrogen', 'High', 'Low'],
+    [3, now, 'gemini-4-neon-high', 'Low'], [4, now, 'gemini-4-neon', 'Neon'],
+    ...['xhigh','x-high','x_high','extra high','extra-high','minimal','max'].map((tag,i) =>
+      [5+i, now, 'gemini-4-neon', 'Neon ('+tag+')'])
+  ]);
+  const rows = await createFamilyScanner(opts).scan();
+  const byId = Object.fromEntries(rows.map(b => [b.model,b]));
+  assert.equal(byId['gemini-4-neon-high'].estCostUsd, sample.estCostUsd);
+  assert.equal(byId['gemini-4-neon-xhigh'].calls, 5);
+  for (const suffix of ['', '-minimal','-max']) assert.equal(byId['gemini-4-neon'+suffix].calls, 1);
+  for (const id of ['gemini-4-helium-medium','gemini-4-hydrogen-low'])
+    assert.equal(byId[id].estCostUsd, sample.estCostUsd/2);
+  const cache = JSON.parse(fs.readFileSync(opts.cacheFile));
+  assert.match(cache[file].sig, /^v4:/);
+  cache[file].sig = cache[file].sig.replace('v4:', 'v3:');
+  cache[file].rows = [];
+  fs.writeFileSync(opts.cacheFile, JSON.stringify(cache));
+  assert.deepEqual(await createFamilyScanner(opts).scan(), rows);
+});
+
+test('整组分批，旧服务端等待升级，历史部分失败后重试且仅补齐一次', async t => {
+  const opts = temp(t);
+  let upgraded = false, failAt, reports = 0;
+  const {requests,env} = await mock(t, url => {
+    if (url === '/api/report' && ++reports === failAt) return [500,{}];
+    return [200,{status:'approved',tierReplace:upgraded}];
+  });
+  const windows = [], rows = Array.from({length:199},(_,i)=>({...sample,model:'gemini-'+i}));
+  rows.splice(1,0,{...sample,source:'ide'});
+  rows.push({...sample,source:'ide',model:'gemini-4-neon'});
+  const reporter = createFamilyReporter({...opts,env,log:()=>{},quotaClient:{getUserEmail:()=>email},
+    scanner:{scan:({sinceMs})=>{
+      const days = Math.round((Date.now()-sinceMs)/86400000);
+      windows.push(days);
+      return days===3 ? [] : rows;
+    }}});
+  const state = () => JSON.parse(fs.readFileSync(opts.deviceFile));
+  await reporter.tick();
+  assert.deepEqual(requests.slice(1).map(r=>r.body.buckets.length),[199,2]);
+  await reporter.tick();
+  assert.deepEqual(windows,[180,3]);
+  assert.equal(state().tierBackfillVersion,undefined);
+  upgraded = true;
+  failAt = reports+3;
+  assert.equal((await reporter.tick()).status,'error');
+  assert.equal(state().tierBackfillVersion,undefined);
+  await reporter.tick();
+  assert.equal(state().tierBackfillVersion,1);
+  await reporter.tick();
+  assert.deepEqual(windows,[180,3,3,30,3,30,3]);
+});
+
+test('新设备首次同步支持档次替换时直接完成', async t => {
+  const opts = temp(t);
+  const {env} = await mock(t, () => [200,{status:'approved',tierReplace:true}]);
+  let scans = 0;
+  const reporter = createFamilyReporter({...opts,env,log:()=>{},quotaClient:{getUserEmail:()=>email},
+    scanner:{scan:()=>{ scans++; return [sample]; }}});
+  await reporter.tick();
+  assert.equal(scans,1);
+  assert.equal(JSON.parse(fs.readFileSync(opts.deviceFile)).tierBackfillVersion,1);
+});
+
+test('缺少 backfilledDays 的老设备先补档次，再按扩大后的初始窗口回填一次', async t => {
+  const opts = temp(t);
+  const {env} = await mock(t, () => [200,{status:'approved',tierReplace:true}]);
+  fs.mkdirSync(path.dirname(opts.deviceFile));
+  fs.writeFileSync(opts.deviceFile,JSON.stringify({
+    deviceId:randomUUID(),deviceSecret:randomUUID(),boundEmail:email,status:'approved',lastSyncMs:now
+  }));
+  const windows = [];
+  const make = initialLookbackDays => createFamilyReporter({...opts,env,config:{initialLookbackDays},
+    log:()=>{},quotaClient:{getUserEmail:()=>email},scanner:{scan:({sinceMs})=>{
+      windows.push(Math.round((Date.now()-sinceMs)/86400000));
+      return [sample];
+    }}});
+  await make(30).tick();
+  assert.equal(JSON.parse(fs.readFileSync(opts.deviceFile)).tierBackfillVersion,1);
+  const reporter = make(90);
+  await reporter.tick();
+  assert.equal(JSON.parse(fs.readFileSync(opts.deviceFile)).backfilledDays,90);
+  await reporter.tick();
+  assert.deepEqual(windows,[3,30,90,3]);
 });

@@ -49,6 +49,7 @@ export const PROJECT_ORGANIZER_VIEW_MODES = Object.freeze(['categories', 'hibern
 export const DEFAULT_PROJECT_ORGANIZER = Object.freeze({
   viewMode: 'categories',
   categories: [],
+  hibernatedCategoryIds: [],
   projectCategory: {},
   projectOrder: [],
   hibernatedProjectIds: [],
@@ -118,6 +119,18 @@ export function normalizeProjectOrganizerConfig(raw, opts = {}) {
     }
   }
 
+  const hibernatedCategoryIds = [];
+  const seenHibCats = new Set();
+  if (Array.isArray(src.hibernatedCategoryIds)) {
+    for (const rawCid of src.hibernatedCategoryIds) {
+      const cid = typeof rawCid === 'string' ? rawCid.trim() : '';
+      if (!cid || !catIds.has(cid) || seenHibCats.has(cid)) continue;
+      seenHibCats.add(cid);
+      hibernatedCategoryIds.push(cid);
+      if (hibernatedCategoryIds.length >= 64) break;
+    }
+  }
+
   const projectCategory = {};
   if (src.projectCategory && typeof src.projectCategory === 'object' && !Array.isArray(src.projectCategory)) {
     let count = 0;
@@ -167,6 +180,7 @@ export function normalizeProjectOrganizerConfig(raw, opts = {}) {
     updatedAtMs: Number.isSafeInteger(src.updatedAtMs) && src.updatedAtMs >= 0 ? src.updatedAtMs : 0,
     viewMode,
     categories,
+    hibernatedCategoryIds,
     projectCategory,
     projectOrder,
     hibernatedProjectIds,

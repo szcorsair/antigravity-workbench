@@ -21,12 +21,12 @@
       "bytes": 2477
     },
     "daemon/family-reporter.mjs": {
-      "sha256": "433993042dfc2f045dd4b52a87c028184eea2dd8cb15bd4743868dc08b5d05fd",
-      "bytes": 12698
+      "sha256": "acd7df16810b390855964842a71ad15085898401e6985cb272cf12eab67ca3c7",
+      "bytes": 15060
     },
     "daemon/family-scanner.mjs": {
-      "sha256": "e7205b9bf2a8da2ce4977ab022830b367f25244885979078a9e39fb7aa38b823",
-      "bytes": 7929
+      "sha256": "4d89e10dce1968b6e444ee7807d663f3befc031941a51f75ac7af86b5c0c0b31",
+      "bytes": 8406
     },
     "daemon/ls-log.mjs": {
       "sha256": "bc81e76d861392490903eede432ecc64913acb8617835cc7aa01b74fb0509834",
@@ -65,8 +65,8 @@
       "bytes": 94193
     },
     "family-config.json": {
-      "sha256": "894ef1b4a24e56ab40bc1637d33fcc8cc80ecfa65ccc85ae2ef2f07d0fde04f2",
-      "bytes": 182
+      "sha256": "f9f3d327054fb83afc7071a78168f180fe41683d9974681667e2c9f232414be5",
+      "bytes": 208
     },
     "i18n.json": {
       "sha256": "e02c0dd1fe3faac59dddd09d98908c57601658c3ee58a625002b789cdcf429a8",
@@ -137,8 +137,8 @@
       "bytes": 175410
     },
     "runtime/68-project-organizer.js": {
-      "sha256": "ca058866eae0dae4ad26b8b96abf237ef381245841492b1974ca0887cb8d0c9b",
-      "bytes": 280908
+      "sha256": "14ee7fc60e1bcf34335d0fc23ccd9c69c62842bc45cf87b4ecd847e7c45d2c1a",
+      "bytes": 289908
     },
     "runtime/69-usage-analytics.js": {
       "sha256": "b7483e6f1c60e60981c8fa12136c47bd0b664a6f971eff7a2bc2723f4fa1c8cb",
@@ -157,8 +157,8 @@
       "bytes": 3313
     },
     "shared.mjs": {
-      "sha256": "6f08466ba8b2bd242c6d61375ba2a8b1e6580991dd99cae5ed98e418aec5b207",
-      "bytes": 25146
+      "sha256": "f72925f3c3b6d681b3dbcac532742d8fba1f0c3553f9e064f5837f2d543a3f57",
+      "bytes": 25643
     },
     "styles/00-base.css": {
       "sha256": "df44a6b9643c1ade6c73792610862009d217d9b641ce21d58805a623e8cdcd70",
@@ -181,8 +181,8 @@
       "bytes": 8248
     },
     "styles/42-project-organizer.css": {
-      "sha256": "c7ad350ec560fc8de202720f3d96248f316ef655f9cde6510a5690115b7aa427",
-      "bytes": 49647
+      "sha256": "2f791eeb9e9ca7c9485ca87b9eba8ed85819bdcff7b991bdb810679fa1fe7605",
+      "bytes": 49894
     },
     "styles/43-usage-analytics.css": {
       "sha256": "fbbf5caa78babeb5ca429574cfea66fd4982f3e15b8f3e139c9e80a991d01147",

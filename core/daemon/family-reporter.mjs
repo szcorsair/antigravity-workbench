@@ -55,6 +55,28 @@ function snapshots(quota, resumeMs) {
   return result;
 }
 
+// 同端同小时的无档次与带档次行必须一起替换。只有单组超长时才拆分。
+function* reportBatches(buckets) {
+  const groups = Map.groupBy(buckets, b => b.source + ':' + b.hourBucket);
+  let batch = [];
+  for (const group of groups.values()) {
+    if (batch.length && batch.length + group.length > 200) {
+      yield batch;
+      batch = [];
+    }
+    // 超长组先发较长的带档次名，避免后续批次删除本次真实的基础名用量。
+    if (group.length > 200) group.sort((a,b) => b.model.length - a.model.length);
+    for (const row of group) {
+      batch.push(row);
+      if (batch.length === 200) {
+        yield batch;
+        batch = [];
+      }
+    }
+  }
+  if (batch.length) yield batch;
+}
+
 export function createFamilyReporter({
   DatabaseSync, quotaClient, deviceFile = defaultDevice, cacheFile, sources = defaultSources,
   scanner = createFamilyScanner({ DatabaseSync, cacheFile, sources }),
@@ -118,6 +140,7 @@ export function createFamilyReporter({
     if (state.status === 'approved' && !dedicated(state.bindMode) && !matches)
       return pauseMismatch();
 
+    let tierReplace = true;
     async function post(route, body) {
       const headers = { 'Content-Type': 'application/json' };
       if (route !== 'enroll') {
@@ -129,6 +152,12 @@ export function createFamilyReporter({
         signal: AbortSignal.any([signal, AbortSignal.timeout(settings.requestTimeoutMs)])
       });
       const data = response.status === 204 ? {} : await response.json();
+      // 旧服务端不接受空桶心跳，保留常规同步并等待升级。
+      if (route === 'report' && !body.buckets.length && response.status === 400) {
+        tierReplace = false;
+        return true;
+      }
+      if (route === 'report') tierReplace &&= data.tierReplace === true;
       const syncIntervalSec = Number.isSafeInteger(data.syncIntervalSec) && data.syncIntervalSec > 0 &&
         data.syncIntervalSec <= 2147483 ? data.syncIntervalSec : state.syncIntervalSec;
       if (response.status === 403) {
@@ -168,7 +197,7 @@ export function createFamilyReporter({
         return;
       }
       const end = Date.now();
-      const oldest = end - settings.initialLookbackDays * 24 * hour;
+      const oldest = end - Math.max(settings.initialLookbackDays, settings.tierBackfillDays) * 24 * hour;
       const ranges = (state.excludeRanges ?? []).filter(([, to]) => to >= oldest);
       // 连续拒绝可能从同一次成功同步开始，合并重叠区间，限制设备状态文件大小。
       let start = state.accountPausedFromMs;
@@ -176,22 +205,31 @@ export function createFamilyReporter({
       ranges.push([start, end]);
       save({ accountPaused: false, accountPausedFromMs: undefined, excludeRanges: ranges.slice(-256), resumeMs: end });
     }
-    const needBackfill = !state.lastSyncMs || (state.backfilledDays ?? 0) < settings.initialLookbackDays;
+    const pendingTier = (state.tierBackfillVersion ?? 0) < 1;
+    // 老设备先完成档次迁移，避免在旧服务端触发扩大初始窗口的历史回填。
+    const needBackfill = !state.lastSyncMs || (!pendingTier && (state.backfilledDays ?? 0) < settings.initialLookbackDays);
     const days = needBackfill ? settings.initialLookbackDays : settings.incrementalLookbackDays;
-    const sinceMs = Math.ceil((Date.now() - days * 24 * hour) / hour) * hour;
-    const buckets = await scanner.scan({ sinceMs, excludeRanges: state.excludeRanges ?? [], signal });
-    signal.throwIfAborted();
-    for (let i = 0; i < buckets.length; i += 200) {
-      const chunk = buckets.slice(i, i + 200).map(b => ({ ...b }));
-      if (!chunk.every(validBucket)) throw new Error('Invalid family bucket');
-      if (!await post('report', { email, buckets: chunk })) return;
+    const now = Date.now();
+    async function upload(windowDays, probe = false) {
+      const sinceMs = Math.ceil((now - windowDays * 24 * hour) / hour) * hour;
+      const buckets = await scanner.scan({ sinceMs, excludeRanges: state.excludeRanges ?? [], signal });
+      signal.throwIfAborted();
+      if (!buckets.every(validBucket)) throw new Error('Invalid family bucket');
+      if (!buckets.length && probe) return post('report', { email, buckets: [] });
+      for (const chunk of reportBatches(buckets)) {
+        if (!await post('report', { email, buckets: chunk })) return false;
+      }
+      return true;
     }
+    if (!await upload(days, pendingTier)) return;
+    if (pendingTier && tierReplace && state.lastSyncMs && !await upload(settings.tierBackfillDays)) return;
     if (state.status === 'approved' && primary(state.bindMode)) {
       if (local) await quotaClient?.refreshQuota?.({ force: true });
       const weekly = snapshots(quotaClient?.getCachedQuota?.(), state.resumeMs ?? 0);
       if (weekly.length && !await post('quota', { email, snapshots: weekly })) return;
     }
-    save({ lastSyncMs: Date.now(), backfilledDays: Math.max(state.backfilledDays ?? 0, days) });
+    save({ lastSyncMs: Date.now(), ...(pendingTier && tierReplace ? { tierBackfillVersion: 1 } : {}),
+      ...(needBackfill ? { backfilledDays: days } : {}) });
   }
 
   async function syncOrganizers({ ownConfig, ownUpdatedAtMs, ownProjectIds, pendingWrites = [], force = false } = {}) {
@@ -207,16 +245,33 @@ export function createFamilyReporter({
       const email = quotaClient?.getUserEmail
         ? normalizeEmail(await quotaClient.getUserEmail({ force })) : bound;
       if (!dedicated(device.bindMode) && (!email || email !== bound)) return skipped;
-      const send = writes => fetch(url + '/api/organizer/sync', {
+      const stripLegacyFields = cfg => {
+        if (!cfg || typeof cfg !== 'object') return cfg;
+        const { hibernatedCategoryIds: _ignored, ...rest } = cfg;
+        return rest;
+      };
+      const send = (writes, legacy = false) => fetch(url + '/api/organizer/sync', {
         method: 'POST', redirect: 'error', signal: AbortSignal.timeout(settings.requestTimeoutMs),
         headers: { 'Content-Type': 'application/json', 'X-Device-Id': device.deviceId,
           Authorization: 'Bearer ' + device.deviceSecret },
-        body: JSON.stringify({ email: email ?? undefined, ownConfig, ownUpdatedAtMs, ownProjectIds, writes })
+        body: JSON.stringify({
+          email: email ?? undefined,
+          ownConfig: legacy ? stripLegacyFields(ownConfig) : ownConfig,
+          ownUpdatedAtMs,
+          ownProjectIds,
+          writes: legacy ? writes.map(w => ({ ...w, config: stripLegacyFields(w.config) })) : writes
+        })
       });
+      let legacyFallback = false;
       let response = await send(pendingWrites.slice(0, 8));
+      // 兼容尚未升级白名单的旧版服务端，避免因新增 hibernatedCategoryIds 字段阻断同步。
+      if (response.status === 400) {
+        legacyFallback = true;
+        response = await send(pendingWrites.slice(0, 8), true);
+      }
       // 目标被撤销或转移时，重新拉取有权访问的设备，避免队列一直阻塞。
       if (response.status === 403 && pendingWrites.length && (await response.json()).status === 'denied')
-        response = await send([]);
+        response = await send([], legacyFallback);
       if (!response.ok) return skipped;
       const data = await response.json();
       if (!data.ok || data.status !== 'approved' || data.selfDeviceId !== device.deviceId ||

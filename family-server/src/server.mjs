@@ -3,7 +3,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { defaults, hostName, rules } from './config.mjs';
 import { CfAccessError, createCfAccessVerifier } from './cf-access.mjs';
 import { devices, members, prune, settings, transaction, upsertUsage } from './db.mjs';
-import { computeWeightedTokens, cycleMs, effectiveRowCostUsd, pools, ranges, resolvePoolKey, tolerance } from './analytics.mjs';
+import { computeWeightedTokens, cycleMs, effectiveRowCostUsd, parseModelEffort, pools, ranges, resolvePoolKey, tolerance } from './analytics.mjs';
 import { overview, reconcileRecentDrops, recordSnapshot } from './ledger.mjs';
 import { page } from './ui.mjs';
 
@@ -134,11 +134,13 @@ function projectIds(ids, max) {
 
 // 服务端独立部署，只接收分类卡字段，版本以请求外层时间为准。
 function cleanOrganizer(raw) {
-  only(raw,['categories','viewMode','projectCategory','projectOrder','hibernatedProjectIds',
+  only(raw,['categories','hibernatedCategoryIds','viewMode','projectCategory','projectOrder','hibernatedProjectIds',
     'expandedProjectIds','uncategorizedCollapsed','projectNames','updatedAtMs']);
-  const {categories=[],viewMode='categories',projectCategory={},projectNames={},projectOrder=[],
+  const {categories=[],hibernatedCategoryIds=[],viewMode='categories',projectCategory={},projectNames={},projectOrder=[],
     hibernatedProjectIds=[],expandedProjectIds=[],uncategorizedCollapsed=false} = raw;
-  check(Array.isArray(categories) && categories.length <= 64 && bool(uncategorizedCollapsed)
+  check(Array.isArray(categories) && categories.length <= 64
+    && Array.isArray(hibernatedCategoryIds) && hibernatedCategoryIds.length <= 64
+    && bool(uncategorizedCollapsed)
     && ['categories','hibernated','native'].includes(viewMode)
     && (raw.updatedAtMs === undefined || count(raw.updatedAtMs)));
   const seen = new Set();
@@ -149,11 +151,15 @@ function cleanOrganizer(raw) {
     seen.add(id);
     return {id,name:name.trim().slice(0,48),collapsed};
   });
+  const hibCats = [...new Set(hibernatedCategoryIds.filter(id => {
+    check(organizerId(id));
+    return seen.has(id);
+  }))];
   function entries(map) {
     check(map && typeof map === 'object' && !Array.isArray(map) && Object.keys(map).length <= 512);
     return Object.entries(map).filter(([id]) => nativeId(id));
   }
-  return {categories:cards,viewMode,uncategorizedCollapsed,
+  return {categories:cards,hibernatedCategoryIds:hibCats,viewMode,uncategorizedCollapsed,
     projectCategory:Object.fromEntries(entries(projectCategory).filter(([,cat]) => seen.has(cat))),
     projectNames:Object.fromEntries(entries(projectNames).map(([id,name]) => {
       check(string(name));
@@ -211,6 +217,11 @@ function syncOrganizers(db,req,b,ip,country,now,limit) {
   });
 }
 
+function stripTrailingEffort(model) {
+  const {baseModel, effort} = parseModelEffort(model);
+  return effort === 'unspecified' ? null : baseModel;
+}
+
 function report(db,req,b,quota,ip,country,now,limit) {
   const d = authenticateDevice(db,req,b,now,limit,quota ? 'quota' : 'report');
   const id = d.device_id;
@@ -219,7 +230,7 @@ function report(db,req,b,quota,ip,country,now,limit) {
     check(list(b.snapshots));
     b.snapshots.forEach(s => validateSnapshot(s,now));
   } else {
-    check(list(b.buckets));
+    check(Array.isArray(b.buckets)); // 允许无近期用量的设备探测档次替换能力。
     b.buckets.forEach(row => validateBucket(row,now));
   }
   transaction(db, () => {
@@ -229,21 +240,27 @@ function report(db,req,b,quota,ip,country,now,limit) {
     } else {
       const stmt = db.prepare(upsertUsage);
       const poolsSeen = new Set();
-      for (const row of b.buckets) {
-        const poolKey = resolvePoolKey(row.model);
-        const estCostUsd = row.estCostUsd === 0
-          ? effectiveRowCostUsd({ ...row, costUsd: row.estCostUsd }, Date.parse(row.hourBucket))
-          : row.estCostUsd;
-        stmt.run(id,row.source,row.hourBucket,row.model,poolKey,
-          ...counters.map(k => row[k]),estCostUsd,computeWeightedTokens(row),now);
-        poolsSeen.add(poolKey);
+      const remove = db.prepare('DELETE FROM usage_hourly WHERE device_id=? AND source=? AND hour_bucket=? AND model=?');
+      for (const group of Map.groupBy(b.buckets, row => row.source + ':' + row.hourBucket).values()) {
+        const {source,hourBucket} = group[0];
+        const replacedBases = new Set(group.map(row => stripTrailingEffort(row.model)).filter(Boolean));
+        for (const base of replacedBases) remove.run(id,source,hourBucket,base);
+        for (const row of group) {
+          const poolKey = resolvePoolKey(row.model);
+          const estCostUsd = row.estCostUsd === 0
+            ? effectiveRowCostUsd({ ...row, costUsd: row.estCostUsd }, Date.parse(row.hourBucket))
+            : row.estCostUsd;
+          stmt.run(id,row.source,row.hourBucket,row.model,poolKey,
+            ...counters.map(k => row[k]),estCostUsd,computeWeightedTokens(row),now);
+          poolsSeen.add(poolKey);
+        }
       }
       const config = settings(db);
       for (const poolKey of poolsSeen) reconcileRecentDrops(db, poolKey, id, now, config);
     }
     db.prepare('UPDATE devices SET last_seen_ms=?,last_ip=?,ip_country=? WHERE device_id=?').run(now,ip,country,id);
   });
-  return minimal(d);
+  return quota ? minimal(d) : {...minimal(d),tierReplace:true};
 }
 
 function found(row) { if (!row) fail(404,'not_found'); return row; }

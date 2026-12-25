@@ -69,6 +69,35 @@ function share(part,total) {
 
 const deviceModelShare = (part,total) => total.costUsd || total.weightedTokens ? share(part,total) : percent(part.totalTokens,total.totalTokens);
 
+export function parseModelEffort(model) {
+  const suffix = /-(extra-high|xhigh|high|medium|low|minimal|max)$/i.exec(model);
+  if (!suffix) return {baseModel:model,effort:'unspecified'};
+  return {baseModel:model.slice(0,suffix.index),effort:suffix[1].toLowerCase().replace('extra-high','xhigh')};
+}
+
+function modelStats(target,models,rate) {
+  const efforts = new Map();
+  const ranked = [...models.values()].map(row=>{
+    const {model,totalTokens,calls,costUsd} = row;
+    const {baseModel,effort} = parseModelEffort(model);
+    if (!efforts.has(effort)) efforts.set(effort,{effort,...totals()});
+    add(efforts.get(effort),row);
+    return {model,baseModel,effort,totalTokens,calls,costUsd,costCny:costUsd*rate,sharePct:deviceModelShare(row,target)};
+  }).sort((a,b)=>b.sharePct-a.sharePct);
+  target.effortBreakdown = [...efforts.values()].map(row=>({
+    effort:row.effort,totalTokens:row.totalTokens,calls:row.calls,costUsd:row.costUsd,
+    costCny:row.costUsd*rate,sharePct:deviceModelShare(row,target)
+  })).sort((a,b)=>b.sharePct-a.sharePct);
+  target.topModels = ranked.slice(0,3);
+  target.topModel = ranked[0]?.model ?? null;
+  target.topModelPct = ranked[0]?.sharePct ?? 0;
+  return ranked;
+}
+
+function usageItem(row) {
+  return {...row,costUsd:effectiveRowCostUsd(row),totalTokens:row.inTok+row.cacheRead+row.cacheWrite+row.outTok};
+}
+
 function pricing(model,ms) {
   const key = model.toLowerCase().replace(/[()._\s-]+/g,'-').replace(/^-|-$/g,'')
     .replace(/(?:-(?:tiered|extra-high|xhigh|high|medium|low|minimal|max|n|thinking|preview|latest|\d{8}))+$/,'');
@@ -126,7 +155,7 @@ function finish({totalTokens,totalCostUsd,parts,devices},label) {
   return {...label,totalTokens,totalCostUsd,byMember:shares(parts),byDevice:shares(devices)};
 }
 
-export function buildOverview({range,source,device='all',now,bounds,cards,members,devices,rows,pendingCount,config=defaults}) {
+export function buildOverview({range,source,device='all',now,bounds,cards,members,devices,rows,cycleRows=[],pendingCount,config=defaults}) {
   const usdCnyRate = config?.usdCnyRate > 0 ? config.usdCnyRate : 7.2;
   const monthlyPlanCostCny = config?.monthlyPlanCostCny > 0 ? config.monthlyPlanCostCny : 0;
   const planDays = {today:1,'24h':1,week:7,'7d':7,month:30,'30d':30,'90d':90};
@@ -152,7 +181,7 @@ export function buildOverview({range,source,device='all',now,bounds,cards,member
   for (const {lastIp,email,...d} of devices) {
     const m = byMember.get(d.memberId);
     const device = {...d,maskedIp:maskIp(lastIp),label:d.displayLabel || d.hostname,...totals(),bySource:Object.fromEntries(sources.map(s=>[s,totals()])),poolBreakdown:breakdown(),
-      memberName:m.displayName,memberMaskedEmail:m.maskedEmail,memberColorIndex:m.colorIndex,
+      quotaLimitPct:m.quotaLimitPct,memberName:m.displayName,memberMaskedEmail:m.maskedEmail,memberColorIndex:m.colorIndex,
       online:!d.revokedAtMs && d.lastSeenMs>=now-rules.在线时长小时*hour,
       prevPeriodTokens:0,cacheSavedUsd:0,unpricedCacheRead:0,models:new Map()};
     m.devices.push(device);
@@ -164,8 +193,7 @@ export function buildOverview({range,source,device='all',now,bounds,cards,member
     const ms = Date.parse(row.hourBucket);
     const d = byDevice.get(row.deviceId), m = byMember.get(d.memberId);
     const rates = pricing(row.model,ms);
-    const costUsd = effectiveRowCostUsd(row,ms);
-    const item = {...row,costUsd,totalTokens:row.inTok+row.cacheRead+row.cacheWrite+row.outTok};
+    const item = usageItem(row);
     if ((device==='all' || device===d.deviceId) && ms >= bounds.firstHour) accumulate(hours[(ms-bounds.firstHour)/hour],m.memberId,d.deviceId,item);
     if ((device==='all' || device===d.deviceId) && ms >= bounds.firstDay) accumulate(days[Math.floor((ms-bounds.firstDay)/day)],m.memberId,d.deviceId,item);
     if (ms < bounds.start) {
@@ -193,25 +221,44 @@ export function buildOverview({range,source,device='all',now,bounds,cards,member
       target.sourceMix[item.source].calls += item.calls;
     }
   }
+  // 端侧筛选只影响分子，分母始终包含该池当前周期的全部设备和端。
+  const cycleTotals = breakdown();
+  for (const row of cycleRows) {
+    const item = usageItem(row);
+    add(cycleTotals[row.pool],item);
+    if (source !== 'all' && row.source !== source) continue;
+    const d = byDevice.get(row.deviceId);
+    for (const entry of [d,byMember.get(d.memberId)]) {
+      const part = entry.poolBreakdown[row.pool];
+      part.cycle ??= totals();
+      add(part.cycle,item);
+    }
+  }
   for (const entry of [...byMember.values(),...byDevice.values()]) {
+    modelStats(entry,entry.models,usdCnyRate);
     for (const pool of pools) {
       const part = entry.poolBreakdown[pool];
+      const cycle = part.cycle ?? totals();
+      delete part.cycle;
       part.sharePct = share(part,all[pool]);
-      part.estimatedPoolPct = part.sharePct / 100 * cards[pool].attributablePct;
+      part.cycleTokens = cycle.totalTokens;
+      part.cycleCostUsd = cycle.costUsd;
+      part.cycleWeightedTokens = cycle.weightedTokens;
+      part.cycleCalls = cycle.calls;
+      part.cycleSharePct = share(cycle,cycleTotals[pool]);
+      part.weeklyPoolPct = part.cycleSharePct / 100 * cards[pool].attributablePct;
+      part.estimatedPoolPct = part.weeklyPoolPct;
       part.isEstimated = cards[pool].isEstimated;
     }
+    entry.estimatedWeeklyPoolPct = Math.max(...pools.map(p=>entry.poolBreakdown[p].weeklyPoolPct));
   }
   const selectedDevice = device==='all' ? null : byDevice.get(device);
   const selectedModels = selectedDevice?.models;
   for (const d of byDevice.values()) {
     d.reportedSharePct = share(d,summary);
-    d.estimatedWeeklyPoolPct = pools.reduce((sum,p)=>sum+d.poolBreakdown[p].estimatedPoolPct,0);
     d.cacheHitPct = cacheHit(d);
     d.cacheSavedCny = d.cacheSavedUsd * usdCnyRate;
     d.deltaTokensPct = d.prevPeriodTokens ? percent(d.totalTokens-d.prevPeriodTokens,d.prevPeriodTokens) : null;
-    const top = [...d.models.values()].sort((a,b)=>deviceModelShare(b,d)-deviceModelShare(a,d))[0];
-    d.topModel = top?.model ?? null;
-    d.topModelPct = top ? deviceModelShare(top,d) : 0;
     delete d.models;
     for (const src of Object.values(d.bySource)) {
       src.costCny = src.costUsd * usdCnyRate;
@@ -226,13 +273,10 @@ export function buildOverview({range,source,device='all',now,bounds,cards,member
     m.reportedSharePct = share(m,summary);
     m.costCny = m.costUsd * usdCnyRate;
     m.planCostCny = periodPlanCostCny != null ? periodPlanCostCny * (m.reportedSharePct / 100) : null;
-    m.estimatedWeeklyPoolPct = pools.reduce((sum,p)=>sum+m.poolBreakdown[p].estimatedPoolPct,0);
-    m.overLimitRatio = m.quotaLimitPct && m.estimatedWeeklyPoolPct > m.quotaLimitPct ? m.estimatedWeeklyPoolPct/m.quotaLimitPct : null;
+    m.overLimitPools = pools.filter(p=>m.quotaLimitPct && m.poolBreakdown[p].weeklyPoolPct > m.quotaLimitPct);
+    m.overLimitRatio = m.overLimitPools.length ? m.estimatedWeeklyPoolPct/m.quotaLimitPct : null;
     if (m.overLimitRatio) summary.overLimitCount++;
     m.cacheHitPct = cacheHit(m);
-    const top = [...m.models.values()].sort((a,b)=>share(b,m)-share(a,m))[0];
-    m.topModel = top?.model ?? null;
-    m.topModelPct = top ? share(top,m) : 0;
     delete m.models;
     m.sourceMix = Object.fromEntries(sources.map(s=>[s+'Pct',percent(m.sourceMix[s].tokens,m.totalTokens)]));
   }
@@ -254,9 +298,11 @@ export function buildOverview({range,source,device='all',now,bounds,cards,member
     summary.devicePlanCostCny = d.planCostCny;
     summary.valueMultiple = (d.planCostCny > 0 && d.costCny > 0) ? d.costCny/d.planCostCny : null;
   }
-  const modelBreakdown = [...(selectedModels ?? models).values()].map(({prices,...m})=>({...m,sharePct:selectedDevice ? deviceModelShare(m,summary) : share(m,summary),
-    costCny:m.costUsd*usdCnyRate,
-    pricingLabel:[...prices].sort().join(' · ') || null})).sort((a,b)=>b.sharePct-a.sharePct);
+  const currentModels = selectedModels ?? models;
+  const modelBreakdown = modelStats(summary,currentModels,usdCnyRate).map(stats=>{
+    const {prices,...row} = currentModels.get(stats.model);
+    return {...row,...stats,pricingLabel:[...prices].sort().join(' · ') || null};
+  });
   return {range,source,device,devices:rankedDevices,selectedDevice,summary,pools:cards,modelBreakdown,
     members:[...byMember.values()].sort((a,b)=>b.reportedSharePct-a.reportedSharePct),
     rhythm24h:hours.map((point,i)=>{

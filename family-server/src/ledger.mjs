@@ -3,6 +3,8 @@ import { settings, devices, members } from './db.mjs';
 import { buildOverview, windowBounds, pools, poolCard, detectDrop, tolerance, cycleMs, effectiveRowCostUsd } from './analytics.mjs';
 
 const iso = ms => new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z');
+// 小时桶无法按分钟拆分，重置所在小时整桶归新周期，相邻周期共用同一边界。
+const cycleHour = ms => iso(Math.floor(ms / 3600000) * 3600000);
 function priorRate(db, pool, start) {
   const row = db.prepare(`SELECT COALESCE(observed_cost_usd, reported_cost_usd) cost, used_pct used FROM quota_snapshots
     WHERE pool_key=? AND reset_at_ms BETWEEN ? AND ? ORDER BY observed_at_ms DESC LIMIT 1`)
@@ -54,7 +56,7 @@ function cycleUsage(db, poolKey, start, untilMs) {
   const usageRows = db.prepare(`SELECT hour_bucket hourBucket, model, in_tok inTok, cache_write cacheWrite,
     cache_read cacheRead, out_tok outTok, est_cost_usd costUsd, weighted_tok weightedTok, calls
     FROM usage_hourly WHERE pool_key=? AND hour_bucket>=? AND hour_bucket<=? AND hour_bucket<?`)
-    .all(poolKey, iso(start), iso(untilMs), iso(start + cycleMs));
+    .all(poolKey, cycleHour(start), iso(untilMs), cycleHour(start + cycleMs));
   for (const u of usageRows) {
     cost += effectiveRowCostUsd(u, Date.parse(u.hourBucket));
     weighted += u.weightedTok;
@@ -155,10 +157,17 @@ export function reconcileRecentDrops(db, poolKey, reportDeviceId, now, config) {
 }
 
 export function overview(db, range, now, source='all', device='all') {
-  const cards = {};
+  const cards = {}, cycleRows = [];
+  const usage = `SELECT device_id deviceId,source,pool_key pool,hour_bucket hourBucket,model,
+    in_tok inTok,cache_read cacheRead,cache_write cacheWrite,out_tok outTok,think_tok thinkTok,calls,
+    est_cost_usd costUsd,weighted_tok weightedTokens FROM usage_hourly`;
+  const cycleQuery = db.prepare(`${usage} WHERE pool_key=? AND hour_bucket>=? AND hour_bucket<?`);
   const config = settings(db);
   for (const pool of pools) {
     const latest = db.prepare('SELECT * FROM quota_snapshots WHERE pool_key=? ORDER BY observed_at_ms DESC,id DESC LIMIT 1').get(pool);
+    if (latest?.reset_at_ms > 0 && now < latest.reset_at_ms) {
+      for (const row of cycleQuery.iterate(pool,cycleHour(latest.cycle_start_ms),cycleHour(latest.reset_at_ms))) cycleRows.push(row);
+    }
     const events = latest ? db.prepare(`SELECT start_ms startMs,end_ms endMs,drop_pct dropPct,
       reported_cost_delta_usd reportedCostDeltaUsd,reported_weighted_delta reportedWeightedDelta,
       unattributed_pct unattributedPct,reason FROM drop_events WHERE pool_key=? AND cycle_key=? ORDER BY end_ms DESC`)
@@ -166,11 +175,9 @@ export function overview(db, range, now, source='all', device='all') {
     cards[pool] = poolCard(latest, latest?.reset_at_ms ? priorRate(db,pool,latest.cycle_start_ms) : null, events, config);
   }
   const bounds = windowBounds(range,now);
-  const rows = db.prepare(`SELECT device_id deviceId,source,pool_key pool,hour_bucket hourBucket,model,
-    in_tok inTok,cache_read cacheRead,cache_write cacheWrite,out_tok outTok,think_tok thinkTok,calls,
-    est_cost_usd costUsd,weighted_tok weightedTokens FROM usage_hourly
+  const rows = db.prepare(`${usage}
     WHERE hour_bucket BETWEEN ? AND ? AND (?='all' OR source=?)`)
     .all(iso(Math.min(bounds.previous,bounds.firstDay)),iso(now),source,source);
   const pendingCount = db.prepare('SELECT count(*) n FROM pending_devices WHERE expires_at_ms>?').get(now).n;
-  return buildOverview({range,source,device,now,bounds,cards,members:members(db),devices:devices(db),rows,pendingCount,config});
+  return buildOverview({range,source,device,now,bounds,cards,members:members(db),devices:devices(db),rows,cycleRows,pendingCount,config});
 }
