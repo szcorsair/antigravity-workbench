@@ -21,8 +21,8 @@
       "bytes": 2477
     },
     "daemon/family-reporter.mjs": {
-      "sha256": "bbf8e5284435fe90851ed80a6dd298461ee4d53b6f9687c5a98f6821030319be",
-      "bytes": 12692
+      "sha256": "433993042dfc2f045dd4b52a87c028184eea2dd8cb15bd4743868dc08b5d05fd",
+      "bytes": 12698
     },
     "daemon/family-scanner.mjs": {
       "sha256": "e7205b9bf2a8da2ce4977ab022830b367f25244885979078a9e39fb7aa38b823",

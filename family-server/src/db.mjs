@@ -52,7 +52,10 @@ export function openDb(path) {
   transaction(db, () => {
     for (const [table, columns] of Object.entries({
       members: { quota_limit_pct: 'REAL' },
-      quota_snapshots: { remaining_5h_pct: 'REAL', reset_5h_at_ms: 'INTEGER' }
+      quota_snapshots: {
+        remaining_5h_pct: 'REAL', reset_5h_at_ms: 'INTEGER',
+        observed_cost_usd: 'REAL', observed_weighted_tok: 'INTEGER'
+      }
     })) {
       const existing = db.prepare(`PRAGMA table_info(${table})`).all().map(c => c.name);
       for (const [name,type] of Object.entries(columns))

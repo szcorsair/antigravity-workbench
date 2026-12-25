@@ -187,7 +187,7 @@ export function createFamilyReporter({
       if (!await post('report', { email, buckets: chunk })) return;
     }
     if (state.status === 'approved' && primary(state.bindMode)) {
-      if (local) await quotaClient?.refreshQuota?.({ force });
+      if (local) await quotaClient?.refreshQuota?.({ force: true });
       const weekly = snapshots(quotaClient?.getCachedQuota?.(), state.resumeMs ?? 0);
       if (weekly.length && !await post('quota', { email, snapshots: weekly })) return;
     }

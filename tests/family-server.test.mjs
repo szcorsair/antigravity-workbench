@@ -1028,6 +1028,67 @@ test('超额补报只吸收本事件对应金额，保留余量给后续尚未�
   assert.equal(drops[0].reportedCostDeltaUsd,0);
 });
 
+test('首周期微幅降额保留先报未扣结余，宽限期内延迟扣额零误报且超期后仍能抓出无用量掉额', async t => {
+  const {api,db,approve,quota,send} = await fixture(t);
+  await approve({canReportQuota:true});
+  const base = Math.floor(Date.now()/hour)*hour;
+  const clock = t.mock.method(Date,'now',()=>base+2*60000);
+  const start = base-24*hour;
+  const resetAtMs = start+168*hour;
+  const prevBucket = new Date(base-hour).toISOString().replace('.000Z','Z');
+  const curBucket = new Date(base).toISOString().replace('.000Z','Z');
+  const claudeRow = (hourBucket, estCostUsd, calls = 10) => ({
+    ...bucket, model: 'claude-opus-5-5-high', hourBucket, estCostUsd, calls,
+    inTok: 1000 * calls, outTok: 200 * calls
+  });
+
+  // 首周期无上一周期标尺，先建立本周期已用基线（45.5% ≈ $20.58，均价 ≈ $0.452/1%）
+  assert.equal((await send({email,buckets:[claudeRow(prevBucket,20.58,286)]})).code,200);
+  assert.equal((await quota([
+    {poolKey:'claude',remainingPct:54.5,resetAtMs,observedAtMs:base}
+  ])).code,200);
+
+  // 复现 12/23 22:18-22:32 完整时序：先上报增量用量，随后仅微降 0.4%/0.5%，30s-3m 后 Google 才结算 2.1%/2.4%
+  clock.mock.mockImplementation(()=>base+5*60000);
+  assert.equal((await send({email,buckets:[claudeRow(curBucket,2.49,37)]})).code,200);
+  assert.equal((await quota([
+    {poolKey:'claude',remainingPct:49.8,resetAtMs,observedAtMs:base+4*60000},
+    {poolKey:'claude',remainingPct:49.5,resetAtMs,observedAtMs:base+5*60000}
+  ])).code,200);
+
+  clock.mock.mockImplementation(()=>base+8*60000);
+  assert.equal((await send({email,buckets:[claudeRow(curBucket,4.01,48)]})).code,200);
+  assert.equal((await quota([
+    {poolKey:'claude',remainingPct:49.1,resetAtMs,observedAtMs:base+7*60000},
+    {poolKey:'claude',remainingPct:47.0,resetAtMs,observedAtMs:base+8*60000}
+  ])).code,200);
+
+  clock.mock.mockImplementation(()=>base+12*60000);
+  assert.equal((await send({email,buckets:[claudeRow(curBucket,5.15,62)]})).code,200);
+  assert.equal((await quota([
+    {poolKey:'claude',remainingPct:46.5,resetAtMs,observedAtMs:base+9*60000},
+    {poolKey:'claude',remainingPct:44.1,resetAtMs,observedAtMs:base+12*60000}
+  ])).code,200);
+
+  // 全程零误报，且额度卡片仍按真实累计金额（$25.73）计算均价
+  let overview = (await api('overview')).body;
+  assert.equal(overview.pools.claude.dropEvents.length,0);
+  const latestSnap = db.prepare("SELECT observed_cost_usd FROM quota_snapshots WHERE pool_key='claude' ORDER BY observed_at_ms DESC LIMIT 1").get();
+  assert.ok(Math.abs(latestSnap.observed_cost_usd - 25.73) < 1e-6);
+  assert.ok(Math.abs(overview.pools.claude.costPer1PctUsed - 25.73 / 55.9) < 1e-6);
+
+  // 超过 15 分钟宽限期后，残留结余自动失效，此时若再无用量掉额 2.4% 必须精准抓出 no_usage_reported
+  clock.mock.mockImplementation(()=>base+30*60000);
+  assert.equal((await quota([
+    {poolKey:'claude',remainingPct:41.7,resetAtMs,observedAtMs:base+30*60000}
+  ])).code,200);
+  const drops = (await api('overview')).body.pools.claude.dropEvents;
+  assert.equal(drops.length,1);
+  assert.equal(drops[0].reason,'no_usage_reported');
+  assert.ok(Math.abs(drops[0].dropPct - 2.4) < 1e-9);
+  assert.equal(drops[0].reportedCostDeltaUsd,0);
+});
+
 test('多设备排行、单机统计与趋势、全组额度分摊及设备 CSV',async t=>{
   const {db,api,approve,enroll,send,quota} = await fixture(t);
   const {id} = await approve({displayLabel:'笔记本'});

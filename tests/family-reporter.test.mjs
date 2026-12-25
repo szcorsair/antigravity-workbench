@@ -327,7 +327,7 @@ test('offline desktop pauses only this tick and refreshes primary quota before r
   database(opts.sources[0].dir, randomUUID(), [[1, now]]);
   current = email;
   assert.equal((await reporter.tick({ force: true })).status, 'approved');
-  assert.deepEqual(calls, [false, 'read', true, 'read']);
+  assert.deepEqual(calls, [true, 'read', true, 'read']);
   assert.deepEqual(requests.map(r => r.url), ['/api/enroll', '/api/report']);
   assert.equal(requests[1].body.buckets[0].calls, 1);
 });

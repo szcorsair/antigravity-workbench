@@ -40,7 +40,7 @@ export function detectDrop(prev, curr, prior, config) {
 
 export function poolCard(snapshot, prior, events, config) {
   const usedPct = snapshot?.used_pct ?? 0;
-  const cost = snapshot?.reported_cost_usd ?? 0;
+  const cost = snapshot?.observed_cost_usd ?? snapshot?.reported_cost_usd ?? 0;
   const unattributedPct = Math.min(usedPct, events.reduce((sum,e) => sum + e.unattributedPct, 0));
   const attributablePct = usedPct - unattributedPct;
   const isEstimated = !snapshot || cost < config.minCycleCostUsd || usedPct < config.minUsedPct;

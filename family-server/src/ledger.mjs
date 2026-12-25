@@ -4,10 +4,49 @@ import { buildOverview, windowBounds, pools, poolCard, detectDrop, tolerance, cy
 
 const iso = ms => new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z');
 function priorRate(db, pool, start) {
-  const row = db.prepare(`SELECT reported_cost_usd cost, used_pct used FROM quota_snapshots
+  const row = db.prepare(`SELECT COALESCE(observed_cost_usd, reported_cost_usd) cost, used_pct used FROM quota_snapshots
     WHERE pool_key=? AND reset_at_ms BETWEEN ? AND ? ORDER BY observed_at_ms DESC LIMIT 1`)
     .get(pool, start - tolerance, start + tolerance);
   return row?.used && row.cost > 0 ? row.cost / row.used : null;
+}
+
+function graceWindowMs() {
+  return (rules.用量补报宽限分钟 ?? 15) * 60000;
+}
+
+function effectiveBaseline(baseline, observedAtMs, graceMs) {
+  if (!baseline || observedAtMs - baseline.observed_at_ms <= graceMs) return baseline;
+  // 超过宽限期仍未继续扣额时，不再结转旧快照留存的结余，防止估算偏差掩盖后续无用量掉额。
+  return {
+    ...baseline,
+    reported_cost_usd: Math.max(baseline.reported_cost_usd, baseline.observed_cost_usd ?? baseline.reported_cost_usd),
+    reported_weighted_tok: Math.max(baseline.reported_weighted_tok, baseline.observed_weighted_tok ?? baseline.reported_weighted_tok)
+  };
+}
+
+function effectiveRate(db, poolKey, cycle, start, baseline, config) {
+  const prior = priorRate(db, poolKey, start);
+  if (prior > 0) return prior;
+  if (!baseline) return null;
+  const obsCost = Math.max(baseline.reported_cost_usd, baseline.observed_cost_usd ?? baseline.reported_cost_usd);
+  if (baseline.used_pct < config.minUsedPct || obsCost < config.minCycleCostUsd) return null;
+  const unattr = db.prepare('SELECT COALESCE(SUM(unattributed_pct), 0) s FROM drop_events WHERE pool_key=? AND cycle_key=?')
+    .get(poolKey, cycle).s;
+  const attrPct = baseline.used_pct - unattr;
+  return attrPct >= config.minUsedPct ? obsCost / attrPct : null;
+}
+
+function absorbedTotals(baseline, drop, cost, weighted, calls, rate) {
+  if (!(rate > 0) || !(drop > 0)) return { cost, weighted, calls };
+  const deltaCost = Math.max(0, cost - baseline.reported_cost_usd);
+  const maxAbsorb = drop * rate;
+  if (deltaCost <= maxAbsorb) return { cost, weighted, calls };
+  const ratio = deltaCost > 0 ? Math.min(1, maxAbsorb / deltaCost) : 1;
+  return {
+    cost: baseline.reported_cost_usd + maxAbsorb,
+    weighted: baseline.reported_weighted_tok + Math.round(Math.max(0, weighted - baseline.reported_weighted_tok) * ratio),
+    calls: baseline.reported_calls + Math.round(Math.max(0, calls - baseline.reported_calls) * ratio)
+  };
 }
 
 function cycleUsage(db, poolKey, start, untilMs) {
@@ -44,18 +83,31 @@ export function recordSnapshot(db, snapshot, device, now, config) {
     WHERE pool_key=? AND cycle_key=? AND remaining_pct <= ? ORDER BY observed_at_ms DESC, id DESC LIMIT 1`)
     .get(poolKey, cycle, baseline.remaining_pct) : null;
   const { cost, weighted, calls } = resetAtMs ? cycleUsage(db, poolKey, start, observedAtMs) : { cost: 0, weighted: 0, calls: 0 };
+  const effBaseline = resetAtMs ? effectiveBaseline(baseline, observedAtMs, graceWindowMs()) : null;
+  const prior = resetAtMs ? priorRate(db, poolKey, start) : null;
+  const event = resetAtMs ? detectDrop(effBaseline, {...snapshot, cost, weighted}, prior, config) : null;
+  let snapCost = cost, snapWeighted = weighted, snapCalls = calls;
+  if (resetAtMs && !event && effBaseline && remainingPct < effBaseline.remaining_pct) {
+    // 额度小幅下降或刚刷新时，仅吸收本次降幅对应的用量，将先上报未扣额的结余留给紧随其后的延迟扣额。
+    const absorbRate = effectiveRate(db, poolKey, cycle, start, effBaseline, config);
+    const absorbed = absorbedTotals(effBaseline, effBaseline.remaining_pct - remainingPct, cost, weighted, calls, absorbRate);
+    snapCost = absorbed.cost;
+    snapWeighted = absorbed.weighted;
+    snapCalls = Math.min(calls, absorbed.calls);
+  }
   db.prepare(`INSERT INTO quota_snapshots(pool_key,cycle_key,cycle_start_ms,reset_at_ms,remaining_pct,used_pct,
-    reported_cost_usd,reported_weighted_tok,reported_calls,observed_at_ms,device_id,remaining_5h_pct,reset_5h_at_ms)
-    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-    .run(poolKey, cycle, start, resetAtMs, remainingPct, 100-remainingPct, cost, weighted, calls, observedAtMs, device, remaining5hPct, reset5hAtMs);
+    reported_cost_usd,reported_weighted_tok,reported_calls,observed_at_ms,device_id,remaining_5h_pct,reset_5h_at_ms,
+    observed_cost_usd,observed_weighted_tok)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+    .run(poolKey, cycle, start, resetAtMs, remainingPct, 100-remainingPct, snapCost, snapWeighted, snapCalls,
+      observedAtMs, device, remaining5hPct, reset5hAtMs, cost, weighted);
   if (!resetAtMs) return;
-  const event = detectDrop(baseline, {...snapshot, cost, weighted}, priorRate(db,poolKey,start), config);
   if (event) db.prepare('INSERT INTO drop_events VALUES(NULL,?,?,?,?,?,?,?,?,?,?)')
     .run(poolKey,cycle,startSnap?.observed_at_ms ?? baseline.observed_at_ms,observedAtMs,event.drop,event.cost,event.weighted,event.unattributed,event.reason,now);
 }
 
 export function reconcileRecentDrops(db, poolKey, reportDeviceId, now, config) {
-  const graceMs = (rules.用量补报宽限分钟 ?? 15) * 60000;
+  const graceMs = graceWindowMs();
   const events = db.prepare(`SELECT * FROM drop_events WHERE pool_key=? AND end_ms >= ?
     ORDER BY end_ms ASC, id ASC`).all(poolKey, now - graceMs);
   for (const event of events) {
@@ -66,21 +118,21 @@ export function reconcileRecentDrops(db, poolKey, reportDeviceId, now, config) {
     const baseline = db.prepare(`SELECT * FROM quota_snapshots WHERE pool_key=? AND cycle_key=? AND observed_at_ms <= ?
       ORDER BY remaining_pct ASC, observed_at_ms ASC, id ASC LIMIT 1`).get(poolKey, event.cycle_key, event.start_ms);
     if (!baseline) continue;
+    const effBaseline = effectiveBaseline(baseline, endSnap.observed_at_ms, graceMs);
     const { cost, weighted, calls } = cycleUsage(db, poolKey, baseline.cycle_start_ms, Math.max(now, endSnap.observed_at_ms));
     if (cost <= endSnap.reported_cost_usd && weighted <= endSnap.reported_weighted_tok) continue;
     const prior = priorRate(db, poolKey, baseline.cycle_start_ms);
-    const next = detectDrop(baseline, { remainingPct: endSnap.remaining_pct, cost, weighted }, prior, config);
+    const next = detectDrop(effBaseline, { remainingPct: endSnap.remaining_pct, cost, weighted }, prior, config);
     let fillCost = cost, fillWeighted = weighted, fillCalls = calls;
     if (!next) {
       db.prepare('DELETE FROM drop_events WHERE id=?').run(event.id);
-      if (prior > 0) {
-        // 撤销掉额时最多按 drop_pct * prior 吸收本事件用量，保留超出部分给后续未扣额消耗。
-        const deltaCost = Math.max(0, cost - baseline.reported_cost_usd);
-        const absorbedDeltaCost = Math.min(deltaCost, event.drop_pct * prior);
-        const ratio = deltaCost > 0 ? Math.min(1, absorbedDeltaCost / deltaCost) : 1;
-        fillCost = baseline.reported_cost_usd + absorbedDeltaCost;
-        fillWeighted = baseline.reported_weighted_tok + Math.round(Math.max(0, weighted - baseline.reported_weighted_tok) * ratio);
-        fillCalls = Math.max(endSnap.reported_calls, baseline.reported_calls + Math.round(Math.max(0, calls - baseline.reported_calls) * ratio));
+      const absorbRate = effectiveRate(db, poolKey, event.cycle_key, baseline.cycle_start_ms, effBaseline, config);
+      if (absorbRate > 0) {
+        // 撤销掉额时最多按 drop_pct * rate 吸收本事件用量，保留超出部分给后续未扣额消耗。
+        const absorbed = absorbedTotals(effBaseline, event.drop_pct, cost, weighted, calls, absorbRate);
+        fillCost = absorbed.cost;
+        fillWeighted = absorbed.weighted;
+        fillCalls = Math.max(endSnap.reported_calls, absorbed.calls);
       }
     } else if (next.unattributed < event.unattributed_pct - 1e-9 || next.reason !== event.reason
       || next.cost > event.reported_cost_delta_usd + 1e-9 || next.weighted > event.reported_weighted_delta) {
@@ -94,9 +146,11 @@ export function reconcileRecentDrops(db, poolKey, reportDeviceId, now, config) {
     db.prepare(`UPDATE quota_snapshots SET
       reported_cost_usd=MAX(reported_cost_usd, ?),
       reported_weighted_tok=MAX(reported_weighted_tok, ?),
-      reported_calls=MAX(reported_calls, ?)
+      reported_calls=MAX(reported_calls, ?),
+      observed_cost_usd=MAX(COALESCE(observed_cost_usd, reported_cost_usd), ?),
+      observed_weighted_tok=MAX(COALESCE(observed_weighted_tok, reported_weighted_tok), ?)
       WHERE pool_key=? AND cycle_key=? AND observed_at_ms >= ?`)
-      .run(fillCost, fillWeighted, fillCalls, poolKey, event.cycle_key, event.end_ms);
+      .run(fillCost, fillWeighted, fillCalls, cost, weighted, poolKey, event.cycle_key, event.end_ms);
   }
 }
 
