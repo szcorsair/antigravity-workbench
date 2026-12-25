@@ -22,3 +22,4 @@
 1. 在工作区修改 `core/` 或 `user/` 下对应模块后，先运行 `npm run check && npm test` 完成语法与回归校验。
 2. 通过 `Antigravity 控制台.app` 点击「快速部署」（或执行 `node install.mjs install`）自动重建 `core/manifest.json`、备份上一版至 `core.prev`、同步至 `~/.gemini/antigravity/workbench-theme` 并即时向已打开的客户端窗口热注入生效（默认保留运行目录 `user/config.json` 中用户在面板内调整的开关）。
 3. 若同步更新了 `install.mjs` 子命令，同步修正其帮助输出与对应测试（`tests/`），严禁保留已废弃子命令残留。
+4. **完成后自动推送 GitHub**：每次功能或改动完成、通过 `npm run check && npm test` 校验并完成本地部署验活（确保涉及 `core/` 改动时 `core/manifest.json` 已同步更新）后，直接将本次任务相关改动提交并推送到 `origin main`，**不再询问用户是否需要推送**。推送前须确认未夹带密钥、个人配置或与本次任务无关的未完成修改；严禁使用 `--force` 强推或改写远程历史；若遇远端冲突、网络/权限异常或校验未通过，立即中止推送并向用户说明原因。
