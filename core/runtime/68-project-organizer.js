@@ -171,7 +171,8 @@
       let createAssignProjectId = '';
       let renamingCatId = '';
       let renamingConvId = '';
-      let openMenu = null; // { type: 'project'|'category'|'conversation', id, anchorEl, rowEl }
+      let openMenu = null; // { type: 'project'|'category'|'conversation'|'view'|'mode'|'env', id, anchorId, anchorEl, rowEl, refreshView }
+      let lastToolbarState = { hibCount: 0, modeStates: { categories: '', hibernated: '' }, envStates: new Map() };
       let submenuCloseTimer = null;
       let activeSubmenuParentId = '';
       const showAllConvsForProject = new Set();
@@ -3708,6 +3709,23 @@
         }
       }
 
+      function syncDropdownTriggerState() {
+        const modeBtn = document.getElementById('ag-po-mode-btn');
+        if (modeBtn) {
+          const isOpen = openMenu?.type === 'mode';
+          modeBtn.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+          if (isOpen) modeBtn.setAttribute('data-open', '1');
+          else modeBtn.removeAttribute('data-open');
+        }
+        const envBtn = document.getElementById('ag-po-env-btn');
+        if (envBtn) {
+          const isOpen = openMenu?.type === 'env';
+          envBtn.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+          if (isOpen) envBtn.setAttribute('data-open', '1');
+          else envBtn.removeAttribute('data-open');
+        }
+      }
+
       function closeMenu() {
         closeSubmenu();
         const el = document.getElementById('ag-po-menu');
@@ -3716,6 +3734,7 @@
           openMenu.rowEl.removeAttribute('data-menu-open');
         }
         openMenu = null;
+        syncDropdownTriggerState();
       }
 
       function createCategory(rawName, assignPid = '') {
@@ -3937,7 +3956,7 @@
         }
       }
 
-      function positionMenu(menuEl, anchorEl, fallbackRowEl, point) {
+      function positionMenu(menuEl, anchorEl, fallbackRowEl, point, opts) {
         const vw = window.innerWidth || 1200;
         const vh = window.innerHeight || 800;
         menuEl.style.left = '0px';
@@ -3958,8 +3977,13 @@
           rect = fallbackRowEl.getBoundingClientRect();
         }
         if (!rect) rect = { left: 8, right: 200, top: 8, bottom: 32 };
-        let left = Math.min(rect.right - mw, vw - mw - 8);
-        if (left < 8) left = Math.max(8, Math.min(rect.left, vw - mw - 8));
+        let left;
+        if (opts && opts.align === 'left') {
+          left = Math.max(8, Math.min(rect.left, vw - mw - 8));
+        } else {
+          left = Math.min(rect.right - mw, vw - mw - 8);
+          if (left < 8) left = Math.max(8, Math.min(rect.left, vw - mw - 8));
+        }
         let top = rect.bottom + 4;
         if (top + mh > vh - 8) {
           top = Math.max(8, rect.top - mh - 4);
@@ -4665,6 +4689,10 @@
 
       const SVG_CHEV =
         '<svg class="ag-po-chev" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4l4 4-4 4"/></svg>';
+      const SVG_DROPDOWN_CHEV =
+        '<svg class="ag-po-select-caret" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 6.25L8 9.75l3.5-3.5"/></svg>';
+      const SVG_MENU_CHECK =
+        '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5L6.5 11.5L12.5 4.5"/></svg>';
       const SVG_CAT_FOLDER =
         '<svg class="ag-po-cat-icon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M1.75 4.25A1.75 1.75 0 0 1 3.5 2.5h2.55c.44 0 .86.17 1.17.48l.9.9c.14.14.33.22.53.22H12.5A1.75 1.75 0 0 1 14.25 5.85v6.4A1.75 1.75 0 0 1 12.5 14h-9A1.75 1.75 0 0 1 1.75 12.25v-8z"/></svg>';
       const SVG_PROJ_FOLDER =
@@ -4903,8 +4931,15 @@
         return { catRunState, statusHtml };
       }
 
-      function renderEnvChips(conversations) {
-        if (viewMode === 'native' || view.environments.size <= 2) return '';
+      const VIEW_MODE_LABELS = { categories: '分类', hibernated: '休眠', native: '原生' };
+
+      function mergeRunState(cur, next) {
+        if (cur === 'running' || next === 'running') return 'running';
+        if (cur === 'completed' || next === 'completed') return 'completed';
+        return '';
+      }
+
+      function computeEnvStates(conversations) {
         const states = new Map();
         for (const conv of conversations) {
           if (conv.archived || !conv.projectId) continue;
@@ -4917,15 +4952,141 @@
             states.set(key, 'completed');
           }
         }
-        let html = '<div class="ag-po-env-chips" aria-label="运行环境">';
+        return states;
+      }
+
+      function summarizeEnvButtonState(envStates) {
+        const running = [];
+        const completed = [];
         for (const [key, label] of view.environments) {
-          const state = states.get(key);
-          html += '<button type="button" class="ag-po-env-chip" data-po-env="' + escHtml(key) +
-            '" aria-pressed="' + (key === (view.env || '')) + '">' +
-            (state ? '<span class="ag-po-dot" data-state="' + state + '" title="' +
-              (state === 'running' ? '运行中' : '已完成') + '"></span>' : '') + escHtml(label) + '</button>';
+          if (!key) continue;
+          const st = envStates.get(key);
+          if (st === 'running') running.push(label);
+          else if (st === 'completed') completed.push(label);
         }
-        return html + '</div>';
+        const state = running.length ? 'running' : completed.length ? 'completed' : '';
+        const parts = [];
+        if (running.length) parts.push('运行中：' + running.join('、'));
+        if (completed.length) parts.push('已完成：' + completed.join('、'));
+        return { state, detail: parts.join('；') };
+      }
+
+      function summarizeModeButtonState(mode, modeStates) {
+        if (mode === 'categories') {
+          const st = modeStates.hibernated || '';
+          return {
+            state: st,
+            detail: st === 'running' ? '休眠项目中有运行中对话' : st === 'completed' ? '休眠项目中有已完成对话' : ''
+          };
+        }
+        if (mode === 'hibernated') {
+          const st = modeStates.categories || '';
+          return {
+            state: st,
+            detail: st === 'running' ? '分类项目中有运行中对话' : st === 'completed' ? '分类项目中有已完成对话' : ''
+          };
+        }
+        const st = mergeRunState(modeStates.categories, modeStates.hibernated);
+        return {
+          state: st,
+          detail: st === 'running' ? '有运行中对话' : st === 'completed' ? '有已完成对话' : ''
+        };
+      }
+
+      function renderModeDropdownHtml() {
+        const { hibCount, modeStates } = lastToolbarState;
+        const items = [
+          { id: 'categories', label: '分类', state: modeStates.categories || '' },
+          { id: 'hibernated', label: '休眠', state: modeStates.hibernated || '', badge: hibCount },
+          { id: 'native', label: '原生', state: '' }
+        ];
+        return items.map((item) => {
+          const selected = viewMode === item.id;
+          return '<button type="button" class="ag-po-menu-item" role="menuitemradio" aria-checked="' +
+            (selected ? 'true' : 'false') + '" data-po-tab="' + item.id + '">' +
+            '<span class="ag-po-menu-check">' + (selected ? SVG_MENU_CHECK : '') + '</span>' +
+            '<span class="ag-po-menu-label">' + item.label + '</span>' +
+            (item.state ? '<span class="ag-po-dot" data-state="' + item.state + '" title="' +
+              (item.state === 'running' ? '运行中' : '已完成') + '"></span>' : '') +
+            (item.badge > 0 ? '<span class="ag-po-tab-badge">' + item.badge + '</span>' : '') +
+            '</button>';
+        }).join('');
+      }
+
+      function renderEnvDropdownHtml() {
+        const { envStates } = lastToolbarState;
+        const currentEnv = view.env || '';
+        let html = '';
+        for (const [key, label] of view.environments) {
+          const selected = key === currentEnv;
+          const state = key ? envStates.get(key) : '';
+          html += '<button type="button" class="ag-po-menu-item" role="menuitemradio" aria-checked="' +
+            (selected ? 'true' : 'false') + '" data-po-env="' + escHtml(key) + '">' +
+            '<span class="ag-po-menu-check">' + (selected ? SVG_MENU_CHECK : '') + '</span>' +
+            '<span class="ag-po-menu-label">' + escHtml(label) + '</span>' +
+            (state ? '<span class="ag-po-dot" data-state="' + state + '" title="' +
+              (state === 'running' ? '运行中' : '已完成') + '"></span>' : '') +
+            '</button>';
+        }
+        return html;
+      }
+
+      function openToolbarDropdown(type, anchorEl) {
+        const toggleOff = openMenu?.type === type;
+        closeMenu();
+        if (toggleOff) return;
+        if (type === 'env' && (viewMode === 'native' || view.environments.size <= 2)) return;
+        const anchorId = type === 'mode' ? 'ag-po-mode-btn' : 'ag-po-env-btn';
+        const menu = document.createElement('div');
+        menu.id = 'ag-po-menu';
+        menu.setAttribute('role', 'menu');
+        menu.setAttribute('data-ag-i18n-ignore', '1');
+        menu.setAttribute('data-po-dropdown', type);
+        menu.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          if (type === 'mode') {
+            const btn = ev.target?.closest?.('[data-po-tab]');
+            if (!btn) return;
+            setViewMode(btn.getAttribute('data-po-tab'));
+            return;
+          }
+          const btn = ev.target?.closest?.('[data-po-env]');
+          if (!btn) return;
+          const envKey = btn.getAttribute('data-po-env');
+          closeMenu();
+          switchEnvironment(envKey);
+        });
+        const refreshView = () => {
+          if (type === 'env' && (viewMode === 'native' || view.environments.size <= 2)) {
+            closeMenu();
+            return;
+          }
+          menu.innerHTML = type === 'mode' ? renderModeDropdownHtml() : renderEnvDropdownHtml();
+          if (openMenu && openMenu.type === type) {
+            openMenu.anchorEl = document.getElementById(anchorId) || anchorEl;
+          }
+        };
+        document.body.appendChild(menu);
+        openMenu = { type, anchorId, anchorEl, refreshView };
+        refreshView();
+        syncDropdownTriggerState();
+        positionMenu(menu, anchorEl, null, null, { align: 'left' });
+      }
+
+      function renderEnvSelectTrigger(envStates) {
+        if (viewMode === 'native' || view.environments.size <= 2) return '';
+        const currentEnv = view.env || '';
+        const label = view.environments.get(currentEnv) || '全部';
+        const summary = summarizeEnvButtonState(envStates);
+        const title = summary.detail ? '运行环境（' + summary.detail + '）' : '切换运行环境';
+        return '<button type="button" id="ag-po-env-btn" class="ag-po-select" aria-label="运行环境" aria-haspopup="menu" aria-expanded="false"' +
+          ' data-po-env-current="' + escHtml(currentEnv) + '"' +
+          (currentEnv ? ' data-filtered="1"' : '') +
+          ' title="' + escHtml(title) + '">' +
+          (summary.state ? '<span class="ag-po-dot" data-state="' + summary.state + '" title="' + escHtml(summary.detail) + '"></span>' : '') +
+          '<span class="ag-po-select-label">' + escHtml(label) + '</span>' +
+          SVG_DROPDOWN_CHEV +
+          '</button>';
       }
 
       function renderEnvHeader(location, kind, items, collapsed) {
@@ -4943,25 +5104,27 @@
           '</div>';
       }
 
-      function renderToolbar(hibCount, conversations) {
+      function renderToolbar(hibCount, conversations, modeStates = { categories: '', hibernated: '' }) {
         const bar = document.getElementById('ag-project-organizer-bar');
         if (!bar) return;
         const mode = viewMode;
+        const envStates = computeEnvStates(conversations);
+        lastToolbarState = { hibCount, modeStates, envStates };
+        const modeSummary = summarizeModeButtonState(mode, modeStates);
+        const modeLabel = VIEW_MODE_LABELS[mode] || '分类';
+        const modeTitle = modeSummary.detail ? '视图模式（' + modeSummary.detail + '）' : '切换视图模式';
         const nextBarHtml =
-          '<div class="ag-po-tabs" role="tablist">' +
-          '<button type="button" class="ag-po-tab" role="tab" data-po-tab="categories" data-active="' +
-          (mode === 'categories' ? '1' : '0') +
-          '">分类</button>' +
-          '<button type="button" class="ag-po-tab" role="tab" data-po-tab="hibernated" data-active="' +
-          (mode === 'hibernated' ? '1' : '0') +
-          '"><span>休眠</span>' +
-          (hibCount > 0 ? '<span class="ag-po-tab-badge">' + hibCount + '</span>' : '') +
+          '<div class="ag-po-selects">' +
+          '<button type="button" id="ag-po-mode-btn" class="ag-po-select" aria-label="视图模式" aria-haspopup="menu" aria-expanded="false"' +
+          ' data-po-mode-current="' + mode + '"' +
+          ' title="' + escHtml(modeTitle) + '">' +
+          (modeSummary.state ? '<span class="ag-po-dot" data-state="' + modeSummary.state + '" title="' + escHtml(modeSummary.detail) + '"></span>' : '') +
+          '<span class="ag-po-select-label">' + modeLabel + '</span>' +
+          (mode === 'hibernated' && hibCount > 0 ? '<span class="ag-po-tab-badge">' + hibCount + '</span>' : '') +
+          SVG_DROPDOWN_CHEV +
           '</button>' +
-          '<button type="button" class="ag-po-tab" role="tab" data-po-tab="native" data-active="' +
-          (mode === 'native' ? '1' : '0') +
-          '">原生</button>' +
+          renderEnvSelectTrigger(envStates) +
           '</div>' +
-          renderEnvChips(conversations) +
           '<div class="ag-po-bar-actions">' +
           (mode === 'native' ? '' :
             '<button type="button" id="ag-po-view-options-btn" class="ag-po-icon-btn" title="视图筛选" aria-label="视图筛选" aria-haspopup="menu"' +
@@ -4977,12 +5140,14 @@
           SVG_REFRESH +
           '</button>' +
           '</div>';
-        if (nextBarHtml === lastRenderedBarHtml && bar.innerHTML) return;
-        lastRenderedBarHtml = nextBarHtml;
-        const scroll = bar.querySelector('.ag-po-env-chips')?.scrollLeft;
-        bar.innerHTML = nextBarHtml;
-        const chips = bar.querySelector('.ag-po-env-chips');
-        if (chips && scroll) chips.scrollLeft = scroll;
+        if (nextBarHtml !== lastRenderedBarHtml || !bar.innerHTML) {
+          lastRenderedBarHtml = nextBarHtml;
+          bar.innerHTML = nextBarHtml;
+        }
+        syncDropdownTriggerState();
+        if (openMenu && (openMenu.type === 'mode' || openMenu.type === 'env')) {
+          openMenu.refreshView?.();
+        }
       }
 
       function renderOrganizer(opts = {}) {
@@ -5022,6 +5187,7 @@
         const convs = groupConversations(effectiveConvs);
         const sections = [];
         let totalHibernated = 0;
+        const modeStates = { categories: '', hibernated: '' };
         for (const location of locations) {
           if (!selectOrganizer(location)) continue;
           const belongs = p => projectLocation(p.id) === location;
@@ -5030,6 +5196,8 @@
           const activeProjects = catalog.filter(p => !sleeping.has(p.id));
           const hibernatedProjects = catalog.filter(p => sleeping.has(p.id));
           totalHibernated += hibernatedProjects.length;
+          for (const p of activeProjects) modeStates.categories = mergeRunState(modeStates.categories, p.runBadgeState);
+          for (const p of hibernatedProjects) modeStates.hibernated = mergeRunState(modeStates.hibernated, p.runBadgeState);
           if (!view.env && viewMode === 'hibernated' && !hibernatedProjects.length) continue;
           if (!view.env && viewMode === 'categories' && !activeProjects.length &&
               (!poConfig.categories.length || view.archived || view.days !== 'any') &&
@@ -5037,7 +5205,7 @@
           sections.push({ location, activeProjects, hibernatedProjects });
         }
         selectOrganizer(selected);
-        renderToolbar(totalHibernated, effectiveConvs);
+        renderToolbar(totalHibernated, effectiveConvs, modeStates);
         syncMainHeaderStatusIndicators(getActiveConversationId());
         if (viewMode === 'native') return;
 
@@ -5259,18 +5427,18 @@
       function attachListenersToBar(bar) {
         bar.addEventListener('click', (ev) => {
           selectOrganizer(selectedLocation());
-          const chip = ev.target?.closest?.('[data-po-env]');
-          if (chip) {
+          const modeBtn = ev.target?.closest?.('#ag-po-mode-btn');
+          if (modeBtn) {
             ev.preventDefault();
             ev.stopPropagation();
-            switchEnvironment(chip.getAttribute('data-po-env'));
+            openToolbarDropdown('mode', modeBtn);
             return;
           }
-          const tabBtn = ev.target && ev.target.closest ? ev.target.closest('[data-po-tab]') : null;
-          if (tabBtn) {
+          const envBtn = ev.target?.closest?.('#ag-po-env-btn');
+          if (envBtn) {
             ev.preventDefault();
             ev.stopPropagation();
-            setViewMode(tabBtn.getAttribute('data-po-tab'));
+            openToolbarDropdown('env', envBtn);
             return;
           }
           const viewBtn = ev.target?.closest?.('#ag-po-view-options-btn');

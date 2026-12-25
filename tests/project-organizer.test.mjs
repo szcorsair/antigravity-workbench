@@ -224,8 +224,19 @@ test('Project organizer runtime bundle executes cleanly in isolated VM without R
         this.parentElement = null;
         this.parentNode = null;
       },
-      addEventListener() {},
+      addEventListener(type, fn) {
+        if (!this._listeners) this._listeners = new Map();
+        const arr = this._listeners.get(type) || [];
+        arr.push(fn);
+        this._listeners.set(type, arr);
+      },
+      dispatch(type, ev) {
+        for (const fn of (this._listeners?.get(type) || [])) fn(ev);
+      },
       removeEventListener() {},
+      getBoundingClientRect() {
+        return { left: 8, right: 80, top: 8, bottom: 36, width: 72, height: 28 };
+      },
       querySelectorAll() {
         return [];
       },
@@ -316,7 +327,15 @@ test('Project organizer runtime bundle executes cleanly in isolated VM without R
   assert.ok(elementsById.get('ag-project-organizer-body').innerHTML.includes('开发工具'));
   assert.ok(elementsById.get('ag-project-organizer-body').innerHTML.includes('Antigravity客户端功能'));
   assert.ok(!elementsById.get('ag-project-organizer-body').innerHTML.includes('电商运营'), 'Hibernated project must be hidden from categories view');
-  assert.ok(elementsById.get('ag-project-organizer-bar').innerHTML.includes('>1<'), 'Hibernated badge count should show 1');
+  assert.ok(elementsById.get('ag-project-organizer-bar').innerHTML.includes('id="ag-po-mode-btn"'), 'Mode dropdown button should render');
+  const modeBtn = makeEl('button');
+  modeBtn.closest = (sel) => (sel === '#ag-po-mode-btn' ? modeBtn : null);
+  elementsById.get('ag-project-organizer-bar').dispatch('click', {
+    target: modeBtn,
+    preventDefault() {},
+    stopPropagation() {}
+  });
+  assert.ok(elementsById.get('ag-po-menu')?.innerHTML.includes('>1<'), 'Hibernated badge count should show 1 inside mode dropdown');
 
   // Re-run with projectOrganizer disabled -> must restore native list cleanly
   const offCode = script.replace(
@@ -390,8 +409,19 @@ test('Project organizer renders running/completed breathing states across catego
         this.parentElement = null;
         this.parentNode = null;
       },
-      addEventListener() {},
+      addEventListener(type, fn) {
+        if (!this._listeners) this._listeners = new Map();
+        const arr = this._listeners.get(type) || [];
+        arr.push(fn);
+        this._listeners.set(type, arr);
+      },
+      dispatch(type, ev) {
+        for (const fn of (this._listeners?.get(type) || [])) fn(ev);
+      },
       removeEventListener() {},
+      getBoundingClientRect() {
+        return { left: 8, right: 80, top: 8, bottom: 36, width: 72, height: 28 };
+      },
       querySelectorAll() {
         return [];
       },
@@ -1577,9 +1607,25 @@ async function createOrganizerMenuFixture(config = {}, { cloudProjectOrganizer, 
     click(elementsById.get('ag-po-menu'), 'data-view-action', group);
     if (item) click(elementsById.get('ag-po-submenu'), 'data-view-action', item);
   };
+  const pickMode = (mode) => {
+    click(bar, '#ag-po-mode-btn');
+    const menu = elementsById.get('ag-po-menu');
+    assert.ok(menu && menu.getAttribute('data-po-dropdown') === 'mode', 'Expected mode dropdown menu');
+    click(menu, 'data-po-tab', mode);
+  };
+  const pickEnv = (envKey) => {
+    click(bar, '#ag-po-env-btn');
+    const menu = elementsById.get('ag-po-menu');
+    assert.ok(menu && menu.getAttribute('data-po-dropdown') === 'env', 'Expected env dropdown menu');
+    const btn = makeEl('button');
+    assert.ok(menu.innerHTML.includes('data-po-env="' + envKey + '"'), 'Missing env option ' + envKey);
+    btn.setAttribute('data-po-env', envKey);
+    btn.closest = sel => sel === '[data-po-env]' ? btn : null;
+    menu.dispatch('click', { target: btn, preventDefault() {}, stopPropagation() {} });
+  };
   return {
     savedConfigs, saves, requests, mockRouter, reduxListeners, timers, advanceTimers, mockFeatureRegistry, headers: nativeList.__reactFiber$test.memoizedProps.items,
-    core, organizerBody, bar, click, choose, elementsById, makeEl, sandbox, flushMicrotasks, mockState, mockStorage,
+    core, organizerBody, bar, click, choose, pickMode, pickEnv, elementsById, makeEl, sandbox, flushMicrotasks, mockState, mockStorage,
     storageMap, listeners, annotCalls, dispatchedActions, navCalls, forkCalls, stopCalls, deleteCalls, copiedTexts,
     get menu() { return lastNativeMenuPayload; },
     set result(id) { nextNativeMenuResult = id; }
@@ -1606,7 +1652,7 @@ test('存储通知忽略布局变更，兼容多键对象、字符串、key 和�
 for (const empty of [false, true]) {
   test(`分类卡${empty ? '原生列表为空时' : ''}不从顶层对话补回已删项目和项目外对话池`, async () => {
     const config = { hibernatedProjectIds: ['sleep'], projectNames: { p1: '核心项目', ghost2: '已删缓存项目' } };
-    const { headers, mockState, mockStorage, sandbox, organizerBody: body, bar, click, savedConfigs } =
+    const { headers, mockState, mockStorage, sandbox, organizerBody: body, pickMode, savedConfigs } =
       await createOrganizerMenuFixture(config);
     if (empty) headers.length = 0;
     const ts = mockState.trajectorySummaries;
@@ -1631,7 +1677,7 @@ for (const empty of [false, true]) {
     checkProjects();
     mockStorage.store('projectsArchivedOnlyView', 'true');
     checkProjects();
-    click(bar, 'data-po-tab', 'hibernated');
+    pickMode('hibernated');
     assert.match(body.innerHTML, /data-project-id="sleep"/);
     assert.deepEqual(savedConfigs.at(-1).projectOrder.sort(), ['p1', 'p2', 'sleep']);
     if (empty) {
@@ -1653,7 +1699,7 @@ test('分类卡无项目管理服务时只补齐已知名称和休眠项目，�
     projectNames: { p1: '核心项目', p2: '已知项目', 'outside-of-project': 'Outside of Project' },
     hibernatedProjectIds: ['sleep']
   };
-  const { headers, mockState, sandbox, organizerBody: body, bar, click, savedConfigs } =
+  const { headers, mockState, sandbox, organizerBody: body, pickMode, savedConfigs } =
     await createOrganizerMenuFixture(config, { pmsReady: false });
   for (const projectId of ['ghost1', 'outside-of-project', 'p2']) {
     mockState.trajectorySummaries.summaries[projectId] = { summary: projectId, trajectoryMetadata: { projectId } };
@@ -1663,7 +1709,7 @@ test('分类卡无项目管理服务时只补齐已知名称和休眠项目，�
     sandbox.__ag_on_project_organizer_sync(config);
     assert.match(body.innerHTML, /data-project-id="p2"/);
     assert.doesNotMatch(body.innerHTML, /ghost1|outside-of-project|Outside of Project/);
-    click(bar, 'data-po-tab', 'hibernated');
+    pickMode('hibernated');
     assert.match(body.innerHTML, /data-project-id="sleep"/);
     assert.deepEqual(savedConfigs.at(-1).projectOrder.sort(), ['p1', 'p2', 'sleep']);
   }
@@ -1866,7 +1912,7 @@ test('分类卡双向同步归档开关，补齐 Redux 归档项目并能取消�
 });
 
 test('分类卡迁移七天选项，按活动时间、运行环境和 sidecar 来源筛选，重置后保留休眠项目', async () => {
-  const { organizerBody: body, bar, click, choose, mockState, mockStorage, storageMap } =
+  const { organizerBody: body, click, choose, pickMode, mockState, mockStorage, storageMap } =
     await createOrganizerMenuFixture({ hibernatedProjectIds: ['sleep'], expandedProjectIds: ['p1', 'sleep', 'cloud', 'enterprise'] });
   const sums = mockState.trajectorySummaries.summaries;
   const add = (id, days, meta = {}) => {
@@ -1901,7 +1947,7 @@ test('分类卡迁移七天选项，按活动时间、运行环境和 sidecar �
   assert.ok(!visible('web') && !visible('plug') && visible('age5'));
   choose('filters', 'filter:extra');
   assert.deepEqual(JSON.parse(storageMap.get('projectsFilterBy')), ['env:local']);
-  click(bar, 'data-po-tab', 'hibernated');
+  pickMode('hibernated');
   assert.match(body.innerHTML, /data-project-id="sleep"/);
   assert.ok(!visible('sleeping'));
   click(body, 'data-view-reset', '1');
@@ -3009,8 +3055,19 @@ test('Project organizer keeps conversations running during background tasks/suba
       getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
       removeAttribute(k) { attrs.delete(k); },
       hasAttribute(k) { return attrs.has(k); },
-      addEventListener() {},
+      addEventListener(type, fn) {
+        if (!this._listeners) this._listeners = new Map();
+        const arr = this._listeners.get(type) || [];
+        arr.push(fn);
+        this._listeners.set(type, arr);
+      },
+      dispatch(type, ev) {
+        for (const fn of (this._listeners?.get(type) || [])) fn(ev);
+      },
       removeEventListener() {},
+      getBoundingClientRect() {
+        return { left: 8, right: 80, top: 8, bottom: 36, width: 72, height: 28 };
+      },
       appendChild(c) { c.parentElement = this; this.children.push(c); if (c.id) elementsById.set(c.id, c); return c; },
       insertBefore(c) { c.parentElement = this; this.children.unshift(c); if (c.id) elementsById.set(c.id, c); return c; },
       remove() { if (this.id) elementsById.delete(this.id); },
@@ -3827,7 +3884,7 @@ test('远程裸项目与索引对话支持展开、路径解码、高亮及三�
 });
 
 test('单设备创建、归类、休眠与恢复均使用原生项目 ID，切回本机保留原配置', async () => {
-  const { organizerBody: body, click, select, bar, makeEl, elementsById, saves } = await remoteOrganizerFixture();
+  const { organizerBody: body, click, select, pickMode, bar, makeEl, elementsById, saves } = await remoteOrganizerFixture();
   select('env:rc~peer');
   click(bar, '#ag-po-add-cat-btn');
   const input = makeEl('input');
@@ -3848,10 +3905,10 @@ test('单设备创建、归类、休眠与恢复均使用原生项目 ID，切�
   click(body, 'data-proj-menu', 'rc~peer~proj');
   click(elementsById.get('ag-po-menu'), 'data-act', 'hibernate');
   assert.deepEqual(saves.at(-1).projectOrganizer.hibernatedProjectIds, ['proj']);
-  click(bar, 'data-po-tab', 'hibernated');
+  pickMode('hibernated');
   click(body, 'data-proj-restore', 'rc~peer~proj');
   assert.deepEqual(saves.at(-1).projectOrganizer.hibernatedProjectIds, []);
-  click(bar, 'data-po-tab', 'categories');
+  pickMode('categories');
   for (const save of saves) {
     assert.deepEqual(save.scope, { kind: 'remote', locationId: 'rc~peer', deviceId: 'workstation' });
     assert.doesNotMatch(JSON.stringify(save.projectOrganizer), /rc~|"p1"/);
@@ -4055,11 +4112,11 @@ test('云端迁移分类定义与项目状态，保留本地分类，云端编�
   assert.equal(cloud.projectNames.cloud,'旧云端名称');
   assert.equal(local.categories.length,2);
   assert.doesNotMatch(JSON.stringify(local),/cloud/);
-  f.click(f.bar,'data-po-tab','hibernated');
+  f.pickMode('hibernated');
   f.click(f.organizerBody,'data-proj-restore','cloud');
   assert.equal(f.saves.at(-1).scope.kind,'cloud');
   assert.deepEqual(f.saves.at(-1).projectOrganizer.hibernatedProjectIds,[]);
-  f.click(f.bar,'data-po-tab','categories');
+  f.pickMode('categories');
   f.sandbox.__ag_on_cloud_organizer_sync({categories:[{id:'both',name:'独立分类'}],projectCategory:{cloud:'both'}});
   assert.match(f.organizerBody.innerHTML,/共享.*独立分类.*云端项目/);
   f.click(f.organizerBody,'data-proj-toggle','cloud');
@@ -4067,14 +4124,20 @@ test('云端迁移分类定义与项目状态，保留本地分类，云端编�
   assert.doesNotMatch(JSON.stringify(f.saves.at(-1)),/核心项目/);
 });
 
-test('胶囊保留其他筛选与后台运行状态，单选和原生模式收起大区', async () => {
+test('双下拉单选保留状态小圆点与其他筛选，切换和原生模式收起环境按钮', async () => {
   const f = await remoteOrganizerFixture();
-  const {bar,click,organizerBody:body,choose,storageMap} = f;
-  assert.match(bar.innerHTML,/data-po-env="".*全部.*env:local.*data-state="running".*本地.*env:cloud.*云端.*env:rc~peer.*工作站/);
+  const {bar,click,pickMode,pickEnv,organizerBody:body,choose,storageMap,elementsById} = f;
+  assert.match(bar.innerHTML,/id="ag-po-mode-btn"[^>]*data-po-mode-current="categories".*分类/);
+  assert.match(bar.innerHTML,/id="ag-po-env-btn"[^>]*data-po-env-current="".*data-state="running".*全部/);
   assert.doesNotMatch(body.innerHTML,/data-po-env-kind="cloud"/);
-  click(bar,'data-po-env','env:rc~peer');
+  click(bar,'#ag-po-env-btn');
+  assert.match(elementsById.get('ag-po-menu').innerHTML,/data-po-env="".*全部.*env:local.*本地.*data-state="running".*env:cloud.*云端.*env:rc~peer.*工作站/);
+  click(bar,'#ag-po-env-btn');
+  assert.equal(elementsById.has('ag-po-menu'), false);
+  pickEnv('env:rc~peer');
+  assert.equal(elementsById.has('ag-po-menu'), false);
   assert.deepEqual(JSON.parse(storageMap.get('projectsFilterBy')),['scheduled','plugins','extra','env:rc~peer']);
-  assert.match(bar.innerHTML,/env:local.*data-state="running".*env:rc~peer" aria-pressed="true"/);
+  assert.match(bar.innerHTML,/id="ag-po-env-btn"[^>]*data-po-env-current="env:rc~peer"[^>]*data-filtered="1"[^>]*>.*data-state="running".*工作站/);
   f.mockState.trajectorySummaries.summaries['c-run'].status = 1;
   click(bar,'#ag-po-refresh-btn');
   f.sandbox.__ag_on_project_organizer_data(f.requests.at(-1).reqId, {
@@ -4083,12 +4146,18 @@ test('胶囊保留其他筛选与后台运行状态，单选和原生模式收�
     ]
   });
   await f.flushMicrotasks();
-  assert.match(bar.innerHTML, /env:local" aria-pressed="false"><span class="ag-po-dot" data-state="completed"/);
+  assert.match(bar.innerHTML, /id="ag-po-env-btn"[^>]*>.*<span class="ag-po-dot" data-state="completed"/);
+  click(bar,'#ag-po-env-btn');
+  assert.match(elementsById.get('ag-po-menu').innerHTML, /env:local".*本地.*<span class="ag-po-dot" data-state="completed"/);
+  click(bar,'#ag-po-env-btn');
   assert.doesNotMatch(body.innerHTML,/ag-po-env-section|核心项目/);
   choose('filters','env:local');
-  assert.match(bar.innerHTML,/env:local" aria-pressed="true"/);
-  click(bar,'data-po-tab','native');
-  assert.doesNotMatch(bar.innerHTML,/ag-po-env-chip/);
+  assert.match(bar.innerHTML,/id="ag-po-env-btn"[^>]*data-po-env-current="env:local"[^>]*data-filtered="1".*本地/);
+  pickMode('hibernated');
+  assert.match(bar.innerHTML,/id="ag-po-mode-btn"[^>]*data-po-mode-current="hibernated"[^>]*>.*<span class="ag-po-dot" data-state="completed".*休眠/);
+  pickMode('native');
+  assert.doesNotMatch(bar.innerHTML,/id="ag-po-env-btn"/);
+  assert.match(bar.innerHTML,/id="ag-po-mode-btn"[^>]*data-po-mode-current="native"[^>]*>.*<span class="ag-po-dot" data-state="completed".*原生/);
 });
 
 test('大区折叠跨启动记忆，大区加号锁定云端，顶部选择环境后展开', async () => {
@@ -4122,7 +4191,8 @@ test('全部休眠视图按环境隔离同名项目，恢复后隐藏空区', as
   const f = await createOrganizerMenuFixture({hibernatedProjectIds:['p1']},
     {cloudProjectOrganizer:{hibernatedProjectIds:['cloud']}});
   f.headers.push({type:'header',id:'header-cloud',label:'核心项目'});
-  f.click(f.bar,'data-po-tab','hibernated');
+  f.pickMode('hibernated');
+  assert.match(f.bar.innerHTML,/id="ag-po-mode-btn".*休眠.*ag-po-tab-badge">2</);
   const body = f.organizerBody;
   assert.match(body.innerHTML,/data-po-env-kind="local".*data-proj-restore="p1".*data-po-env-kind="cloud".*data-proj-restore="cloud"/);
   envClick(f,'cloud','data-po-env-toggle');
@@ -4136,11 +4206,12 @@ test('全部休眠视图按环境隔离同名项目，恢复后隐藏空区', as
   assert.equal(body.innerHTML.match(/暂无休眠项目/g)?.length,1);
 });
 
-test('分区吸顶层使用侧栏背景，顶栏单排且胶囊可横向滚动', () => {
+test('分区吸顶层使用侧栏背景，顶栏单排且下拉按钮支持省略号截断', () => {
   const css = fs.readFileSync(path.join(ROOT_DIR,'core/styles/42-project-organizer.css'),'utf8');
   assert.match(css,/#ag-project-organizer-bar\s*\{[^}]*flex-wrap: nowrap/);
   assert.match(css,/\.ag-po-env-header\s*\{[^}]*position: sticky;[^}]*top: 0;[^}]*background: var\(--ag-po-bg\)/);
-  assert.match(css,/\.ag-po-env-chips\s*\{[^}]*overflow-x: auto/);
+  assert.match(css,/\.ag-po-select-label\s*\{[^}]*text-overflow: ellipsis/);
+  assert.match(css,/#ag-po-menu,\s*#ag-po-submenu\s*\{[^}]*position: fixed/);
 });
 
 test('分类卡云端已有内容时保留独立配置，环境顶部可指定远程或本地', async () => {
@@ -4175,10 +4246,10 @@ test('单环境精简显示，云端项目出现后同名分类只在目标大�
   const f = await createOrganizerMenuFixture();
   f.core.projectManagementService.cloudEnabledProvider.getState = () => false;
   f.mockStorage.store('projectsFilterBy','["scheduled","plugins"]');
-  assert.doesNotMatch(f.bar.innerHTML,/ag-po-env-chip/);
+  assert.doesNotMatch(f.bar.innerHTML,/id="ag-po-env-btn"/);
   f.headers.push({type:'header',id:'header-cloud',label:'云端项目'});
   f.sandbox.__ag_on_cloud_organizer_sync({categories:[{id:'cat_dev',name:'云业务'}]});
-  assert.match(f.bar.innerHTML,/env:cloud/);
+  assert.match(f.bar.innerHTML,/id="ag-po-env-btn"/);
   f.click(f.organizerBody,'data-proj-menu','cloud');
   const menu = f.elementsById.get('ag-po-menu');
   assert.match(menu.innerHTML,/云业务/);
@@ -4191,7 +4262,7 @@ test('单环境精简显示，云端项目出现后同名分类只在目标大�
   assert.equal(f.saves.at(-1).scope.kind,'cloud');
   assert.deepEqual(f.saves.at(-1).projectOrganizer.projectCategory,{cloud:'cat_dev'});
   envClick(f,'cloud','data-po-env-toggle');
-  f.click(f.bar,'data-po-env','env:cloud');
+  f.pickEnv('env:cloud');
   assert.match(f.organizerBody.innerHTML,/云业务.*云端项目/);
   assert.doesNotMatch(f.organizerBody.innerHTML,/ag-po-env-section/);
 });
