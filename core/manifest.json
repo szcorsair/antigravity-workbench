@@ -5,8 +5,8 @@
   "fullMetricsNodeVersion": "22.13.0",
   "files": {
     "daemon.mjs": {
-      "sha256": "1b2ff8f8b88c7e25d8dca7b42f2ddbcaf763089677869a1b0c5f371f1a6b4a6b",
-      "bytes": 8300
+      "sha256": "119aa8416f543cc39139aa6754d9b9edd437fd6e2a014845cae8636ab030a86b",
+      "bytes": 8427
     },
     "daemon/cdp-bridge.mjs": {
       "sha256": "cfc8c90f617963dd32d434258832d8dbd564ca43353c129ab13e9137a9e49d93",
@@ -16,13 +16,17 @@
       "sha256": "8cc26a2c519a329245c2fa3744dbd99b0807c171196ae76c7f7cb349e9788b3b",
       "bytes": 17736
     },
+    "daemon/family-chat-scanner.mjs": {
+      "sha256": "a4603963d940fd6a603f7de66aeff57a5bb14b5879035ab4380fecb4633bf3a9",
+      "bytes": 22099
+    },
     "daemon/family-cli-agent.mjs": {
-      "sha256": "4795a539e0a66fbcd85b32da9c3f2c5d6dd50d587eeb5ea62b32a471bbb6f567",
-      "bytes": 2477
+      "sha256": "5bb333051e1e12497d01b492a9c700286ff1aeb1e38a0a1bd889fc647bdb5faa",
+      "bytes": 2666
     },
     "daemon/family-reporter.mjs": {
-      "sha256": "acd7df16810b390855964842a71ad15085898401e6985cb272cf12eab67ca3c7",
-      "bytes": 15060
+      "sha256": "d95a9239d2ff4896dca8373c95111fe3ec17cb509a733d952c547302057fb824",
+      "bytes": 18263
     },
     "daemon/family-scanner.mjs": {
       "sha256": "4d89e10dce1968b6e444ee7807d663f3befc031941a51f75ac7af86b5c0c0b31",
@@ -41,8 +45,8 @@
       "bytes": 73832
     },
     "daemon/protobuf.mjs": {
-      "sha256": "4ae054110508d05f76da2832dd3dc5d77ba1e1cc78a18a3a9ec898079e8ba864",
-      "bytes": 8784
+      "sha256": "878b9d86e612852e00f8b0fbbcacc307f4f2471d03e7a6ba94d4e3c76a4c6db9",
+      "bytes": 9026
     },
     "daemon/quota-client.mjs": {
       "sha256": "394ce33ae2f0b894c7ebcd72c9529b488a4a94211a750d4aaf228e1e73e9d55d",
@@ -65,8 +69,8 @@
       "bytes": 94193
     },
     "family-config.json": {
-      "sha256": "f9f3d327054fb83afc7071a78168f180fe41683d9974681667e2c9f232414be5",
-      "bytes": 208
+      "sha256": "f56689c0fbf78bdd4f753ff570c1573754a5c044b2e1f38fc0e3cb63838bee5d",
+      "bytes": 365
     },
     "i18n.json": {
       "sha256": "e02c0dd1fe3faac59dddd09d98908c57601658c3ee58a625002b789cdcf429a8",

@@ -12,6 +12,8 @@ const MAX_LIMIT_KEYS = rules.限流键数上限;
 const windowMs = rules.限流窗口分钟 * 60000;
 const sha = value => createHash('sha256').update(value).digest();
 const sources = ['desktop','ide','cli'];
+const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const dataImagePattern = /data:image\/([a-z0-9.+-]+);base64,([A-Za-z0-9+/=\s]{16,})/gi;
 const identifier = s => typeof s === 'string' && /^[a-zA-Z0-9_.:-]{1,128}$/.test(s);
 const string = s => typeof s === 'string' && s.trim() && s.length <= 256;
 const email = s => string(s) && /^[^@\s]+@[^@\s]+$/.test(s) ? s.trim().toLowerCase() : null;
@@ -111,6 +113,9 @@ function authenticateDevice(db,req,b,now,limit,route) {
   if (route === 'organizer') {
     limit('org:'+id,now,rules.单设备分类卡同步次数 ?? 180);
     only(b,['email','ownConfig','ownUpdatedAtMs','ownProjectIds','writes']);
+  } else if (route === 'chat') {
+    limit('chat:'+id,now,rules.单设备聊天同步次数 ?? 600);
+    only(b,['email','conversations','messages']);
   } else {
     limit('device:'+id,now,rules.单设备上报次数);
     only(b,['email',route === 'quota' ? 'snapshots' : 'buckets']);
@@ -215,6 +220,130 @@ function syncOrganizers(db,req,b,ip,country,now,limit) {
     }
     return {ok:true,status:'approved',selfDeviceId:id,self,peers};
   });
+}
+
+function cleanChatAttachment(raw) {
+  only(raw,['kind','name','mime','ref']);
+  check(['file','image'].includes(raw.kind) && typeof raw.name === 'string' && raw.name.trim().length > 0 && raw.name.length <= 256);
+  const item = {kind:raw.kind,name:raw.name.trim()};
+  if (raw.mime !== undefined) {
+    check(typeof raw.mime === 'string' && raw.mime.length <= 128 && !/[\r\n]/.test(raw.mime));
+    if (raw.mime.trim()) item.mime = raw.mime.trim();
+  }
+  if (raw.ref !== undefined) {
+    check(typeof raw.ref === 'string' && raw.ref.length <= 256 && !/^data:/i.test(raw.ref.trim()) && !/[\r\n]/.test(raw.ref));
+    if (raw.ref.trim()) item.ref = raw.ref.trim();
+  }
+  return item;
+}
+
+function sanitizeChatMessage(raw, now, maxChars, maxAttachments) {
+  only(raw,['source','conversationId','stepIdx','role','createdAtMs','content','contentTruncated','originalChars','attachments','model']);
+  const futureLimit = now + rules.允许未来观测分钟 * 60000;
+  check(sources.includes(raw.source)
+    && typeof raw.conversationId === 'string' && uuidPattern.test(raw.conversationId)
+    && count(raw.stepIdx)
+    && ['user','assistant'].includes(raw.role)
+    && count(raw.createdAtMs) && raw.createdAtMs > 0 && raw.createdAtMs <= futureLimit
+    && typeof raw.content === 'string' && raw.content.length <= maxChars
+    && (raw.contentTruncated === undefined || bool(raw.contentTruncated))
+    && (raw.originalChars === undefined || count(raw.originalChars))
+    && (raw.attachments === undefined || (Array.isArray(raw.attachments) && raw.attachments.length <= maxAttachments))
+    && (raw.model === undefined || (typeof raw.model === 'string' && raw.model.length <= 128)));
+  const attachments = (raw.attachments ?? []).map(cleanChatAttachment);
+  const seen = new Set(attachments.map(a => `${a.kind}:${a.ref ?? a.name}`));
+  // 服务端二次兜底剥离任何残余 base64 图片数据，确保库内只留图片标识。
+  const content = raw.content.replace(dataImagePattern, (_all, subType, payload) => {
+    const hash8 = createHash('sha256').update(payload.replace(/\s+/g,'')).digest('hex').slice(0,8);
+    const id = 'inline-' + hash8;
+    const key = 'image:' + id;
+    if (!seen.has(key) && attachments.length < maxAttachments) {
+      seen.add(key);
+      attachments.push({kind:'image',name:id,mime:'image/'+String(subType).toLowerCase(),ref:id});
+    }
+    return `[图片:${id}]`;
+  });
+  return {
+    source: raw.source,
+    conversationId: raw.conversationId,
+    stepIdx: raw.stepIdx,
+    role: raw.role,
+    createdAtMs: raw.createdAtMs,
+    content,
+    contentTruncated: raw.contentTruncated ? 1 : 0,
+    originalChars: raw.originalChars ?? content.length,
+    attachmentsJson: JSON.stringify(attachments),
+    model: (raw.model ?? '').trim()
+  };
+}
+
+function syncChat(db,req,b,ip,country,now,limit) {
+  const d = authenticateDevice(db,req,b,now,limit,'chat');
+  const id = d.device_id;
+  const maxMsgs = rules.聊天单批消息上限 ?? 200;
+  const maxChars = rules.聊天单条正文上限字数 ?? 30000;
+  const maxAttachments = rules.聊天单条附件上限 ?? 32;
+  const futureLimit = now + rules.允许未来观测分钟 * 60000;
+  const conversations = b.conversations ?? [];
+  const messages = b.messages ?? [];
+  check(Array.isArray(conversations) && conversations.length <= maxMsgs
+    && Array.isArray(messages) && messages.length <= maxMsgs);
+  const cleanConvs = conversations.map(c => {
+    only(c,['source','conversationId','workspaceName','createdAtMs','updatedAtMs']);
+    check(sources.includes(c.source)
+      && typeof c.conversationId === 'string' && uuidPattern.test(c.conversationId)
+      && (c.workspaceName === undefined || (typeof c.workspaceName === 'string' && c.workspaceName.length <= 128))
+      && (c.createdAtMs === undefined || (count(c.createdAtMs) && c.createdAtMs <= futureLimit))
+      && (c.updatedAtMs === undefined || (count(c.updatedAtMs) && c.updatedAtMs <= futureLimit)));
+    return {
+      source: c.source,
+      conversationId: c.conversationId,
+      workspaceName: (c.workspaceName ?? '').trim(),
+      createdAtMs: c.createdAtMs ?? 0,
+      updatedAtMs: c.updatedAtMs ?? 0
+    };
+  });
+  const cleanMsgs = messages.map(m => sanitizeChatMessage(m,now,maxChars,maxAttachments));
+  transaction(db,() => {
+    const upsertConv = db.prepare(`INSERT INTO chat_conversations
+      (device_id,source,conversation_id,member_id,workspace_name,created_at_ms,updated_at_ms)
+      VALUES(?,?,?,?,?,?,?)
+      ON CONFLICT(device_id,source,conversation_id) DO UPDATE SET
+      member_id=excluded.member_id,
+      workspace_name=CASE WHEN excluded.workspace_name<>'' THEN excluded.workspace_name ELSE chat_conversations.workspace_name END,
+      created_at_ms=CASE WHEN chat_conversations.created_at_ms=0 THEN excluded.created_at_ms
+        WHEN excluded.created_at_ms=0 THEN chat_conversations.created_at_ms
+        ELSE MIN(chat_conversations.created_at_ms,excluded.created_at_ms) END,
+      updated_at_ms=MAX(chat_conversations.updated_at_ms,excluded.updated_at_ms)`);
+    const upsertMsg = db.prepare(`INSERT INTO chat_messages
+      (device_id,source,conversation_id,step_idx,role,created_at_ms,content,content_truncated,original_chars,attachments_json,model,received_at_ms)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+      ON CONFLICT(device_id,source,conversation_id,step_idx) DO UPDATE SET
+      role=excluded.role,
+      created_at_ms=excluded.created_at_ms,
+      content=excluded.content,
+      content_truncated=excluded.content_truncated,
+      original_chars=excluded.original_chars,
+      attachments_json=excluded.attachments_json,
+      model=CASE WHEN excluded.model<>'' THEN excluded.model ELSE chat_messages.model END,
+      received_at_ms=excluded.received_at_ms`);
+    const convSeen = new Set();
+    for (const c of cleanConvs) {
+      upsertConv.run(id,c.source,c.conversationId,d.member_id,c.workspaceName,c.createdAtMs,c.updatedAtMs);
+      convSeen.add(c.source+':'+c.conversationId);
+    }
+    for (const m of cleanMsgs) {
+      const key = m.source+':'+m.conversationId;
+      if (!convSeen.has(key)) {
+        upsertConv.run(id,m.source,m.conversationId,d.member_id,'',m.createdAtMs,m.createdAtMs);
+        convSeen.add(key);
+      }
+      upsertMsg.run(id,m.source,m.conversationId,m.stepIdx,m.role,m.createdAtMs,m.content,
+        m.contentTruncated,m.originalChars,m.attachmentsJson,m.model,now);
+    }
+    db.prepare('UPDATE devices SET last_seen_ms=?,last_ip=?,ip_country=? WHERE device_id=?').run(now,ip,country,id);
+  });
+  return {...minimal(d),accepted:cleanMsgs.length,chatSync:true};
 }
 
 function stripTrailingEffort(model) {
@@ -357,6 +486,7 @@ function manage(db,method,path,b,now,url) {
   db.prepare('UPDATE devices SET member_id=?,email=?,display_label=?,is_family_dedicated=?,can_report_quota=? WHERE device_id=?')
     .run(memberId,member.email,displayLabel,+isFamilyDedicated,+canReportQuota,id);
   db.prepare('UPDATE device_organizers SET member_id=? WHERE device_id=?').run(memberId,id);
+  db.prepare('UPDATE chat_conversations SET member_id=? WHERE device_id=?').run(memberId,id);
   return ok;
 }
 
@@ -408,7 +538,7 @@ export function createFamilyServer(config, db, options = {}) {
         ? rawCountry.toUpperCase() : null;
       if (method === 'GET' && path === '/api/health') return send(200,{ok:true});
       if (!admin) {
-        if (method !== 'POST' || !['/api/enroll','/api/report','/api/quota','/api/organizer/sync'].includes(path)) fail(404,'not_found');
+        if (method !== 'POST' || !['/api/enroll','/api/report','/api/quota','/api/organizer/sync','/api/chat/sync'].includes(path)) fail(404,'not_found');
         if (path === '/api/enroll') {
           limit('ip:'+ip,Date.now(),rules.单IP登记次数);
           const body = await readJson(req);
@@ -417,6 +547,8 @@ export function createFamilyServer(config, db, options = {}) {
         }
         if (path === '/api/organizer/sync')
           return send(200,syncOrganizers(db,req,await readJson(req),ip,country,Date.now(),limit));
+        if (path === '/api/chat/sync')
+          return send(200,syncChat(db,req,await readJson(req),ip,country,Date.now(),limit));
         return send(200,report(db,req,await readJson(req),path === '/api/quota',ip,country,Date.now(),limit));
       }
       const identity = await verifier.verifyRequest(req);

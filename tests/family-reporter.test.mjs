@@ -10,6 +10,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { applyStagedWorkspaceSync, copyUserTemplates } from '../core/installer/github-sync.mjs';
 import { buildManifest } from '../core/installer/manifest.mjs';
 import { createFamilyScanner } from '../core/daemon/family-scanner.mjs';
+import { createFamilyChatScanner } from '../core/daemon/family-chat-scanner.mjs';
 import { createFamilyReporter, validateReportUrl } from '../core/daemon/family-reporter.mjs';
 import { createQuotaClient } from '../core/daemon/quota-client.mjs';
 
@@ -545,4 +546,185 @@ test('缺少 backfilledDays 的老设备先补档次，再按扩大后的初始�
   assert.equal(JSON.parse(fs.readFileSync(opts.deviceFile)).backfilledDays,90);
   await reporter.tick();
   assert.deepEqual(windows,[3,30,90,3]);
+});
+
+function chatDb(dir, id, steps, { parent, parentCutoff = 2, workspaceUri = 'file:///Users/alice/Dev/%E9%A1%B9%E7%9B%AE%E7%94%B2' } = {}) {
+  const file = path.join(dir, id + '.db');
+  const db = new DatabaseSync(file);
+  db.exec(`CREATE TABLE steps(idx INTEGER, step_type INTEGER, metadata BLOB, step_payload BLOB);
+    CREATE TABLE gen_metadata(idx INTEGER, data BLOB);
+    CREATE TABLE parent_references(data BLOB);
+    CREATE TABLE trajectory_metadata_blob(data BLOB)`);
+  db.prepare('INSERT INTO trajectory_metadata_blob VALUES (?)').run(
+    Buffer.concat([field(2, field(1, Math.floor(now / 1000))), field(7, workspaceUri)])
+  );
+  if (parent) {
+    db.prepare('INSERT INTO parent_references VALUES (?)').run(Buffer.concat([field(6, parent), field(2, parentCutoff)]));
+  }
+  for (const s of steps) {
+    const meta = s.ms ? field(1, field(1, Math.floor(s.ms / 1000))) : null;
+    db.prepare('INSERT INTO steps VALUES (?,?,?,?)').run(s.idx, s.type, meta, s.payload);
+    if (s.model) {
+      const chat = Buffer.concat([field(19, s.model)]);
+      db.prepare('INSERT INTO gen_metadata VALUES (?,?)').run(s.idx, Buffer.concat([field(1, chat), field(2, s.idx)]));
+    }
+  }
+  db.close();
+  return file;
+}
+
+test('聊天扫描：大文件仅存文件名、图片仅存标识、去思考、去分叉、截断超长文且缓存不存原文', async t => {
+  const opts = temp(t);
+  const stateFile = path.join(opts.dir, 'chat-state.json');
+  const [desktop, cli] = [opts.sources[0].dir, opts.sources[2].dir];
+  const parentId = randomUUID();
+  const childId = randomUUID();
+  const hugeBinary = Buffer.alloc(4096, 0xab);
+  const fakeB64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8b0AAAAASUVORK5CYII=';
+
+  const userPayload = (text, extras = []) => field(19, Buffer.concat([field(2, text), ...extras]));
+  const assistantPayload = (reply, thought = 'INTERNAL_THOUGHT_SKIP') => field(20, Buffer.concat([
+    ...(reply ? [field(1, reply)] : []),
+    field(3, thought),
+    field(7, field(2, 'run_command'))
+  ]));
+
+  const mediaXlsx = field(9, Buffer.concat([
+    field(1, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'),
+    field(4, '2026报表.xlsx'),
+    field(5, '/Users/alice/Downloads/media_001.xlsx'),
+    field(6, hugeBinary)
+  ]));
+  const mediaPng = field(9, Buffer.concat([
+    field(1, 'image/png'),
+    field(4, '截屏1.png'),
+    field(5, '/Users/alice/.gemini/antigravity/brain/abc/media_img_99.png'),
+    field(6, hugeBinary)
+  ]));
+  const refFile = field(7, field(1, 'file:///Users/alice/docs/%E9%9C%80%E6%B1%82.pdf'));
+  const toolGenImgPayload = field(140, Buffer.concat([
+    field(1, 'image-generator'),
+    field(2, 'saved to /Users/alice/.gemini/antigravity/brain/abc/nano_out_01.webp')
+  ]));
+
+  chatDb(desktop, parentId, [
+    { idx: 0, type: 14, ms: now - 50000, payload: userPayload('父会话问题', [mediaXlsx, mediaPng, refFile]) },
+    { idx: 1, type: 15, ms: now - 45000, payload: assistantPayload(''), model: 'gemini-4-neon-high' }, // 纯工具调用无回复应跳过
+    { idx: 2, type: 132, ms: now - 44000, payload: toolGenImgPayload },
+    { idx: 3, type: 15, ms: now - 40000, payload: assistantPayload(
+      '看这张图 ![结果](/Users/alice/secret/dir/chart.png) 和 <img src="/Users/alice/a/b/preview.jpg"> 及 data:image/png;base64,' + fakeB64
+    ), model: 'gemini-4-neon-high' },
+    { idx: 4, type: 14, ms: now - 30000, payload: userPayload('个人号期间不该传') },
+    { idx: 5, type: 14, ms: now - 10000, payload: userPayload('长'.repeat(500)) }
+  ]);
+  chatDb(cli, childId, [
+    { idx: 0, type: 14, ms: now - 50000, payload: userPayload('重复父历史不应再传') },
+    { idx: 3, type: 14, ms: now - 5000, payload: userPayload('分叉后的新问题') }
+  ], { parent: parentId, parentCutoff: 2 });
+
+  const scanner = createFamilyChatScanner({ sources: opts.sources, stateFile });
+  const first = await scanner.collectBatches({
+    excludeRanges: [[now - 35000, now - 25000]],
+    maxContentChars: 120
+  });
+  assert.equal(first.hasMore, false);
+  assert.equal(first.batches.length, 1);
+  const batch = first.batches[0];
+  assert.equal(batch.conversations.find(c => c.conversationId === parentId).workspaceName, '项目甲');
+  assert.doesNotMatch(JSON.stringify(batch), /Users\/alice|INTERNAL_THOUGHT_SKIP|base64,|重复父历史|个人号期间/);
+
+  const parentMsgs = batch.messages.filter(m => m.conversationId === parentId);
+  assert.deepEqual(parentMsgs.map(m => [m.stepIdx, m.role]), [[0, 'user'], [3, 'assistant'], [5, 'user']]);
+  assert.deepEqual(parentMsgs[0].attachments, [
+    { kind: 'file', name: '2026报表.xlsx', mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' },
+    { kind: 'image', name: '截屏1.png', mime: 'image/png', ref: 'media_img_99.png' },
+    { kind: 'file', name: '需求.pdf' }
+  ]);
+  assert.equal(parentMsgs[1].model, 'gemini-4-neon-high');
+  assert.ok(parentMsgs[1].content.includes('![结果]([图片:chart.png])'));
+  assert.ok(parentMsgs[1].content.includes('[图片:preview.jpg]'));
+  assert.match(parentMsgs[1].content, /\[图片:inline-[0-9a-f]{8}\]/);
+  assert.deepEqual(parentMsgs[1].attachments.map(a => a.name).sort(),
+    ['chart.png', 'nano_out_01.webp', 'preview.jpg', parentMsgs[1].attachments.find(a => a.name.startsWith('inline-')).name].sort());
+  assert.equal(parentMsgs[2].content.length, 120);
+  assert.equal(parentMsgs[2].contentTruncated, true);
+  assert.equal(parentMsgs[2].originalChars, 500);
+
+  const childMsgs = batch.messages.filter(m => m.conversationId === childId);
+  assert.deepEqual(childMsgs.map(m => [m.stepIdx, m.content]), [[3, '分叉后的新问题']]);
+
+  scanner.markBatchUploaded(batch);
+  assert.equal(fs.statSync(stateFile).mode & 0o777, 0o600);
+  assert.doesNotMatch(fs.readFileSync(stateFile, 'utf8'), /父会话问题|分叉后的新问题|看这张图/);
+
+  // 无变更再次扫描返回空
+  const second = await scanner.collectBatches({ excludeRanges: [[now - 35000, now - 25000]], maxContentChars: 120 });
+  assert.equal(second.batches.length, 0);
+
+  // 追加新消息后只增量返回新消息
+  const db = new DatabaseSync(path.join(cli, childId + '.db'));
+  db.prepare('INSERT INTO steps VALUES (?,?,?,?)').run(
+    4, 15, field(1, field(1, Math.floor((now - 1000) / 1000))), assistantPayload('新增的增量回答')
+  );
+  db.close();
+  const third = await scanner.collectBatches({ maxContentChars: 120 });
+  assert.equal(third.batches.length, 1);
+  assert.deepEqual(third.batches[0].messages.map(m => [m.stepIdx, m.content]), [[4, '新增的增量回答']]);
+});
+
+test('上报器聊天断点续传、旧服务端 404 静默降级与切账号暂停', async t => {
+  const opts = temp(t);
+  const stateFile = path.join(opts.dir, 'chat-state.json');
+  const convId = randomUUID();
+  const u = txt => field(19, field(2, txt));
+  chatDb(opts.sources[0].dir, convId, [
+    { idx: 0, type: 14, ms: now - 3000, payload: u('消息一') },
+    { idx: 1, type: 14, ms: now - 2000, payload: u('消息二') },
+    { idx: 2, type: 14, ms: now - 1000, payload: u('消息三') }
+  ]);
+  fs.mkdirSync(path.dirname(opts.deviceFile), { recursive: true });
+  fs.writeFileSync(opts.deviceFile, JSON.stringify({
+    deviceId: 'mac', deviceSecret: randomUUID(), boundEmail: email, status: 'approved', bindMode: 'shared_device'
+  }));
+
+  let chatCalls = 0;
+  let mode = 'partial_fail';
+  const { requests, env } = await mock(t, url => {
+    if (url === '/api/report') return [200, { status: 'approved', tierReplace: true }];
+    if (url === '/api/chat/sync') {
+      chatCalls++;
+      if (mode === 'old_server') return [404, { ok: false, error: 'not_found' }];
+      if (mode === 'partial_fail' && chatCalls === 2) return [500, { ok: false }];
+      return [200, { ok: true, status: 'approved', accepted: 1, chatSync: true }];
+    }
+    return [200, { status: 'approved' }];
+  });
+
+  const chatScanner = createFamilyChatScanner({ sources: opts.sources, stateFile });
+  const reporter = createFamilyReporter({
+    deviceFile: opts.deviceFile,
+    env,
+    log: () => {},
+    config: { chatBatchMaxMessages: 1, chatMaxBatchesPerTick: 2 },
+    quotaClient: { getUserEmail: async () => email },
+    scanner: { scan: async () => [sample], sources: ['desktop'] },
+    chatScanner
+  });
+
+  // 第一轮：第 1 批成功落盘，第 2 批 500 失败但不影响整体状态
+  assert.equal((await reporter.tick()).status, 'approved');
+  const sent1 = requests.filter(r => r.url === '/api/chat/sync').map(r => r.body.messages[0].content);
+  assert.deepEqual(sent1, ['消息一', '消息二']);
+
+  // 第二轮恢复正常：只续传未成功的 消息二、消息三（绝不重传消息一）
+  mode = 'ok';
+  assert.equal((await reporter.tick()).status, 'approved');
+  const sent2 = requests.filter(r => r.url === '/api/chat/sync').slice(2).map(r => r.body.messages[0].content);
+  assert.deepEqual(sent2, ['消息二', '消息三']);
+
+  // 旧服务端 404 时静默降级不报错
+  mode = 'old_server';
+  const conv2 = randomUUID();
+  chatDb(opts.sources[0].dir, conv2, [{ idx: 0, type: 14, ms: now, payload: u('待旧服务端跳过') }]);
+  assert.equal((await reporter.tick()).status, 'approved');
 });

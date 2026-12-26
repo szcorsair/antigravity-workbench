@@ -4,6 +4,7 @@ import { parseArgs } from 'node:util';
 import { DatabaseSync } from 'node:sqlite';
 import { createQuotaClient } from './quota-client.mjs';
 import { createFamilyScanner, defaultSources } from './family-scanner.mjs';
+import { createFamilyChatScanner } from './family-chat-scanner.mjs';
 import { createFamilyReporter, validateReportUrl } from './family-reporter.mjs';
 
 function parseSources(list) {
@@ -34,8 +35,9 @@ async function main() {
     throw new Error('Invalid interval');
   const sources = parseSources(values.sources ?? config.sources);
   const scanner = createFamilyScanner({ DatabaseSync, sources, cacheFile: config.cacheFile });
+  const chatScanner = createFamilyChatScanner({ DatabaseSync, sources, stateFile: config.chatStateFile });
   const quotaClient = createQuotaClient();
-  const reporter = createFamilyReporter({ quotaClient, scanner, env, config, intervalSec,
+  const reporter = createFamilyReporter({ quotaClient, scanner, chatScanner, env, config, intervalSec,
     deviceFile: values.state ?? config.deviceFile, allowStaticEmailFallback: true });
   function shutdown() {
     reporter.stop();

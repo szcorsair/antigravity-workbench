@@ -100,7 +100,8 @@ const familyMod = cliOpts.runOnce ? null : await loadOptionalModule('daemon/fami
 const familyReporter = DatabaseSync && familyMod?.createFamilyReporter?.({
   DatabaseSync, quotaClient,
   deviceFile: path.resolve(__dirname, '../user/family-device.json'),
-  cacheFile: path.join(os.homedir(), '.gemini', 'antigravity', 'cache', 'workbench-theme', 'family-scan-cache.json')
+  cacheFile: path.join(os.homedir(), '.gemini', 'antigravity', 'cache', 'workbench-theme', 'family-scan-cache.json'),
+  chatStateFile: path.join(os.homedir(), '.gemini', 'antigravity', 'cache', 'workbench-theme', 'family-chat-sync-state.json')
 });
 
 let activePidLock = null;

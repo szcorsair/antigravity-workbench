@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { createFamilyScanner, defaultSources, validBucket, writePrivateJson } from './family-scanner.mjs';
+import { createFamilyChatScanner } from './family-chat-scanner.mjs';
 
 const defaults = JSON.parse(fs.readFileSync(new URL('../family-config.json', import.meta.url), 'utf8'));
 const defaultDevice = fileURLToPath(new URL('../../user/family-device.json', import.meta.url));
@@ -78,19 +79,31 @@ function* reportBatches(buckets) {
 }
 
 export function createFamilyReporter({
-  DatabaseSync, quotaClient, deviceFile = defaultDevice, cacheFile, sources = defaultSources,
-  scanner = createFamilyScanner({ DatabaseSync, cacheFile, sources }),
+  DatabaseSync, quotaClient, deviceFile = defaultDevice, cacheFile, chatStateFile, sources = defaultSources,
+  scanner, chatScanner,
   env = process.env, config = {}, allowStaticEmailFallback = false, intervalSec,
   log = console.log
 } = {}) {
+  const activeScanner = scanner ?? createFamilyScanner({ DatabaseSync, cacheFile, sources });
+  const resolvedChatStateFile = chatStateFile !== undefined
+    ? chatStateFile
+    : cacheFile
+    ? path.join(path.dirname(cacheFile), 'family-chat-sync-state.json')
+    : undefined;
+  const activeChatScanner = chatScanner !== undefined
+    ? chatScanner
+    : scanner === undefined
+    ? createFamilyChatScanner({ DatabaseSync, sources, stateFile: resolvedChatStateFile })
+    : null;
   const settings = { ...defaults, ...config };
-  const sourceNames = scanner.sources ?? sources.map(s => s.source);
+  const sourceNames = activeScanner.sources ?? sources.map(s => s.source);
   if (!sourceNames.every(name => defaultSources.some(s => s.source === name))) throw new Error('Invalid family source');
   let state = {};
   let timer, pending, controller;
   let running = false;
   let paused = false;
   let failed = false;
+  let chatHasMore = false;
 
   function getStatus() {
     return { status: failed ? 'error' : paused ? 'paused' : state.status ?? 'idle',
@@ -212,7 +225,7 @@ export function createFamilyReporter({
     const now = Date.now();
     async function upload(windowDays, probe = false) {
       const sinceMs = Math.ceil((now - windowDays * 24 * hour) / hour) * hour;
-      const buckets = await scanner.scan({ sinceMs, excludeRanges: state.excludeRanges ?? [], signal });
+      const buckets = await activeScanner.scan({ sinceMs, excludeRanges: state.excludeRanges ?? [], signal });
       signal.throwIfAborted();
       if (!buckets.every(validBucket)) throw new Error('Invalid family bucket');
       if (!buckets.length && probe) return post('report', { email, buckets: [] });
@@ -230,6 +243,66 @@ export function createFamilyReporter({
     }
     save({ lastSyncMs: Date.now(), ...(pendingTier && tierReplace ? { tierBackfillVersion: 1 } : {}),
       ...(needBackfill ? { backfilledDays: days } : {}) });
+
+    chatHasMore = false;
+    if (activeChatScanner && state.status === 'approved') {
+      try {
+        const collected = await activeChatScanner.collectBatches({
+          excludeRanges: state.excludeRanges ?? [],
+          maxBatches: settings.chatMaxBatchesPerTick ?? 8,
+          maxMessagesPerBatch: settings.chatBatchMaxMessages ?? 100,
+          maxBatchBytes: settings.chatBatchMaxBytes ?? 160000,
+          maxContentChars: settings.chatMaxContentChars ?? 30000,
+          signal
+        });
+        signal.throwIfAborted();
+        let remaining = Boolean(collected.hasMore);
+        for (let idx = 0; idx < collected.batches.length; idx++) {
+          const batch = collected.batches[idx];
+          const response = await fetch(url + '/api/chat/sync', {
+            method: 'POST',
+            redirect: 'error',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Device-Id': state.deviceId,
+              Authorization: 'Bearer ' + state.deviceSecret
+            },
+            body: JSON.stringify({
+              email,
+              conversations: batch.conversations,
+              messages: batch.messages
+            }),
+            signal: AbortSignal.any([signal, AbortSignal.timeout(settings.requestTimeoutMs)])
+          });
+          if (response.status === 404) {
+            // 旧版服务端尚未支持聊天归档，静默跳过不影响常规用量同步。
+            remaining = false;
+            break;
+          }
+          if (response.status === 429) {
+            remaining = true;
+            break;
+          }
+          const data = response.status === 204 ? {} : await response.json().catch(() => ({}));
+          if (response.status === 403) {
+            const reason = data.error ?? data.status ?? data.code;
+            if (reason === 'account_mismatch') pauseMismatch();
+            else if (blocked(reason)) save({ status: reason, retryAtMs: Date.now() + hour / 2 });
+            remaining = false;
+            break;
+          }
+          if (!response.ok || data.ok === false) {
+            remaining = true;
+            break;
+          }
+          activeChatScanner.markBatchUploaded(batch);
+        }
+        chatHasMore = remaining;
+      } catch (err) {
+        if (err?.name === 'AbortError') throw err;
+        log('[family] 聊天归档跳过 ' + (err?.name || 'Error'));
+      }
+    }
   }
 
   async function syncOrganizers({ ownConfig, ownUpdatedAtMs, ownProjectIds, pendingWrites = [], force = false } = {}) {
@@ -294,9 +367,14 @@ export function createFamilyReporter({
   async function loop() {
     await tick();
     if (!running) return;
-    const seconds = intervalSec ?? state.syncIntervalSec ?? settings.defaultSyncIntervalSec;
-    const delay = (Number.isSafeInteger(seconds) && seconds > 0 && seconds <= 2147483
-      ? seconds : defaults.defaultSyncIntervalSec) * 1000;
+    const baseSeconds = intervalSec ?? state.syncIntervalSec ?? settings.defaultSyncIntervalSec;
+    const validBase = Number.isSafeInteger(baseSeconds) && baseSeconds > 0 && baseSeconds <= 2147483
+      ? baseSeconds : defaults.defaultSyncIntervalSec;
+    const backfillSec = settings.chatBackfillIntervalSec ?? 15;
+    const seconds = chatHasMore && !paused && !failed && state.status === 'approved'
+      ? Math.min(validBase, backfillSec)
+      : validBase;
+    const delay = seconds * 1000;
     timer = setTimeout(loop, Math.max(delay, (state.retryAtMs ?? 0) - Date.now()));
   }
   function start() {

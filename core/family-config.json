@@ -4,5 +4,10 @@
   "initialLookbackDays": 180,
   "tierBackfillDays": 30,
   "incrementalLookbackDays": 3,
-  "requestTimeoutMs": 10000
+  "requestTimeoutMs": 10000,
+  "chatBatchMaxBytes": 160000,
+  "chatBatchMaxMessages": 100,
+  "chatMaxBatchesPerTick": 8,
+  "chatBackfillIntervalSec": 15,
+  "chatMaxContentChars": 30000
 }

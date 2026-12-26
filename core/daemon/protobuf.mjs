@@ -1,9 +1,10 @@
 /**
  * core/daemon/protobuf.mjs — Zero-Dependency Wire Protobuf & Step Metadata Parser
  */
-export function parseProto(buf) {
+export function parseProtoEntries(buf) {
   let i = 0;
-  const out = new Map();
+  const out = [];
+  if (!buf || typeof buf.length !== 'number') return out;
   while (i < buf.length) {
     let tag = 0;
     let shift = 0;
@@ -25,7 +26,7 @@ export function parseProto(buf) {
         if (!(b & 0x80)) break;
         s += 7;
       }
-      out.set(fn, val);
+      out.push([fn, wt, val]);
     } else if (wt === 2) {
       let len = 0;
       let s = 0;
@@ -36,19 +37,27 @@ export function parseProto(buf) {
         s += 7;
       }
       if (len < 0 || i + len > buf.length) break;
-      out.set(fn, buf.subarray(i, i + len));
+      out.push([fn, wt, buf.subarray(i, i + len)]);
       i += len;
     } else if (wt === 1) {
       if (i + 8 > buf.length) break;
-      out.set(fn, buf.subarray(i, i + 8));
+      out.push([fn, wt, buf.subarray(i, i + 8)]);
       i += 8;
     } else if (wt === 5) {
       if (i + 4 > buf.length) break;
-      out.set(fn, buf.subarray(i, i + 4));
+      out.push([fn, wt, buf.subarray(i, i + 4)]);
       i += 4;
     } else {
       break;
     }
+  }
+  return out;
+}
+
+export function parseProto(buf) {
+  const out = new Map();
+  for (const [fn, , val] of parseProtoEntries(buf)) {
+    out.set(fn, val);
   }
   return out;
 }

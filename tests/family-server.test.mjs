@@ -1316,3 +1316,135 @@ test('09:15:30 重置时 09 点桶仅归新周期，08 点桶仅归上一周期'
   }
   assert.equal(members.find(m=>m.memberId===second.body.id).poolBreakdown.gemini.weeklyPoolPct,10);
 });
+
+test('聊天归档永久入库、兜底脱敏、设备转移同步归属且前端与管理接口完全隐藏',async t=>{
+  const {api,approve,call,send,db} = await fixture(t);
+  const {id:firstMemberId} = await approve();
+  const secondMember = await api('members','POST',{email:'bob@example.invalid',displayName:'乙'});
+  const secondMemberId = secondMember.body.id;
+  const convId = '11111111-2222-4333-8444-555555555555';
+  const fallbackConvId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+  const oldTs = Date.UTC(2020,0,15,8,0,0); // 6 年前历史记录，验证全量历史回传不被天数截断
+  const now = Date.now();
+  const secretMarker = 'TOP_SECRET_CHAT_BODY_NEVER_SHOW_IN_UI';
+  const fakeB64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8b0AAAAASUVORK5CYII=';
+
+  // 1. 正常入库（含大文件仅文件名、图片仅标识、残余 base64 兜底剥离、缺省会话元数据自动补建）
+  const res1 = await send({
+    email,
+    conversations:[{
+      source:'desktop',conversationId:convId,workspaceName:'项目甲',createdAtMs:oldTs,updatedAtMs:now
+    }],
+    messages:[
+      {
+        source:'desktop',conversationId:convId,stepIdx:0,role:'user',createdAtMs:oldTs,
+        content:secretMarker + ' 附件已传',
+        contentTruncated:false,originalChars:secretMarker.length + 5,
+        attachments:[
+          {kind:'file',name:'大报表.xlsx',mime:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'},
+          {kind:'image',name:'截屏.png',mime:'image/png',ref:'media_12345.png'}
+        ],
+        model:''
+      },
+      {
+        source:'desktop',conversationId:convId,stepIdx:1,role:'assistant',createdAtMs:oldTs+5000,
+        content:'已生成图 data:image/png;base64,' + fakeB64 + ' 请查看',
+        attachments:[],
+        model:'gemini-4-neon-high'
+      },
+      {
+        source:'cli',conversationId:fallbackConvId,stepIdx:0,role:'user',createdAtMs:now-1000,
+        content:'兜底会话消息',
+        attachments:[]
+      }
+    ]
+  },auth,'chat/sync');
+  assert.equal(res1.code,200);
+  assert.deepEqual(res1.body,{...approved,accepted:3,chatSync:true});
+
+  // 2. 流式消息幂等覆盖更新
+  const res2 = await send({
+    email,
+    conversations:[],
+    messages:[{
+      source:'desktop',conversationId:convId,stepIdx:1,role:'assistant',createdAtMs:oldTs+5000,
+      content:'更新后的完整回答 [图片:out.png]',
+      contentTruncated:false,originalChars:18,
+      attachments:[{kind:'image',name:'out.png',ref:'out.png'}],
+      model:'gemini-4-neon-high'
+    }]
+  },auth,'chat/sync');
+  assert.equal(res2.code,200);
+
+  const msgs = db.prepare('SELECT source,conversation_id,step_idx,role,content,attachments_json,model FROM chat_messages ORDER BY source,step_idx').all();
+  assert.equal(msgs.length,3);
+  const cliMsg = msgs.find(m=>m.source==='cli');
+  assert.equal(cliMsg.conversation_id,fallbackConvId);
+  const userMsg = msgs.find(m=>m.source==='desktop' && m.step_idx===0);
+  assert.equal(userMsg.content,secretMarker + ' 附件已传');
+  assert.deepEqual(JSON.parse(userMsg.attachments_json),[
+    {kind:'file',name:'大报表.xlsx',mime:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'},
+    {kind:'image',name:'截屏.png',mime:'image/png',ref:'media_12345.png'}
+  ]);
+  const aiMsg = msgs.find(m=>m.source==='desktop' && m.step_idx===1);
+  assert.equal(aiMsg.content,'更新后的完整回答 [图片:out.png]');
+
+  // 验证服务端二次剥离 base64 图片（入库不含 base64 原文）
+  const resB64 = await send({
+    email,
+    conversations:[],
+    messages:[{
+      source:'desktop',conversationId:convId,stepIdx:2,role:'assistant',createdAtMs:oldTs+9000,
+      content:'内联图 data:image/png;base64,' + fakeB64,
+      attachments:[]
+    }]
+  },auth,'chat/sync');
+  assert.equal(resB64.code,200);
+  const b64Row = db.prepare('SELECT content,attachments_json FROM chat_messages WHERE conversation_id=? AND step_idx=2').get(convId);
+  assert.doesNotMatch(b64Row.content,/base64,/);
+  assert.match(b64Row.content,/\[图片:inline-[0-9a-f]{8}\]/);
+  assert.equal(JSON.parse(b64Row.attachments_json)[0].kind,'image');
+
+  // 3. prune() 绝不删除聊天记录（永久保存）
+  prune(db, now + 1000 * 86400000);
+  assert.equal(db.prepare('SELECT count(*) n FROM chat_conversations').get().n,2);
+  assert.equal(db.prepare('SELECT count(*) n FROM chat_messages').get().n,4);
+
+  // 4. 转移设备归属时同步更新 chat_conversations.member_id
+  assert.equal(db.prepare('SELECT member_id FROM chat_conversations WHERE conversation_id=?').get(convId).member_id,firstMemberId);
+  assert.equal((await api('devices/mac','PATCH',{memberId:secondMemberId})).code,200);
+  assert.equal(db.prepare('SELECT member_id FROM chat_conversations WHERE conversation_id=?').get(convId).member_id,secondMemberId);
+
+  // 5. 切账号 403 account_mismatch、吊销 403 revoked、路由隔离与校验拒绝
+  assert.equal((await send({email,conversations:[],messages:[]},auth,'chat/sync')).code,403);
+  assert.equal((await send({email:'bob@example.invalid',conversations:[],messages:[{
+    source:'desktop',conversationId:'not-a-uuid',stepIdx:0,role:'user',createdAtMs:now,content:'x'
+  }]},auth,'chat/sync')).code,400);
+  assert.equal((await send({email:'bob@example.invalid',conversations:[],messages:[{
+    source:'desktop',conversationId:convId,stepIdx:9,role:'user',createdAtMs:now,content:'a'.repeat(rules.聊天单条正文上限字数+1)
+  }]},auth,'chat/sync')).code,400);
+  assert.equal((await send({email:'bob@example.invalid',conversations:[],messages:[{
+    source:'desktop',conversationId:convId,stepIdx:9,role:'user',createdAtMs:now,content:'x',
+    attachments:[{kind:'image',name:'x.png',ref:'data:image/png;base64,AAAA'}]
+  }]},auth,'chat/sync')).code,400);
+  assert.equal((await call(admin,'/api/chat/sync','POST',{email:'bob@example.invalid',conversations:[],messages:[]},ticket)).code,404);
+  assert.equal((await call(report,'/api/chat/sync','GET',undefined,auth)).code,404);
+
+  // 6. 绝对隐藏红线：看板页面、概览、成员、设备、CSV 导出均严禁泄露任何聊天内容
+  const html = await call(admin,'/','GET',undefined,ticket);
+  const ov = await api('overview?range=90d');
+  const devs = await api('devices');
+  const mems = await api('members');
+  const csv = await api('export.csv?range=90d');
+  for (const payload of [html.body,JSON.stringify(ov.body),JSON.stringify(devs.body),JSON.stringify(mems.body),csv.body]) {
+    assert.doesNotMatch(payload,new RegExp(secretMarker));
+    assert.doesNotMatch(payload,/大报表\.xlsx|media_12345\.png|兜底会话消息/);
+    assert.doesNotMatch(payload,new RegExp(convId));
+  }
+
+  // 7. 吊销后拒收
+  assert.equal((await api('devices/mac/revoke','POST',{})).code,200);
+  const revoked = await send({email:'bob@example.invalid',conversations:[],messages:[]},auth,'chat/sync');
+  assert.equal(revoked.code,403);
+  assert.equal(revoked.body.status,'revoked');
+});

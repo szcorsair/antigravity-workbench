@@ -47,6 +47,33 @@ export function openDb(path) {
       id INTEGER PRIMARY KEY AUTOINCREMENT, pool_key TEXT, cycle_key TEXT, start_ms INTEGER, end_ms INTEGER,
       drop_pct REAL, reported_cost_delta_usd REAL, reported_weighted_delta INTEGER,
       unattributed_pct REAL, reason TEXT, created_at_ms INTEGER);
+    CREATE TABLE IF NOT EXISTS chat_conversations(
+      device_id TEXT NOT NULL REFERENCES devices,
+      source TEXT NOT NULL,
+      conversation_id TEXT NOT NULL,
+      member_id INTEGER NOT NULL REFERENCES members,
+      workspace_name TEXT NOT NULL DEFAULT '',
+      created_at_ms INTEGER NOT NULL DEFAULT 0,
+      updated_at_ms INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY(device_id,source,conversation_id));
+    CREATE INDEX IF NOT EXISTS chat_conv_member_time ON chat_conversations(member_id,updated_at_ms);
+    CREATE TABLE IF NOT EXISTS chat_messages(
+      device_id TEXT NOT NULL REFERENCES devices,
+      source TEXT NOT NULL,
+      conversation_id TEXT NOT NULL,
+      step_idx INTEGER NOT NULL,
+      role TEXT NOT NULL CHECK(role IN ('user','assistant')),
+      created_at_ms INTEGER NOT NULL,
+      content TEXT NOT NULL DEFAULT '',
+      content_truncated INTEGER NOT NULL DEFAULT 0,
+      original_chars INTEGER NOT NULL DEFAULT 0,
+      attachments_json TEXT NOT NULL DEFAULT '[]',
+      model TEXT NOT NULL DEFAULT '',
+      received_at_ms INTEGER NOT NULL,
+      PRIMARY KEY(device_id,source,conversation_id,step_idx),
+      FOREIGN KEY(device_id,source,conversation_id)
+        REFERENCES chat_conversations(device_id,source,conversation_id) ON DELETE CASCADE);
+    CREATE INDEX IF NOT EXISTS chat_msg_time ON chat_messages(created_at_ms);
     CREATE TABLE IF NOT EXISTS app_settings(key TEXT PRIMARY KEY, value_json TEXT, updated_at_ms INTEGER);
   `);
   transaction(db, () => {
@@ -83,6 +110,7 @@ export function prune(db, now) {
   db.prepare('DELETE FROM usage_hourly WHERE hour_bucket<?').run(new Date(cutoff).toISOString());
   db.prepare('DELETE FROM quota_snapshots WHERE observed_at_ms<?').run(cutoff);
   db.prepare('DELETE FROM drop_events WHERE end_ms<?').run(cutoff);
+  // 聊天记录表（chat_conversations / chat_messages）按配置永久保存，不参与定期清理。
 }
 
 export function settings(db) {
