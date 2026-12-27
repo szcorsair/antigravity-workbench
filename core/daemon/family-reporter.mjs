@@ -80,7 +80,7 @@ function* reportBatches(buckets) {
 
 export function createFamilyReporter({
   DatabaseSync, quotaClient, deviceFile = defaultDevice, cacheFile, chatStateFile, sources = defaultSources,
-  scanner, chatScanner,
+  scanner, chatScanner, onCollabPolicyChange,
   env = process.env, config = {}, allowStaticEmailFallback = false, intervalSec,
   log = console.log
 } = {}) {
@@ -115,6 +115,15 @@ export function createFamilyReporter({
     state = { ...state, ...changes };
     writePrivateJson(deviceFile, state);
     if (previous !== state.status) log('[family] ' + state.status);
+  }
+
+  async function syncCollabPolicy(response, data) {
+    const reason = data.error ?? data.status ?? data.code;
+    const refused = response.status === 403 && blocked(reason);
+    const next = refused ? false : data.collabEnabled;
+    if (typeof next !== 'boolean' || state.collabEnabled === next) return;
+    save({ collabEnabled: next });
+    await onCollabPolicyChange?.(next);
   }
 
   function pauseMismatch() {
@@ -165,6 +174,7 @@ export function createFamilyReporter({
         signal: AbortSignal.any([signal, AbortSignal.timeout(settings.requestTimeoutMs)])
       });
       const data = response.status === 204 ? {} : await response.json();
+      await syncCollabPolicy(response, data);
       // 旧服务端不接受空桶心跳，保留常规同步并等待升级。
       if (route === 'report' && !body.buckets.length && response.status === 400) {
         tierReplace = false;
@@ -234,7 +244,8 @@ export function createFamilyReporter({
       }
       return true;
     }
-    if (!await upload(days, pendingTier)) return;
+    // 无用量时也通过空桶心跳接收设备策略。
+    if (!await upload(days, true)) return;
     if (pendingTier && tierReplace && state.lastSyncMs && !await upload(settings.tierBackfillDays)) return;
     if (state.status === 'approved' && primary(state.bindMode)) {
       if (local) await quotaClient?.refreshQuota?.({ force: true });
@@ -284,6 +295,7 @@ export function createFamilyReporter({
             break;
           }
           const data = response.status === 204 ? {} : await response.json().catch(() => ({}));
+          await syncCollabPolicy(response, data);
           if (response.status === 403) {
             const reason = data.error ?? data.status ?? data.code;
             if (reason === 'account_mismatch') pauseMismatch();
@@ -343,10 +355,16 @@ export function createFamilyReporter({
         response = await send(pendingWrites.slice(0, 8), true);
       }
       // 目标被撤销或转移时，重新拉取有权访问的设备，避免队列一直阻塞。
-      if (response.status === 403 && pendingWrites.length && (await response.json()).status === 'denied')
+      if (response.status === 403 && pendingWrites.length && (await response.clone().json()).status === 'denied')
         response = await send([], legacyFallback);
-      if (!response.ok) return skipped;
+      if (!response.ok && response.status !== 403) return skipped;
       const data = await response.json();
+      // 分类同步可与用量上报并行，合并最新状态，避免覆盖上报进度。
+      const latest = JSON.parse(fs.readFileSync(deviceFile, 'utf8'));
+      if (latest.deviceId !== device.deviceId || latest.status !== 'approved') return skipped;
+      state = latest;
+      await syncCollabPolicy(response, data);
+      if (!response.ok) return skipped;
       if (!data.ok || data.status !== 'approved' || data.selfDeviceId !== device.deviceId ||
           !Array.isArray(data.peers)) return skipped;
       return { ok: true, selfDeviceId: data.selfDeviceId, self: data.self, peers: data.peers };

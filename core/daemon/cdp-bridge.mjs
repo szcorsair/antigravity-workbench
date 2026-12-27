@@ -1821,7 +1821,10 @@ export function createCdpManager({
   }
 
   async function sync() {
-    if (isSyncing) return;
+    if (isSyncing) {
+      pendingImmediateDiscovery = true;
+      return;
+    }
     if (!checkLockOwnership()) return;
     closed = false;
     isSyncing = true;

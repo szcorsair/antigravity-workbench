@@ -121,16 +121,16 @@ test('pending -> approved, hashed enrollment, authenticated private aggregates, 
   database(opts.sources[0].dir, id, [[1, now]]);
   let current = email, pending = true, refusal;
   const { requests, env } = await mock(t, route => {
-    if (pending) return [202, { status: 'pending', deviceSecret: 'ignored' }];
+    if (pending) return [202, { status: 'pending', collabEnabled: false, deviceSecret: 'ignored' }];
     if (refusal && route === '/api/report') return [403, { status: refusal }];
-    return [200, { status: 'approved', bindMode: 'quota_primary', syncIntervalSec: 301, extra: secrets }];
+    return [200, { status: 'approved', bindMode: 'quota_primary', syncIntervalSec: 301, collabEnabled: true, extra: secrets }];
   });
-  const logs = [];
+  const logs = [], policies = [];
   const quotaClient = { getUserEmail: async () => current, getCachedQuota: () => ({
     fetchedAtMs: Date.now(), pools: Object.fromEntries(['gemini', 'claude', 'argon'].map(k =>
       [k, { weekly: { available: true, remainingPct: 42, resetAtMs: Date.now() + 60000, private: secrets } }]))
   }) };
-  const reporter = createFamilyReporter({ ...opts, env, quotaClient, log: msg => logs.push(msg) });
+  const reporter = createFamilyReporter({ ...opts, env, quotaClient, onCollabPolicyChange: value => policies.push(value), log: msg => logs.push(msg) });
   assert.equal((await reporter.tick()).status, 'pending');
   assert.equal(requests.length, 1);
   const state = () => JSON.parse(fs.readFileSync(opts.deviceFile));
@@ -145,6 +145,8 @@ test('pending -> approved, hashed enrollment, authenticated private aggregates, 
   assert.equal((await reporter.tick()).status, 'approved');
   assert.equal(state().boundEmail, email);
   assert.equal(state().syncIntervalSec, 301);
+  assert.equal(state().collabEnabled, true);
+  assert.deepEqual(policies, [false, true]);
   assert.equal(state().extra, undefined);
   assert.deepEqual(requests.map(r => r.url), ['/api/enroll', '/api/enroll', '/api/report', '/api/quota']);
   assert.deepEqual(requests[2].body, { email, buckets: [{ ...sample, source: 'desktop' }] });
@@ -170,11 +172,14 @@ test('pending -> approved, hashed enrollment, authenticated private aggregates, 
   }
   current = email;
   refusal = 'revoked';
-  const resumed = createFamilyReporter({ ...opts, env, quotaClient, scanner: { scan: () => [sample] }, log: () => {} });
+  const resumed = createFamilyReporter({ ...opts, env, quotaClient, onCollabPolicyChange: value => policies.push(value),
+    scanner: { scan: () => [sample] }, log: () => {} });
   assert.equal((await resumed.tick()).status, 'revoked');
   await resumed.tick();
   assert.equal(requests.length, 6);
   assert.equal(state().status, 'revoked');
+  assert.equal(state().collabEnabled, false);
+  assert.deepEqual(policies, [false, true, false]);
 });
 
 test('headless fallback, LS priority, non-primary chunking and whitelist rejection', async t => {
@@ -265,26 +270,30 @@ test('newer WAL wins across directories and cached results track WAL updates', a
 
 test('state URL, dedicated primary, invalid weekly snapshots and denial backoff', async t => {
   const opts = temp(t);
-  const { requests, env } = await mock(t, () => [403, { status: 'denied' }]);
+  const policies = [];
+  const { requests, env } = await mock(t, route => route === '/api/report'
+    ? [200, { collabEnabled: true }] : [403, { status: 'denied' }]);
   fs.mkdirSync(path.dirname(opts.deviceFile));
   fs.writeFileSync(opts.deviceFile, JSON.stringify({
     reportUrl: env.AG_FAMILY_REPORT_URL, status: 'approved', bindMode: 'family_dedicated_primary', tierBackfillVersion: 1,
     deviceId: randomUUID(), deviceSecret: 'a'.repeat(64), emailOverride: email
   }));
   const snapshot = { available: true, resetAtMs: Date.now() + 60000, remainingPct: 101 };
-  const reporter = createFamilyReporter({ ...opts, env: {}, config: { reportUrl: 'http://example.test' },
+  const reporter = createFamilyReporter({ ...opts, env: {}, onCollabPolicyChange: value => policies.push(value), config: { reportUrl: 'http://example.test' },
     log: () => {}, allowStaticEmailFallback: true, quotaClient: {
       getUserEmail: async () => null, getCachedQuota: () => ({ fetchedAtMs: Date.now(),
         pools: { gemini: { weekly: snapshot }, claude: { weekly: { ...snapshot, available: false } } } })
     } });
   assert.equal((await reporter.tick()).status, 'approved');
-  assert.equal(requests.length, 0);
+  assert.deepEqual(requests.map(r=>r.url), ['/api/report']);
+  assert.deepEqual(requests[0].body.buckets, []);
   snapshot.remainingPct = 0;
   assert.equal((await reporter.tick()).status, 'denied');
   assert.equal((await reporter.tick()).status, 'denied');
-  assert.equal(requests.length, 1);
-  assert.equal(requests[0].url, '/api/quota');
-  assert.equal(requests[0].body.snapshots.length, 1);
+  assert.deepEqual(requests.map(r=>r.url), ['/api/report','/api/report','/api/quota']);
+  assert.equal(requests[2].body.snapshots.length, 1);
+  assert.deepEqual(policies, [true,false]);
+  assert.equal(JSON.parse(fs.readFileSync(opts.deviceFile)).collabEnabled,false);
 });
 
 test('quota accepts missing timers only for unused buckets and reports optional 5h data', async t => {

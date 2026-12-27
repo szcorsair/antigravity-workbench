@@ -41,7 +41,7 @@ const auth = {'X-Device-Id':'mac',Authorization:'Bearer '+secret};
 const hour = 3600000;
 const bucket = {source:'cli',hourBucket:new Date().toISOString().slice(0,13)+':00:00Z',model:'gemini-4',
   inTok:100,cacheRead:10,cacheWrite:4,outTok:8,thinkTok:3,calls:2,estCostUsd:1};
-const approved = {ok:true,status:'approved',bindMode:'shared_device',syncIntervalSec:300};
+const approved = {ok:true,status:'approved',bindMode:'shared_device',syncIntervalSec:300,collabEnabled:false};
 
 async function fixture(t, overrides={}, options) {
   const dir = mkdtempSync(join(tmpdir(),'family-test-'));
@@ -93,6 +93,27 @@ async function fixture(t, overrides={}, options) {
   }
   return {db,call,api,enroll,send,quota,member,approve};
 }
+
+test('公司协同按设备审批，编辑保留未传字段，登记、用量与额度同步策略',async t=>{
+  const {api,approve,enroll,send,quota} = await fixture(t);
+  const {body} = await approve({collabEnabled:true,canReportQuota:true});
+  assert.equal(body.collabEnabled,true);
+  const policy = async () => (await api('devices')).body.devices[0].collabEnabled;
+  assert.equal(await policy(),true);
+  assert.equal((await api('devices/mac','PATCH',{collabEnabled:1})).code,400);
+  assert.equal((await api('devices/mac','PATCH',{displayLabel:'办公机'})).code,200);
+  assert.equal((await enroll()).body.collabEnabled,true);
+  assert.equal((await send({email,buckets:[]})).body.collabEnabled,true);
+  const now = Date.now();
+  const snapshot = {poolKey:'gemini',remainingPct:99,resetAtMs:now+168*hour,observedAtMs:now};
+  assert.equal((await quota([snapshot])).body.collabEnabled,true);
+  for (const collabEnabled of [false,true]) {
+    assert.equal((await api('devices/mac','PATCH',{collabEnabled})).code,200);
+    assert.equal(await policy(),collabEnabled);
+    assert.equal((await send({email,buckets:[]})).body.collabEnabled,collabEnabled);
+  }
+  assert.equal((await send({email:'other@example.invalid',buckets:[]})).body.collabEnabled,false);
+});
 
 test('Access 配置规范化、邮箱去重与 SSRF 拦截',()=>{
   assert.throws(()=>loadConfig({...env,ADMIN_HOST:report.toUpperCase()}));
@@ -151,7 +172,7 @@ test('白名单、待批幂等、队列容量、过期与 IP 限流',async t=>{
   const {db,member,enroll,api} = await fixture(t);
   const stranger = await enroll();
   assert.equal(stranger.code,403);
-  assert.deepEqual(stranger.body,{ok:false,status:'denied'});
+  assert.deepEqual(stranger.body,{ok:false,status:'denied',collabEnabled:false});
   assert.equal(db.prepare('SELECT total_changes() n').get().n,0);
   await member();
   assert.equal((await api('members')).body.members[0].email,email);
@@ -505,6 +526,8 @@ test('旧库重复打开保留数据及 NOT NULL 约束，兼容待计时写入'
     INSERT INTO admin_sessions VALUES('legacy',1,2,'local');
     CREATE TABLE members(id INTEGER PRIMARY KEY,display_name TEXT,email TEXT,is_primary INTEGER,notes TEXT,created_at_ms INTEGER,updated_at_ms INTEGER);
     INSERT INTO members VALUES(5,'甲','a@example.invalid',1,'保留',1,2);
+    CREATE TABLE devices(device_id TEXT PRIMARY KEY,secret_hash TEXT,member_id INTEGER);
+    INSERT INTO devices VALUES('old','hash',5);
     CREATE TABLE quota_snapshots(id INTEGER PRIMARY KEY,pool_key TEXT,cycle_key TEXT,cycle_start_ms INTEGER,
       reset_at_ms INTEGER NOT NULL,remaining_pct REAL,used_pct REAL,reported_cost_usd REAL,reported_weighted_tok INTEGER,
       reported_calls INTEGER,observed_at_ms INTEGER,device_id TEXT);
@@ -518,6 +541,8 @@ test('旧库重复打开保留数据及 NOT NULL 约束，兼容待计时写入'
   const member = db.prepare('SELECT * FROM members WHERE id=5').get();
   assert.equal(member.notes,'保留');
   assert.equal(member.quota_limit_pct,null);
+  assert.equal(db.prepare("SELECT collab_enabled FROM devices WHERE device_id='old'").get().collab_enabled,0);
+  assert.equal(db.prepare('PRAGMA table_info(devices)').all().find(c=>c.name==='collab_enabled').notnull,1);
   assert.equal(db.prepare('SELECT reported_cost_usd FROM quota_snapshots WHERE id=7').get().reported_cost_usd,12);
   assert.equal(db.prepare('PRAGMA table_info(quota_snapshots)').all().find(c=>c.name==='reset_at_ms').notnull,1);
   const now = Date.now();

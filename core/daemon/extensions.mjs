@@ -4,27 +4,21 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const collabId = 'company-collab';
 const collabDir = fileURLToPath(new URL('../collab', import.meta.url));
-let fingerprint;
 
 async function allowCompanyCollab(userDir, keystore) {
-  const ignoreLocal = process.env.AG_COLLAB_IGNORE_LOCAL === '1';
-  const forced = process.env.AG_COLLAB_FORCE_FINGERPRINT;
   try {
-    if (!ignoreLocal) {
-      const { readPrivateConfig } = await import('../collab/lib/config.mjs');
-      const { serverUrl } = readPrivateConfig(userDir);
-      if (typeof serverUrl === 'string' && serverUrl.trim()) return true;
+    const file = path.join(userDir, 'family-device.json');
+    if (fs.existsSync(file)) {
+      const state = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (typeof state?.collabEnabled === 'boolean') return state.collabEnabled;
     }
-    const { allowedDeviceFingerprints } = JSON.parse(fs.readFileSync(path.join(collabDir, 'whitelist.json'), 'utf8'));
+    // 仅旧总控尚未下发策略时，承接本机私有配置和配对状态。
+    if (process.env.AG_COLLAB_IGNORE_LOCAL === '1') return false;
+    const { readPrivateConfig } = await import('../collab/lib/config.mjs');
+    const { serverUrl } = readPrivateConfig(userDir);
+    if (typeof serverUrl === 'string' && serverUrl.trim()) return true;
     const { createKeystore, validCredentials, validPending } = await import('../collab/lib/hw-keystore.mjs');
     const vault = keystore ?? createKeystore();
-    // 仅缓存硬件查询，不缓存用户配置和配对状态。硬件不可用时仍允许老设备承接。
-    if (forced == null && !fingerprint) {
-      fingerprint = vault.deviceInfo().then(device => device.fingerprint).catch(() => null);
-    }
-    const current = forced ?? await fingerprint;
-    if (current && allowedDeviceFingerprints.some(value => value.toLowerCase() === current.toLowerCase())) return true;
-    if (ignoreLocal) return false;
     return validCredentials(await vault.loadCredentials()) || validPending(await vault.loadPendingPairing());
   } catch {
     // 读取配置或系统密钥库失败时默认隐藏入口，避免泄露私有内容。
@@ -89,28 +83,31 @@ export function createExtensionHost({ userDir, cacheDir, quotaClient, getConfig,
   const collabStarted = () => running && extensions.has(collabId);
   async function init() {
     if (safeMode || runOnce) return;
-    const dirs = extensionDirs(userDir);
-    if (await allowCompanyCollab(userDir, keystore)) dirs.push(collabDir);
-    for (const extDir of dirs) {
-      const extId = extDir === collabDir ? collabId : path.basename(extDir);
-      const file = path.join(extDir, 'daemon.mjs');
-      try {
-        if (!fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) continue;
-        const mod = await import(pathToFileURL(file).href);
-        const instance = await mod.createExtension({
-          ...(extId === collabId && { keystore }),
-          extId,
-          extDir,
-          userDir,
-          cacheDir,
-          getConfig,
-          broadcast: (event, data) => broadcast?.(extId, event, data),
-          callConversationService: (method, body, opts) => quotaClient.callConversationService(method, body, opts)
-        });
-        if (instance && typeof instance === 'object') extensions.set(extId, instance);
-      } catch {
-        // 加载失败仅跳过当前扩展，避免输出私有模块内容。
-      }
+    for (const dir of extensionDirs(userDir)) {
+      const instance = await loadExtension(dir);
+      if (instance) extensions.set(path.basename(dir), instance);
+    }
+  }
+
+  async function loadExtension(extDir) {
+    const extId = extDir === collabDir ? collabId : path.basename(extDir);
+    const file = path.join(extDir, 'daemon.mjs');
+    try {
+      if (!fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) return;
+      const mod = await import(pathToFileURL(file).href);
+      const instance = await mod.createExtension({
+        ...(extId === collabId && { keystore }),
+        extId,
+        extDir,
+        userDir,
+        cacheDir,
+        getConfig,
+        broadcast: (event, data) => broadcast?.(extId, event, data),
+        callConversationService: (method, body, opts) => quotaClient.callConversationService(method, body, opts)
+      });
+      if (instance && typeof instance === 'object') return instance;
+    } catch {
+      // 加载失败仅跳过当前扩展，避免输出私有模块内容。
     }
   }
 
@@ -124,6 +121,40 @@ export function createExtensionHost({ userDir, cacheDir, quotaClient, getConfig,
       }
     }
     running = true;
+    await reconcileBuiltinCollab();
+  }
+
+  // 分类同步和用量上报可能同时下发策略，按顺序完成启停并重新读取最新值。
+  let collabQueue = Promise.resolve();
+  function reconcileBuiltinCollab() {
+    collabQueue = collabQueue.then(applyCollabPolicy, applyCollabPolicy);
+    return collabQueue;
+  }
+
+  async function applyCollabPolicy() {
+    if (!running || safeMode || runOnce) return { changed: false, started: false };
+    const enabled = await allowCompanyCollab(userDir, keystore);
+    const current = extensions.get(collabId);
+    if (!running || enabled === Boolean(current)) return { changed: false, started: collabStarted() };
+    if (current) {
+      extensions.delete(collabId);
+      await stopInstance(current);
+      return { changed: true, started: false };
+    }
+    const instance = await loadExtension(collabDir);
+    if (!instance) return { changed: false, started: false };
+    try {
+      await instance.start?.();
+    } catch {
+      await stopInstance(instance);
+      return { changed: false, started: false };
+    }
+    if (!running) {
+      await stopInstance(instance);
+      return { changed: false, started: collabStarted() };
+    }
+    extensions.set(collabId, instance);
+    return { changed: true, started: true };
   }
 
   async function stopInstance(instance) {
@@ -156,5 +187,5 @@ export function createExtensionHost({ userDir, cacheDir, quotaClient, getConfig,
     return !safeMode && (extensions.size > 0 || extensionClientFiles(userDir).length > 0);
   }
 
-  return { init, collabStarted, hasExtensions, start, stop, handleAction };
+  return { init, reconcileBuiltinCollab, collabStarted, hasExtensions, start, stop, handleAction };
 }

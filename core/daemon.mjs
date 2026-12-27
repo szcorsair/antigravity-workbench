@@ -101,6 +101,12 @@ const usageAnalyticsReader = usageAnalyticsMod
 const familyMod = cliOpts.runOnce ? null : await loadOptionalModule('daemon/family-reporter.mjs');
 const familyReporter = DatabaseSync && familyMod?.createFamilyReporter?.({
   DatabaseSync, quotaClient,
+  async onCollabPolicyChange() {
+    if (!extensionHost || daemonStopping) return;
+    const { changed } = await extensionHost.reconcileBuiltinCollab();
+    // 在 CDP 同步内重建，保留包变化标记以刷新已打开窗口和新文档脚本。
+    if (changed && !daemonStopping) await cdpManager.sync();
+  },
   deviceFile: path.resolve(__dirname, '../user/family-device.json'),
   cacheFile: path.join(os.homedir(), '.gemini', 'antigravity', 'cache', 'workbench-theme', 'family-scan-cache.json'),
   chatStateFile: path.join(os.homedir(), '.gemini', 'antigravity', 'cache', 'workbench-theme', 'family-chat-sync-state.json')

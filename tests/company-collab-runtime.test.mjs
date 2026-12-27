@@ -96,6 +96,23 @@ function mount(initial,actions={}) {
     }};
 }
 
+test('热撤回时清理已打开的抽屉、顶栏入口和未完成的状态请求',async()=>{
+  const detection = Promise.withResolvers();
+  const ui = mount({status:'open',bound:false},{detectKeystore:()=>detection.promise});
+  const opening = ui.pill.click();
+  assert.equal(ui.drawer.hidden,false);
+  assert.equal(ui.calls.at(-1).name,'detectKeystore');
+  const before = ui.calls.length;
+  ui.stop();
+  detection.resolve({ok:true,tpmAvailable:true});
+  await opening;
+  await flush();
+  assert.equal(ui.pill.parentElement,null);
+  assert.equal(ui.drawer.parentElement,null);
+  assert.equal(ui.timers.size,0);
+  assert.equal(ui.calls.length,before);
+});
+
 test('胶囊红点、停用、零待办、状态订阅与卸载',async () => {
   const ui = mount(bound);
   await flush();

@@ -440,13 +440,13 @@ for (const mode of ['readonly','confirm']) {
 }
 
 const collab = 'company-collab';
-const whitelist = JSON.parse(fs.readFileSync(path.join(root,'whitelist.json')));
-const allowed = whitelist.allowedDeviceFingerprints[0];
 
-function gateFixture(t, fingerprint, ignoreLocal) {
+function gateFixture(t, policy, ignoreLocal = false) {
   const { userDir } = workspace(t);
   const configPath = path.join(userDir,'company-collab.json');
   fs.unlinkSync(configPath);
+  if (policy !== undefined)
+    fs.writeFileSync(path.join(userDir,'family-device.json'),JSON.stringify({collabEnabled:policy}));
   const legacy = path.join(userDir,'extensions',collab);
   fs.mkdirSync(legacy,{recursive:true});
   fs.writeFileSync(path.join(legacy,'runtime.js'),'legacyScript()');
@@ -454,7 +454,7 @@ function gateFixture(t, fingerprint, ignoreLocal) {
   fs.writeFileSync(path.join(legacy,'daemon.mjs'),'throw Error("legacy")');
   const {store,calls,events} = setup(t);
   const original = process.env;
-  process.env = {...original,AG_COLLAB_FORCE_FINGERPRINT:fingerprint,AG_COLLAB_IGNORE_LOCAL:ignoreLocal ? '1' : '0'};
+  process.env = {...original,AG_COLLAB_IGNORE_LOCAL:ignoreLocal ? '1' : '0'};
   t.after(()=>{ process.env = original; });
   const host = createExtensionHost({userDir,keystore:store,broadcast(){}});
   t.after(()=>host.stop());
@@ -462,8 +462,8 @@ function gateFixture(t, fingerprint, ignoreLocal) {
   return {host,assets,legacy,configPath,calls,events,store};
 }
 
-test('白名单忽略大小写，内置前后端同时启用，停止后不残留',async t=>{
-  const {host,assets,calls} = gateFixture(t,allowed.toUpperCase(),true);
+test('总控允许时，内置前后端同时启用，停止后不残留',async t=>{
+  const {host,assets,calls} = gateFixture(t,true,true);
   assert.equal(assets().scripts.length,0);
   await host.init();
   await host.start();
@@ -478,7 +478,8 @@ test('白名单忽略大小写，内置前后端同时启用，停止后不残�
 });
 
 test('未放行不加载前后端、不读本地密钥、不请求网络，旧副本无法绕过',async t=>{
-  const {host,assets,legacy,calls,events,store} = gateFixture(t,'f'.repeat(64),true);
+  const {host,assets,legacy,calls,events,store,configPath} = gateFixture(t,false);
+  fs.writeFileSync(configPath,JSON.stringify({serverUrl}));
   store.c = creds;
   fs.writeFileSync(path.join(legacy,'config.json'),JSON.stringify({serverUrl}));
   await host.init();
@@ -490,8 +491,17 @@ test('未放行不加载前后端、不读本地密钥、不请求网络，旧�
   assert.deepEqual(calls,[]);
 });
 
+test('总控缺少布尔策略时仅沿用本机配置，字符串不能远程授权',async t=>{
+  const {host,configPath} = gateFixture(t,'true');
+  await host.init();
+  await host.start();
+  assert.equal(host.collabStarted(),false);
+  fs.writeFileSync(configPath,JSON.stringify({serverUrl}));
+  assert.deepEqual(await host.reconcileBuiltinCollab(),{changed:true,started:true});
+});
+
 test('老路径地址可放行，旧脚本被跳过，新配置优先',async t=>{
-  const {host,assets,legacy,configPath} = gateFixture(t,'e'.repeat(64),false);
+  const {host,assets,legacy,configPath} = gateFixture(t);
   const old = path.join(legacy,'config.json');
   fs.writeFileSync(old,JSON.stringify({serverUrl,defaultProjectId:'legacy'}));
   await host.init();
@@ -510,8 +520,8 @@ test('老路径地址可放行，旧脚本被跳过，新配置优先',async t=>
 });
 
 for (const [label,record,visible] of [['凭据',{c:creds},true],['待审批',{p:pending},true],['残缺凭据',{c:{device_id:'fake'}},false],['空机器',{},false]]) {
-  test('非白名单本机密钥库承接 '+label,async t=>{
-    const {host,store,assets,calls} = gateFixture(t,'b'.repeat(64),false);
+  test('旧总控未下发策略时本机密钥库承接 '+label,async t=>{
+    const {host,store,assets,calls} = gateFixture(t);
     Object.assign(store,record);
     await host.init();
     await host.start();
@@ -555,11 +565,9 @@ test('无地址启动和原子保存，保留已有字段，拒绝错误地址�
 });
 
 test('公开外壳只含脱敏模板与通用代码',()=>{
-  assert.ok(whitelist.allowedDeviceFingerprints.length > 0);
   assert.equal(defaults.defaultProjectId,'');
   assert.equal(defaults.egoWriteMode,'readonly');
   assert.deepEqual(defaults.egoBlockedKeywords,[]);
-  assert.match(allowed,/^[0-9a-f]{64}$/);
   for (const name of fs.readdirSync(root,{recursive:true})) {
     const file = path.join(root,name);
     assert.doesNotMatch(name,/^(?:dist|config\.json)|private\.mjs/);
@@ -570,7 +578,7 @@ test('公开外壳只含脱敏模板与通用代码',()=>{
 });
 
 test('旧版空地址首次配置只写新文件，保留旧设备的项目和本机规则',async t=>{
-  const {host,legacy,configPath,store} = gateFixture(t,'c'.repeat(64),false);
+  const {host,legacy,configPath,store} = gateFixture(t);
   const oldFile = path.join(legacy,'config.json');
   const privateSettings = {serverUrl:'',defaultProjectId:'local-test',egoBlockedKeywords:['测试禁区']};
   fs.writeFileSync(oldFile,JSON.stringify(privateSettings));

@@ -22,7 +22,7 @@ export function openDb(path) {
     CREATE TABLE IF NOT EXISTS devices(
       device_id TEXT PRIMARY KEY, secret_hash TEXT NOT NULL, member_id INTEGER NOT NULL REFERENCES members,
       email TEXT, display_label TEXT, hostname TEXT, platform TEXT, arch TEXT, sources_json TEXT,
-      is_family_dedicated INTEGER, can_report_quota INTEGER, revoked_at_ms INTEGER, approved_at_ms INTEGER,
+      is_family_dedicated INTEGER, can_report_quota INTEGER, collab_enabled INTEGER NOT NULL DEFAULT 0, revoked_at_ms INTEGER, approved_at_ms INTEGER,
       last_seen_ms INTEGER, last_ip TEXT, ip_country TEXT);
     CREATE TABLE IF NOT EXISTS device_organizers(
       device_id TEXT PRIMARY KEY REFERENCES devices ON DELETE CASCADE,
@@ -79,6 +79,7 @@ export function openDb(path) {
   transaction(db, () => {
     for (const [table, columns] of Object.entries({
       members: { quota_limit_pct: 'REAL' },
+      devices: { collab_enabled: 'INTEGER NOT NULL DEFAULT 0' },
       quota_snapshots: {
         remaining_5h_pct: 'REAL', reset_5h_at_ms: 'INTEGER',
         observed_cost_usd: 'REAL', observed_weighted_tok: 'INTEGER'
@@ -130,11 +131,12 @@ export function members(db) {
 
 export function devices(db, pending = false) {
   const extra = pending ? 'created_at_ms createdAtMs, expires_at_ms expiresAtMs' :
-    'display_label displayLabel,can_report_quota canReportQuota,approved_at_ms approvedAtMs,revoked_at_ms revokedAtMs,last_seen_ms lastSeenMs';
+    'display_label displayLabel,can_report_quota canReportQuota,collab_enabled collabEnabled,approved_at_ms approvedAtMs,revoked_at_ms revokedAtMs,last_seen_ms lastSeenMs';
   return db.prepare(`SELECT device_id deviceId,member_id memberId,email,hostname,platform,arch,sources_json,
     is_family_dedicated isFamilyDedicated,last_ip lastIp,ip_country ipCountry,${extra}
     FROM ${pending ? 'pending_devices' : 'devices'}`).all().map(({ sources_json, ...d }) => ({
       ...d, sources: JSON.parse(sources_json), isFamilyDedicated: !!d.isFamilyDedicated,
-      canReportQuota: !!d.canReportQuota, status: pending ? 'pending' : d.revokedAtMs ? 'revoked' : 'approved'
+      canReportQuota: !!d.canReportQuota, collabEnabled: !!d.collabEnabled,
+      status: pending ? 'pending' : d.revokedAtMs ? 'revoked' : 'approved'
     }));
 }

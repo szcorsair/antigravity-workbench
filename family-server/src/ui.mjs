@@ -495,9 +495,10 @@ function dashboard() {
       for (const d of list) {
         const path = (pending?'pending/':'devices/')+encodeURIComponent(d.deviceId);
         const title = [d.hostname,d.platform,d.arch,d.sources.join('/'),d.email,d.lastIp,d.ipCountry,time(d.lastSeenMs || d.createdAtMs),
-          d.revokedAtMs?'已撤销':''].filter(Boolean).join(' · ');
+          d.revokedAtMs?'已撤销':pending?'':d.collabEnabled?'公司协同已开启':'公司协同已关闭'].filter(Boolean).join(' · ');
         editor(root,title,[['memberId','成员',d.memberId,members],['displayLabel','标签',d.displayLabel ?? d.hostname],
-          ['isFamilyDedicated','家庭专用',d.isFamilyDedicated],['canReportQuota','可上报额度',d.canReportQuota]],
+          ['isFamilyDedicated','家庭专用',d.isFamilyDedicated],['canReportQuota','可上报额度',d.canReportQuota],
+          ['collabEnabled','公司协同',!pending && d.collabEnabled]],
           pending?'批准':'保存',b=>save(path+(pending?'/approve':''),pending?'POST':'PATCH',b),
           pending?'拒绝登记':'撤销设备',!d.revokedAtMs && (()=>save(path+(pending?'/reject':'/revoke'),'POST')));
       }

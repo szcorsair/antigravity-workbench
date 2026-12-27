@@ -14,7 +14,7 @@ import { buildManifest, buildDistZip } from '../core/installer/manifest.mjs';
 // 通用插槽测试固定为空白设备，避免读取开发机的协同配置和密钥库。
 const originalEnv = process.env;
 test.beforeEach(() => {
-  process.env = { ...originalEnv, AG_COLLAB_FORCE_FINGERPRINT:'0'.repeat(64), AG_COLLAB_IGNORE_LOCAL:'1' };
+  process.env = { ...originalEnv, AG_COLLAB_IGNORE_LOCAL:'1' };
 });
 test.afterEach(() => { process.env = originalEnv; });
 
@@ -327,7 +327,8 @@ test('协同启动判定完成后重建注入包，启动失败时不留入口',
   }
   const source = new URL('../core/collab/',import.meta.url);
   fs.cpSync(source,path.join(root,'core/collab'),{recursive:true});
-  process.env.AG_COLLAB_FORCE_FINGERPRINT = JSON.parse(fs.readFileSync(new URL('whitelist.json',source))).allowedDeviceFingerprints[0];
+  const policy = collabEnabled => write('user/family-device.json',JSON.stringify({collabEnabled}));
+  policy(false);
   const {createBundleController} = await import(pathToFileURL(path.join(root,'core/daemon/paths.mjs')));
   const {createExtensionHost} = await import(pathToFileURL(path.join(root,'core/daemon/extensions.mjs')));
   const host = createExtensionHost({userDir,broadcast(){}});
@@ -340,7 +341,19 @@ test('协同启动判定完成后重建注入包，启动失败时不留入口',
   assert.doesNotMatch(rebuild(),/company-collab/);
   await host.init();
   await host.start();
+  assert.deepEqual(await host.reconcileBuiltinCollab(),{changed:false,started:false});
+  policy(true);
+  assert.deepEqual(await host.reconcileBuiltinCollab(),{changed:true,started:true});
   assert.match(rebuild(),/"id":"company-collab"/);
+  assert.deepEqual(await host.reconcileBuiltinCollab(),{changed:false,started:true});
+  policy(false);
+  assert.deepEqual(await host.reconcileBuiltinCollab(),{changed:true,started:false});
+  assert.doesNotMatch(rebuild(),/company-collab/);
+  assert.equal((await host.handleAction('company-collab','getState')).ok,false);
+  policy(true);
+  assert.deepEqual(await Promise.all([host.reconcileBuiltinCollab(),host.reconcileBuiltinCollab()]),[
+    {changed:true,started:true},{changed:false,started:true}
+  ]);
   await host.stop();
   assert.doesNotMatch(rebuild(),/company-collab/);
   write('user/company-collab.json','{"serverUrl":"bad"}');
