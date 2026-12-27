@@ -30,6 +30,63 @@
       return safe === '已隐藏' ? '' : safe;
     } catch { return ''; }
   };
+  const fillComposer = async promptText => {
+    const text = String(promptText || '').trim();
+    if (!text) return false;
+    let draftBlocked = false;
+    try {
+      const scope = (typeof document.querySelector === 'function' && document.querySelector('main')) || document;
+      const candidates = typeof scope.querySelectorAll === 'function'
+        ? Array.from(scope.querySelectorAll('textarea, [contenteditable="true"], [role="textbox"]'))
+            .filter(n => !drawer.contains(n) && !n.disabled && !n.readOnly
+              && !n.closest?.('[role="dialog"], aside, header, nav')
+              && (typeof n.getBoundingClientRect !== 'function' || n.getBoundingClientRect().width > 0))
+        : [];
+      const target = candidates[candidates.length - 1];
+      if (target) {
+        const isTextarea = target.tagName === 'TEXTAREA' || target.tag === 'textarea';
+        const existing = String(isTextarea ? (target.value ?? '') : (target.textContent ?? '')).trim();
+        if (existing && existing !== text) {
+          draftBlocked = true;
+        } else {
+          target.focus?.();
+          if (isTextarea) {
+            const setter = Object.getOwnPropertyDescriptor(globalThis.HTMLTextAreaElement?.prototype || {}, 'value')?.set;
+            if (setter) setter.call(target, text);
+            else target.value = text;
+            if (typeof target.dispatchEvent === 'function' && typeof Event === 'function') {
+              target.dispatchEvent(new Event('input', { bubbles:true }));
+            }
+            if (String(target.value ?? '').trim() === text) return true;
+          } else {
+            let wrote = false;
+            if (typeof document.execCommand === 'function') {
+              try {
+                document.execCommand('selectAll', false);
+                wrote = Boolean(document.execCommand('insertText', false, text));
+              } catch {}
+            }
+            if (!wrote) {
+              target.textContent = text;
+              if (typeof target.dispatchEvent === 'function' && typeof Event === 'function') {
+                target.dispatchEvent(new Event('input', { bubbles:true }));
+              }
+            }
+            if (String(target.textContent ?? '').trim().includes(text)) return true;
+          }
+        }
+      }
+    } catch {}
+    try {
+      if (globalThis.navigator?.clipboard?.writeText) {
+        await globalThis.navigator.clipboard.writeText(text);
+        message = draftBlocked ? '对话框已有草稿，已复制问法到剪贴板，可按需粘贴。' : '已复制问法，粘贴到对话框即可发送。';
+        return false;
+      }
+    } catch {}
+    message = draftBlocked ? '对话框已有草稿，请先清空或直接发送这句问法。' : '请直接把这句问法发到聊天框即可。';
+    return false;
+  };
   const pill = el('button','协同','cc-pill notranslate');
   const drawer = el('section',null,'cc-drawer notranslate');
   const notice = el('div','','cc-notice');
@@ -294,24 +351,49 @@
           : '本机暂未加载共享规则与技能，请点击下方「立即同步」';
         const statusCard = el('div',statusText,'cc-status');
         list.append(statusCard);
-        const renderGroup = (heading, groupItems) => {
-          if (!groupItems.length) return;
-          list.append(el('small',heading,'cc-group-title'));
-          for (const item of groupItems) {
+        const skillItems = (assets.items || []).filter(i => i.kind === 'skill');
+        const ruleItems = (assets.items || []).filter(i => i.kind === 'rule');
+        if (skillItems.length) {
+          list.append(el('small','共享技能（点常用问法直接填入对话框）','cc-group-title'));
+          for (const item of skillItems) {
             const expanded = openAsset === item.path;
             const card = el('article',null,'cc-asset');
             const head = el('div',null,'cc-row');
-            const tag = item.kind === 'skill' && !item.isMain ? '清单 · ' : '';
-            head.append(el('strong',tag + item.title),button(expanded ? '收起' : '查看',async () => {
+            const tag = !item.isMain ? '清单 · ' : '';
+            head.append(el('strong',tag + item.title),button(expanded ? '收起' : '完整说明',async () => {
+              openAsset = expanded ? '' : item.path;
+            }));
+            card.append(head);
+            if (item.isMain && item.summary) card.append(el('div',item.summary,'cc-summary'));
+            if (item.isMain && Array.isArray(item.examples) && item.examples.length) {
+              const exBox = el('div',null,'cc-examples');
+              for (const q of item.examples) {
+                exBox.append(button(q,async () => {
+                  const filled = await fillComposer(q);
+                  if (filled) close();
+                },'cc-example-btn'));
+              }
+              card.append(exBox);
+            }
+            if (item.isMain && item.caution) card.append(el('small','注意：' + item.caution,'cc-caution'));
+            if (expanded) card.append(el('pre',item.content || '（空内容）','cc-doc'));
+            list.append(card);
+          }
+        }
+        if (ruleItems.length) {
+          list.append(el('small','共享规则（全局自动生效）','cc-group-title'));
+          for (const item of ruleItems) {
+            const expanded = openAsset === item.path;
+            const card = el('article',null,'cc-asset');
+            const head = el('div',null,'cc-row');
+            head.append(el('strong',item.title),button(expanded ? '收起' : '查看',async () => {
               openAsset = expanded ? '' : item.path;
             }));
             card.append(head);
             if (expanded) card.append(el('pre',item.content || '（空内容）','cc-doc'));
             list.append(card);
           }
-        };
-        renderGroup('共享规则', (assets.items || []).filter(i => i.kind === 'rule'));
-        renderGroup('共享技能', (assets.items || []).filter(i => i.kind === 'skill'));
+        }
       }
     } else if (tab === 2) {
       if (!changes?.length) list.append(el('p',busy ? '读取中…' : '暂无改动记录'));

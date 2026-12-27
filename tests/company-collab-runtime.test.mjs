@@ -172,7 +172,8 @@ test('四个页签、规则技能查看、交单、只读改动、自动切窗�
     listSharedAssets:()=>({ok:true,installed:true,releaseId:'20261227T131957Z-2ea7b6eb',versionLabel:'12/27 · 2ea7b',
       hooksReady:true,rulesCount:1,skillsCount:1,items:[
         {path:'rules/01-团队经营与协作准则.md',kind:'rule',skillName:null,isMain:true,title:'团队经营与协作准则',size:42,content:'# 团队经营与协作准则\n平台黑盒思维'},
-        {path:'skills/ego-browser/SKILL.md',kind:'skill',skillName:'ego-browser',isMain:true,title:'浏览器操作（ego-browser）',size:36,content:'# 浏览器操作\n默认只读'}
+        {path:'skills/ego-browser/SKILL.md',kind:'skill',skillName:'ego-browser',isMain:true,title:'浏览器操作（ego-browser）',
+          summary:'协助查看网页和截图',examples:['打开后台截个图'],caution:'默认只读',size:36,content:'# 浏览器操作\n默认只读'}
       ]}),
     refreshData:()=>({ok:true,...bound}),
     startTask:()=>({ok:true,conversationId:'conv1',collab_key:'mock-key'})
@@ -188,6 +189,8 @@ test('四个页签、规则技能查看、交单、只读改动、自动切窗�
   assert.match(ui.drawer.textContent,/已生效 · 版本 12\/27 · 2ea7b · 1 份规则 · 1 套技能 · 安全护栏已启用/);
   assert.match(ui.drawer.textContent,/团队经营与协作准则/);
   assert.match(ui.drawer.textContent,/浏览器操作（ego-browser）/);
+  assert.match(ui.drawer.textContent,/协助查看网页和截图/);
+  assert.ok(ui.button('打开后台截个图'));
   await ui.button('查看').click();
   assert.match(ui.drawer.className,/cc-drawer-wide/);
   assert.match(ui.drawer.textContent,/平台黑盒思维/);

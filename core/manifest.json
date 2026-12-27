@@ -33,20 +33,20 @@
       "bytes": 4507
     },
     "collab/lib/rules-sync.mjs": {
-      "sha256": "11d261b365ea57479027d3c17250fed7a2aa2551c6ab662a922e39ebf514734d",
-      "bytes": 10324
+      "sha256": "fede4ee5fad7dee2dbfb80ea11c7b8f4a9a10d10299e4b942b35eef34ebd029c",
+      "bytes": 11198
     },
     "collab/lib/switch-rules.ps1": {
       "sha256": "7621d190f42ca2dad28fbd15e7052769a9bdfd0cf8a93415005b46ee5996b298",
       "bytes": 1458
     },
     "collab/runtime.css": {
-      "sha256": "e924947e511686515d28b7bd17f75a8314566448731cf0350c86ea47cd57164f",
-      "bytes": 4034
+      "sha256": "82aafd612e0032c7c2554eb00196fb1ce73769d98dfd5b5361a10282e72ec43a",
+      "bytes": 4428
     },
     "collab/runtime.js": {
-      "sha256": "b087d778de8a9d8b6a0d2431225b4e83205a3dec5df3f53c3c5f0edf7101698b",
-      "bytes": 20077
+      "sha256": "95b3af67fbb32c1060008cda6806ca8678af3277fc583fc6a6d414044f7a3df0",
+      "bytes": 24157
     },
     "collab/scripts/task-cli.mjs": {
       "sha256": "cca75bc567d0c27a6db67799bb15e4f9cf8f35cac9ea31cb4911deb1eb050b25",

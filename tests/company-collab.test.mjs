@@ -452,7 +452,7 @@ test('内置协同 listInstalledAssets 与 listSharedAssets 读取生效规则�
   fs.writeFileSync(path.join(target,'.release.json'),JSON.stringify({id:'20261227T131957Z-2ea7b6eb',sha256:'a'.repeat(64)}));
   fs.writeFileSync(path.join(target,'hooks.json'),'{}');
   fs.writeFileSync(path.join(target,'rules/01-团队经营与协作准则.md'),'# 团队经营与协作准则\n平台黑盒思维\n"password": "plain-pass"\n{"apiKey":"demo tail"}\nAuthorization: Bearer secret-bearer\ntoken: Bearer nested-abc');
-  fs.writeFileSync(path.join(target,'skills/ego-browser/SKILL.md'),'---\nname: ego-browser\n---\n# 浏览器操作\n默认只读');
+  fs.writeFileSync(path.join(target,'skills/ego-browser/SKILL.md'),'---\nname: ego-browser\n---\n# 浏览器操作\n- **能帮你干啥**：协助查看网页和截图\n- **常用问法**：`打开后台截个图` | `核对计划出价`\n- **注意事项**：默认只读不改后台');
   fs.symlinkSync(outside,path.join(target,'rules/99-escape.md'));
 
   const badHooks = await listInstalledAssets(pluginsDir);
@@ -465,6 +465,9 @@ test('内置协同 listInstalledAssets 与 listSharedAssets 读取生效规则�
   assert.equal(assets.items.length,2);
   assert.match(assets.items[0].content,/平台黑盒思维/);
   assert.doesNotMatch(assets.items[0].content,/plain-pass|secret-bearer|demo|tail|nested-abc/);
+  assert.equal(assets.items[1].summary,'协助查看网页和截图');
+  assert.deepEqual(assets.items[1].examples,['打开后台截个图','核对计划出价']);
+  assert.equal(assets.items[1].caution,'默认只读不改后台');
 
   const altPlugins = path.join(extDir,'alt-plugins');
   fs.mkdirSync(altPlugins,{recursive:true});

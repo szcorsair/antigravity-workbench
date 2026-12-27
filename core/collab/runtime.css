@@ -50,4 +50,8 @@
 .cc-drawer .cc-group-title {font-weight:600;margin-top:4px}
 .cc-drawer .cc-asset strong {font-size:13px}
 .cc-drawer .cc-doc {margin:6px 0 0;padding:10px;border-radius:8px;background:var(--cc-soft);border:1px solid var(--cc-line);font:12px/1.6 system-ui,sans-serif;white-space:pre-wrap;word-break:break-word;max-height:340px;overflow:auto}
+.cc-drawer .cc-summary {font-size:12px;line-height:1.45;margin-top:2px}
+.cc-drawer .cc-examples {display:flex;flex-direction:column;gap:5px;margin-top:4px}
+.cc-drawer .cc-example-btn {text-align:left;white-space:normal;font-size:12px;line-height:1.4;padding:6px 8px;border:1px solid var(--cc-line);background:var(--cc-bg)}
+.cc-drawer .cc-caution {font-size:11px;line-height:1.4;margin-top:2px}
 .cc-drawer footer .cc-link {color:inherit;text-decoration:underline;text-underline-offset:2px}

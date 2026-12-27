@@ -68,6 +68,24 @@ function extractTitle(content,relPath) {
   return path.basename(relPath,'.md');
 }
 
+function extractCardMeta(content) {
+  const pick = label => {
+    const m = new RegExp('^[-*]\\s*\\*\\*' + label + '\\*\\*[：:]\\s*(.+?)\\s*$','m').exec(content);
+    return m ? m[1].trim() : '';
+  };
+  let summary = pick('能帮你干啥');
+  if (!summary) {
+    const desc = /^description:\s*(.+?)\s*$/m.exec(content);
+    if (desc) summary = desc[1].trim().replace(/^["']|["']$/g,'');
+  }
+  const rawExamples = pick('常用问法');
+  const examples = rawExamples
+    ? rawExamples.split(/[|｜]/).map(s => s.trim().replace(/^`|`$/g,'').trim()).filter(Boolean).slice(0,4)
+    : [];
+  const caution = pick('注意事项');
+  return { summary, examples, caution };
+}
+
 function redactSecrets(text) {
   return String(text ?? '')
     .replace(/(?:sk-|ghp_|github_pat_|xox[baprs]-)\S+|bearer\s+\S+/gi,'【已脱敏】')
@@ -131,12 +149,16 @@ export async function listInstalledAssets(pluginsDir = path.join(os.homedir(),'.
         const content = redactSecrets(raw).trim();
         const parts = rel.split('/');
         const skillName = kind === 'skill' && parts.length >= 2 ? parts[1] : null;
+        const meta = kind === 'skill' ? extractCardMeta(content) : { summary:'',examples:[],caution:'' };
         items.push({
           path:rel,
           kind,
           skillName,
           isMain:kind === 'skill' ? parts.length === 3 && parts[2] === 'SKILL.md' : true,
           title:extractTitle(content,rel),
+          summary:meta.summary,
+          examples:meta.examples,
+          caution:meta.caution,
           size:st.size,
           content
         });
