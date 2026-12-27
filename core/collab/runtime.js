@@ -2,7 +2,7 @@
   'use strict';
   let alive = true, unsubscribe, observer, timer;
   let state = {status:'loading'}, capability, claimed = false, paused = false, busy = false;
-  let tab = 0, changes, draft = '', selected = '', project = '', message = '';
+  let tab = 0, changes, assets, openAsset = '', draft = '', selected = '', project = '', message = '';
   const events = new AbortController();
   const el = (tag,text,cls) => {
     const node = document.createElement(tag);
@@ -80,8 +80,8 @@
   function accept(data) {
     if (!alive || !data?.status) return;
     if (state.bound && data.bound === false) {
-      changes = capability = undefined;
-      selected = draft = project = '';
+      changes = assets = capability = undefined;
+      openAsset = selected = draft = project = '';
       tab = 0;
       if (!drawer.hidden) void guard(detect)();
     }
@@ -165,10 +165,17 @@
     if (data.ok) accept(data);
     else message = '待办刷新失败，请检查网络和授权。';
   }
+  async function loadAssets() {
+    assets = undefined;
+    const result = await call('listSharedAssets');
+    if (result.ok) assets = result;
+    else message = '暂时无法读取已加载的规则与技能。';
+  }
   async function sync() {
     const data = await call('syncRulesNow');
-    message = data.ok ? '规则已同步' : '规则同步失败，已保留原版。';
+    message = data.ok ? '规则与技能已同步' : '同步失败，已保留原版。';
     await reload();
+    if (tab === 3) await loadAssets();
   }
   function button(label,action,cls) {
     const b = el('button',label,cls);
@@ -259,14 +266,17 @@
   }
   function bound() {
     const tabs = el('nav');
-    ['待办','交单验收','最近改动留底'].forEach((name,i) => {
+    ['待办','交单验收','最近改动','规则技能'].forEach((name,i) => {
       const b = button(name,async () => {
         tab = i;
+        if (i !== 3) openAsset = '';
         if (i === 2) {
           changes = undefined;
           const result = await call('listRecentChanges');
           if (result.ok && state.bound) changes = result.changes;
           else message = '暂时无法读取改动记录。';
+        } else if (i === 3) {
+          await loadAssets();
         }
       });
       b.setAttribute('aria-pressed',String(tab === i));
@@ -275,7 +285,35 @@
     drawer.append(tabs);
     const list = el('div',null,'cc-list');
     const tasks = state.tasks ?? [];
-    if (tab === 2) {
+    if (tab === 3) {
+      if (!assets) {
+        list.append(el('p',busy ? '读取中…' : '暂未读取到共享规则与技能'));
+      } else {
+        const statusText = assets.installed
+          ? '已生效 · 版本 ' + assets.versionLabel + ' · ' + assets.rulesCount + ' 份规则 · ' + assets.skillsCount + ' 套技能' + (assets.hooksReady ? ' · 安全护栏已启用' : '')
+          : '本机暂未加载共享规则与技能，请点击下方「立即同步」';
+        const statusCard = el('div',statusText,'cc-status');
+        list.append(statusCard);
+        const renderGroup = (heading, groupItems) => {
+          if (!groupItems.length) return;
+          list.append(el('small',heading,'cc-group-title'));
+          for (const item of groupItems) {
+            const expanded = openAsset === item.path;
+            const card = el('article',null,'cc-asset');
+            const head = el('div',null,'cc-row');
+            const tag = item.kind === 'skill' && !item.isMain ? '清单 · ' : '';
+            head.append(el('strong',tag + item.title),button(expanded ? '收起' : '查看',async () => {
+              openAsset = expanded ? '' : item.path;
+            }));
+            card.append(head);
+            if (expanded) card.append(el('pre',item.content || '（空内容）','cc-doc'));
+            list.append(card);
+          }
+        };
+        renderGroup('共享规则', (assets.items || []).filter(i => i.kind === 'rule'));
+        renderGroup('共享技能', (assets.items || []).filter(i => i.kind === 'skill'));
+      }
+    } else if (tab === 2) {
       if (!changes?.length) list.append(el('p',busy ? '读取中…' : '暂无改动记录'));
       for (const item of changes ?? []) {
         const row = el('article');
@@ -361,7 +399,11 @@
     }
     drawer.append(list);
     const footer = el('footer');
-    footer.append(el('span',clean(state.memberCode)),el('span','规则 '+clean(state.rulesVersion ?? '待同步')),
+    const verBtn = button('规则 '+clean(state.rulesVersion ?? '待同步'),async () => {
+      tab = 3;
+      await loadAssets();
+    },'cc-link');
+    footer.append(el('span',clean(state.memberCode)),verBtn,
       button('立即同步',sync),el('span',state.egoWriteMode === 'confirm' ? '逐次确认中' : '只读保护中'));
     drawer.append(footer);
   }
@@ -382,6 +424,7 @@
     const focused = document.activeElement;
     const editing = !busy && drawer.contains(focused) && ['TEXTAREA','INPUT'].includes(focused.tagName)
       && !['checkbox','password'].includes(focused.type);
+    drawer.classList.toggle('cc-drawer-wide', tab === 3 && Boolean(openAsset));
     drawer.replaceChildren();
     const header = el('header');
     const exit = el('button','关闭');

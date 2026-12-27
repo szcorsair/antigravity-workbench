@@ -45,3 +45,9 @@
   padding:10px;border-radius:8px;font-weight:600}
 .cc-drawer .cc-notice {font-size:12px;color:var(--cc-accent)}
 .cc-drawer .cc-notice:empty {display:none}
+.cc-drawer.cc-drawer-wide {width:min(520px,calc(100vw - 24px))}
+.cc-drawer .cc-status {font-size:12px;padding:8px 10px;border-radius:8px;background:var(--cc-soft);border:1px solid var(--cc-line);line-height:1.45}
+.cc-drawer .cc-group-title {font-weight:600;margin-top:4px}
+.cc-drawer .cc-asset strong {font-size:13px}
+.cc-drawer .cc-doc {margin:6px 0 0;padding:10px;border-radius:8px;background:var(--cc-soft);border:1px solid var(--cc-line);font:12px/1.6 system-ui,sans-serif;white-space:pre-wrap;word-break:break-word;max-height:340px;overflow:auto}
+.cc-drawer footer .cc-link {color:inherit;text-decoration:underline;text-underline-offset:2px}

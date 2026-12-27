@@ -1,7 +1,7 @@
 import { defaultUserDir, loadConfig, saveServerUrl } from './lib/config.mjs';
 import { createCollabClient } from './lib/collab-client.mjs';
 import { sanitizeError } from './lib/hw-keystore.mjs';
-import { syncRules, installedVersion } from './lib/rules-sync.mjs';
+import { syncRules, installedVersion, listInstalledAssets } from './lib/rules-sync.mjs';
 
 const fail = message => ({ ok:false,message });
 
@@ -181,6 +181,21 @@ export function createExtension(hostCtx, { keystore = hostCtx.keystore, pluginsD
       case 'listRecentChanges': {
         const rows = await client.listTasks({entry_kind:'change',limit:payload.limit});
         return {ok:true,changes:rows.map(changeView)};
+      }
+      case 'listSharedAssets': {
+        const assets = await listInstalledAssets(pluginsDir);
+        const rulesCount = assets.items.filter(item => item.kind === 'rule').length;
+        const skillNames = new Set(assets.items.filter(item => item.kind === 'skill').map(item => item.skillName || item.path));
+        return {
+          ok:true,
+          installed:assets.installed,
+          releaseId:assets.releaseId,
+          versionLabel:assets.releaseId ? releaseLabel(assets.releaseId) : '待同步',
+          hooksReady:assets.hooksReady,
+          rulesCount,
+          skillsCount:skillNames.size,
+          items:assets.items
+        };
       }
       default: return fail('不支持的操作。');
     }

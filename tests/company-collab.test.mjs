@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createKeystore, sanitizeError } from '../core/collab/lib/hw-keystore.mjs';
 import { createCollabClient } from '../core/collab/lib/collab-client.mjs';
-import { syncRules } from '../core/collab/lib/rules-sync.mjs';
+import { syncRules, listInstalledAssets } from '../core/collab/lib/rules-sync.mjs';
 import { createExtensionHost, loadExtensionClientAssets } from '../core/daemon/extensions.mjs';
 import { createExtension } from '../core/collab/daemon.mjs';
 
@@ -438,6 +438,53 @@ for (const mode of ['readonly','confirm']) {
     assert.match(hook('ego-lite','evaluate','PostToolUse').overwriteResult,/回查.*账本/);
   });
 }
+
+test('内置协同 listInstalledAssets 与 listSharedAssets 读取生效规则技能、拒绝根链接逃逸并脱敏',async t => {
+  const {extDir,userDir,pluginsDir,target} = workspace(t);
+  const empty = await listInstalledAssets(pluginsDir);
+  assert.equal(empty.installed,false);
+  assert.deepEqual(empty.items,[]);
+
+  const outside = path.join(extDir,'secret.md');
+  fs.writeFileSync(outside,'# 外部秘密\n不应被读出');
+  fs.mkdirSync(path.join(target,'rules'),{recursive:true});
+  fs.mkdirSync(path.join(target,'skills/ego-browser'),{recursive:true});
+  fs.writeFileSync(path.join(target,'.release.json'),JSON.stringify({id:'20261227T131957Z-2ea7b6eb',sha256:'a'.repeat(64)}));
+  fs.writeFileSync(path.join(target,'hooks.json'),'{}');
+  fs.writeFileSync(path.join(target,'rules/01-团队经营与协作准则.md'),'# 团队经营与协作准则\n平台黑盒思维\n"password": "plain-pass"\n{"apiKey":"demo tail"}\nAuthorization: Bearer secret-bearer\ntoken: Bearer nested-abc');
+  fs.writeFileSync(path.join(target,'skills/ego-browser/SKILL.md'),'---\nname: ego-browser\n---\n# 浏览器操作\n默认只读');
+  fs.symlinkSync(outside,path.join(target,'rules/99-escape.md'));
+
+  const badHooks = await listInstalledAssets(pluginsDir);
+  assert.equal(badHooks.hooksReady,false);
+  fs.writeFileSync(path.join(target,'hooks.json'),JSON.stringify({'company-ego-guard':{PreToolUse:[{matcher:'x'}],PostToolUse:[{matcher:'x'}]}}));
+
+  const assets = await listInstalledAssets(pluginsDir);
+  assert.equal(assets.installed,true);
+  assert.equal(assets.hooksReady,true);
+  assert.equal(assets.items.length,2);
+  assert.match(assets.items[0].content,/平台黑盒思维/);
+  assert.doesNotMatch(assets.items[0].content,/plain-pass|secret-bearer|demo|tail|nested-abc/);
+
+  const altPlugins = path.join(extDir,'alt-plugins');
+  fs.mkdirSync(altPlugins,{recursive:true});
+  fs.symlinkSync(extDir,path.join(altPlugins,'company-collab-rules'));
+  const escaped = await listInstalledAssets(altPlugins);
+  assert.equal(escaped.installed,false);
+
+  const {store} = setup(t);
+  store.c = creds;
+  const host = { extDir, userDir, broadcast(){}, callConversationService:async()=>({}) };
+  const ext = createExtension(host,{keystore:store,pluginsDir,extDir});
+  await ext.start();
+  const res = await ext.handleAction('listSharedAssets');
+  assert.equal(res.ok,true);
+  assert.equal(res.installed,true);
+  assert.equal(res.rulesCount,1);
+  assert.equal(res.skillsCount,1);
+  assert.equal(res.versionLabel,'12/27 · 2ea7b');
+  await ext.stop();
+});
 
 const collab = 'company-collab';
 

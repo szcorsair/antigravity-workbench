@@ -60,6 +60,94 @@ export async function installedVersion(pluginsDir = path.join(os.homedir(),'.gem
   return JSON.parse(await fs.readFile(marker,'utf8')).id;
 }
 
+function extractTitle(content,relPath) {
+  const heading = /^#\s+(.+?)\s*$/m.exec(content);
+  if (heading) return heading[1].trim();
+  const frontName = /^name:\s*(.+?)\s*$/m.exec(content);
+  if (frontName) return frontName[1].trim();
+  return path.basename(relPath,'.md');
+}
+
+function redactSecrets(text) {
+  return String(text ?? '')
+    .replace(/(?:sk-|ghp_|github_pat_|xox[baprs]-)\S+|bearer\s+\S+/gi,'【已脱敏】')
+    .replace(/["']?(?:password|api[_-]?key|token|secret)["']?\s*[:=]\s*(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"',}]+)/gi,'【已脱敏】');
+}
+
+async function isHooksValid(base) {
+  const file = path.join(base,'hooks.json');
+  const st = await inspect(file);
+  if (!st || st.isSymbolicLink() || !st.isFile() || st.size === 0 || st.size > 65536) return false;
+  try {
+    const parsed = JSON.parse(await fs.readFile(file,'utf8'));
+    const guard = parsed?.['company-ego-guard'];
+    return Array.isArray(guard?.PreToolUse) && guard.PreToolUse.length > 0
+      && Array.isArray(guard?.PostToolUse) && guard.PostToolUse.length > 0;
+  } catch { return false; }
+}
+
+export async function listInstalledAssets(pluginsDir = path.join(os.homedir(),'.gemini/config/plugins')) {
+  const target = path.join(pluginsDir,pluginName);
+  const stat = await inspect(target);
+  if (!stat) return { installed:false,releaseId:null,hooksReady:false,items:[] };
+  let base;
+  try {
+    base = await fs.realpath(target);
+    if (stat.isSymbolicLink()) {
+      const storage = await fs.realpath(path.join(path.dirname(pluginsDir),'.company-collab-releases'));
+      if (path.dirname(base) !== storage || !path.basename(base).startsWith('release-')) {
+        return { installed:false,releaseId:null,hooksReady:false,items:[] };
+      }
+    } else if (!stat.isDirectory()) {
+      return { installed:false,releaseId:null,hooksReady:false,items:[] };
+    }
+  } catch { return { installed:false,releaseId:null,hooksReady:false,items:[] }; }
+  let releaseId = null;
+  const marker = path.join(base,'.release.json');
+  const markerStat = await inspect(marker);
+  if (markerStat && !markerStat.isSymbolicLink() && markerStat.isFile()) {
+    try { releaseId = JSON.parse(await fs.readFile(marker,'utf8')).id ?? null; }
+    catch { releaseId = null; }
+  }
+  const hooksReady = await isHooksValid(base);
+  const items = [];
+  async function walk(dir,kind) {
+    let entries;
+    try { entries = await fs.readdir(dir,{withFileTypes:true}); }
+    catch { return; }
+    entries.sort((a,b) => a.name.localeCompare(b.name,'zh-CN'));
+    for (const entry of entries) {
+      if (items.length >= 100 || entry.name.startsWith('.')) continue;
+      const full = path.join(dir,entry.name);
+      const st = await inspect(full);
+      if (!st || st.isSymbolicLink()) continue;
+      if (st.isDirectory()) {
+        await walk(full,kind);
+      } else if (st.isFile() && entry.name.endsWith('.md') && st.size <= 262144) {
+        const real = await fs.realpath(full);
+        if (real !== base && !real.startsWith(base + path.sep)) continue;
+        const rel = path.relative(base,real).split(path.sep).join('/');
+        const raw = await fs.readFile(real,'utf8');
+        const content = redactSecrets(raw).trim();
+        const parts = rel.split('/');
+        const skillName = kind === 'skill' && parts.length >= 2 ? parts[1] : null;
+        items.push({
+          path:rel,
+          kind,
+          skillName,
+          isMain:kind === 'skill' ? parts.length === 3 && parts[2] === 'SKILL.md' : true,
+          title:extractTitle(content,rel),
+          size:st.size,
+          content
+        });
+      }
+    }
+  }
+  await walk(path.join(base,'rules'),'rule');
+  await walk(path.join(base,'skills'),'skill');
+  return { installed:Boolean(releaseId && items.length),releaseId,hooksReady,items };
+}
+
 export async function syncRules(client,{ version='current',extDir=root,
   pluginsDir=path.join(os.homedir(),'.gemini/config/plugins') } = {}) {
   const manifest = await client.getRulesManifest(version);

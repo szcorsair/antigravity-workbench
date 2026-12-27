@@ -165,20 +165,34 @@ test('无 TPM 必须手动勾选，保留前导零，待审批自动轮询，领
   ui.safe();
   ui.stop();
 });
-test('三个页签、交单、只读改动、自动切窗和凭据隔离',async () => {
+test('四个页签、规则技能查看、交单、只读改动、自动切窗和凭据隔离',async () => {
   const ui = mount({...bound,claim_token:'mock-claim'},{
     listRecentChanges:()=>({ok:true,changes:[{time:'今天',actor:'运营',title:'调价',before:'20',after:'23',device_secret:'mock-secret'},
       {time:'今天',actor:'运营',title:'sk-unsafe',before:'claim_token=mock-claim',after:'23'}]}),
+    listSharedAssets:()=>({ok:true,installed:true,releaseId:'20261227T131957Z-2ea7b6eb',versionLabel:'12/27 · 2ea7b',
+      hooksReady:true,rulesCount:1,skillsCount:1,items:[
+        {path:'rules/01-团队经营与协作准则.md',kind:'rule',skillName:null,isMain:true,title:'团队经营与协作准则',size:42,content:'# 团队经营与协作准则\n平台黑盒思维'},
+        {path:'skills/ego-browser/SKILL.md',kind:'skill',skillName:'ego-browser',isMain:true,title:'浏览器操作（ego-browser）',size:36,content:'# 浏览器操作\n默认只读'}
+      ]}),
     refreshData:()=>({ok:true,...bound}),
     startTask:()=>({ok:true,conversationId:'conv1',collab_key:'mock-key'})
   });
   await flush();
   await ui.pill.click();
-  assert.equal(ui.find('nav').children.length,3);
+  assert.equal(ui.find('nav').children.length,4);
   assert.match(ui.drawer.textContent,/ops_b规则 v1立即同步只读保护中/);
-  await ui.button('最近改动留底').click();
+  await ui.button('最近改动').click();
   assert.match(ui.drawer.textContent,/今天 · 运营调价20 → 23/);
   ui.safe();
+  await ui.button('规则技能').click();
+  assert.match(ui.drawer.textContent,/已生效 · 版本 12\/27 · 2ea7b · 1 份规则 · 1 套技能 · 安全护栏已启用/);
+  assert.match(ui.drawer.textContent,/团队经营与协作准则/);
+  assert.match(ui.drawer.textContent,/浏览器操作（ego-browser）/);
+  await ui.button('查看').click();
+  assert.match(ui.drawer.className,/cc-drawer-wide/);
+  assert.match(ui.drawer.textContent,/平台黑盒思维/);
+  await ui.button('收起').click();
+  assert.doesNotMatch(ui.drawer.className,/cc-drawer-wide/);
   await ui.button('交单验收').click();
   const area = ui.find('textarea');
   area.value='库存已核对';
