@@ -9,10 +9,141 @@ import { fileURLToPath } from 'node:url';
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const root = fileURLToPath(new URL('../',import.meta.url));
 const pluginName = 'company-collab-rules';
+const GENERATED_MARKER = '<!-- generated-by-company-collab-rules-sync -->';
 const invalid = () => new Error('规则包校验失败，未启用新版本。');
 async function inspect(file) {
   try { return await fs.lstat(file); }
   catch (err) { if (err.code !== 'ENOENT') throw err; return null; }
+}
+
+const shellQuote = (value, platform = process.platform) =>
+  platform === 'win32' ? '"' + value + '"' : "'" + value.replaceAll("'", "'\\''") + "'";
+
+// macOS Homebrew 升级清理旧小版本目录后会破坏 Cellar 绝对路径，优先解析稳定软链。
+export async function resolveNodeBinary(execPath = process.execPath, platform = process.platform) {
+  if (platform === 'win32') return execPath;
+  const cellar = /^(\/opt\/homebrew|\/usr\/local)\/Cellar\/node\/[^/]+\/bin\/node$/.exec(execPath);
+  if (cellar) {
+    const stable = cellar[1] + '/bin/node';
+    try {
+      await fs.access(stable, fs.constants.X_OK);
+      return stable;
+    } catch {
+      // 稳定入口不存在时回退当前解释器路径。
+    }
+  }
+  return execPath;
+}
+
+function hasAlwaysOnFrontmatter(content) {
+  const fm = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(content);
+  return Boolean(fm && /^\s*trigger\s*:\s*always_on\s*$/m.test(fm[1]));
+}
+
+function isGeneratedRule(content) {
+  return content.includes(GENERATED_MARKER);
+}
+
+async function assertContainedDir(baseDir, subDir) {
+  const baseReal = await fs.realpath(baseDir);
+  const subStat = await inspect(subDir);
+  if (subStat) {
+    if (subStat.isSymbolicLink() || !subStat.isDirectory()) throw invalid();
+    const subReal = await fs.realpath(subDir);
+    if (subReal !== baseReal && !subReal.startsWith(baseReal + path.sep)) throw invalid();
+  } else {
+    await fs.mkdir(subDir, { recursive: true });
+    const createdReal = await fs.realpath(subDir);
+    if (createdReal !== baseReal && !createdReal.startsWith(baseReal + path.sep)) throw invalid();
+  }
+}
+
+async function atomicWriteIfChanged(baseDir, file, content, { requireGenerated = false } = {}) {
+  await assertContainedDir(baseDir, path.dirname(file));
+  const st = await inspect(file);
+  if (st) {
+    if (st.isSymbolicLink() || !st.isFile()) throw invalid();
+    const existing = await fs.readFile(file, 'utf8');
+    if (requireGenerated && !isGeneratedRule(existing)) throw invalid();
+    if (existing === content) return false;
+  }
+  const tmp = file + '.' + randomUUID();
+  try {
+    await fs.writeFile(tmp, content, { flag: 'wx' });
+    await fs.rename(tmp, file);
+  } finally {
+    await fs.rm(tmp, { force: true });
+  }
+  return true;
+}
+
+async function pickGeneratedRulePath(rulesDir, candidates) {
+  for (const name of candidates) {
+    const file = path.join(rulesDir, name);
+    const st = await inspect(file);
+    if (!st) return file;
+    if (st.isSymbolicLink() || !st.isFile()) continue;
+    const raw = await fs.readFile(file, 'utf8');
+    if (isGeneratedRule(raw)) return file;
+  }
+  throw invalid();
+}
+
+async function buildAutoLoadRule(dir, extDir, nodeBin) {
+  const rulesDir = path.join(dir, 'rules');
+  const rulesStat = await inspect(rulesDir);
+  if (rulesStat && (rulesStat.isSymbolicLink() || !rulesStat.isDirectory())) throw invalid();
+  if (rulesStat) await assertContainedDir(dir, rulesDir);
+  const sections = [];
+  let hasManifestAgents = false;
+  let entries = [];
+  try { entries = await fs.readdir(rulesDir, { withFileTypes: true }); }
+  catch { entries = []; }
+  entries.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
+  for (const entry of entries) {
+    if (!entry.name.endsWith('.md') || entry.name.startsWith('.')) continue;
+    const full = path.join(rulesDir, entry.name);
+    const st = await inspect(full);
+    if (!st || st.isSymbolicLink() || !st.isFile()) continue;
+    const raw = await fs.readFile(full, 'utf8');
+    if (isGeneratedRule(raw)) continue;
+    if (entry.name === 'AGENTS.md' || entry.name === 'GEMINI.md') {
+      hasManifestAgents = true;
+      continue;
+    }
+    if (!hasAlwaysOnFrontmatter(raw) && raw.trim()) {
+      sections.push(raw.trim());
+    }
+  }
+  const taskCli = path.resolve(extDir, 'scripts/task-cli.mjs');
+  const taskCliStat = await inspect(taskCli);
+  if (taskCliStat?.isFile()) {
+    const cmd = shellQuote(nodeBin) + ' ' + shellQuote(taskCli);
+    sections.push([
+      '## 本机免密钥交单脚本入口（自动生成）',
+      '',
+      '收到发起人当场明确回复「确认交单 / OK」后，直接调用本机脚本回传共享账本（未经确认严禁擅自交单）：',
+      `- 交单：\`${cmd} handoff --task <任务编号> --summary "<简短完工小结>"\``,
+      `- 验收归档：\`${cmd} accept --task <任务编号>\``,
+      `- 追加备注：\`${cmd} note --task <任务编号> --content "<备注>"\``,
+      `- 查看待办：\`${cmd} list\``
+    ].join('\n'));
+  }
+  if (!sections.length) return null;
+  if (hasManifestAgents) {
+    const file = await pickGeneratedRulePath(rulesDir, [
+      '99-local-collab-bridge.md',
+      '99-local-collab-bridge-auto.md'
+    ]);
+    return {
+      file,
+      content: ['---', 'trigger: always_on', '---', GENERATED_MARKER, '', sections.join('\n\n---\n\n'), ''].join('\n')
+    };
+  }
+  return {
+    file: path.join(rulesDir, 'AGENTS.md'),
+    content: [GENERATED_MARKER, '', sections.join('\n\n---\n\n'), ''].join('\n')
+  };
 }
 
 // 系统 tar 只向 stdout 输出清单指定的单个文件，绝不让归档决定落盘路径或创建链接。
@@ -29,12 +160,12 @@ function unpack(buffer, entry) {
   });
 }
 
-async function hookConfig(extDir) {
+async function hookConfig(extDir, nodeBin) {
   const script = path.resolve(extDir,'hooks/ego-guard.mjs');
   await fs.access(script);
-  const quote = value => process.platform === 'win32' ? '"'+value+'"' : "'"+value.replaceAll("'","'\\''")+"'";
+  const resolvedNode = nodeBin ?? await resolveNodeBinary();
   const handlers = [{ matcher:'run_command|call_mcp_tool|.*ego[-_](?:browser|lite).*',
-    hooks:[{ type:'command',command:quote(process.execPath)+' '+quote(script) }] }];
+    hooks:[{ type:'command',command:shellQuote(resolvedNode)+' '+shellQuote(script) }] }];
   return JSON.stringify({ 'company-ego-guard':{ PreToolUse:handlers,PostToolUse:handlers } },null,2)+'\n';
 }
 
@@ -48,9 +179,15 @@ async function stageFiles(dir,manifest,buffer,extDir) {
     await fs.mkdir(path.dirname(file),{recursive:true});
     await fs.writeFile(file,bytes,{flag:'wx'});
   }
+  const nodeBin = await resolveNodeBinary();
+  const autoLoad = await buildAutoLoadRule(dir, extDir, nodeBin);
+  if (autoLoad) {
+    await fs.mkdir(path.dirname(autoLoad.file), { recursive: true });
+    await fs.writeFile(autoLoad.file, autoLoad.content, { flag: 'wx' });
+  }
   const write = (name,obj) => fs.writeFile(path.join(dir,name),JSON.stringify(obj,null,2)+'\n');
   await write('plugin.json',{ name:pluginName,displayName:'公司协同规则',version:'1.0.0' });
-  await fs.writeFile(path.join(dir,'hooks.json'),await hookConfig(extDir));
+  await fs.writeFile(path.join(dir,'hooks.json'),await hookConfig(extDir, nodeBin));
   await write('.release.json',{ id:manifest.release_id,sha256:manifest.bundle_sha256 });
 }
 
@@ -146,6 +283,7 @@ export async function listInstalledAssets(pluginsDir = path.join(os.homedir(),'.
         if (real !== base && !real.startsWith(base + path.sep)) continue;
         const rel = path.relative(base,real).split(path.sep).join('/');
         const raw = await fs.readFile(real,'utf8');
+        if (kind === 'rule' && isGeneratedRule(raw)) continue;
         const content = redactSecrets(raw).trim();
         const parts = rel.split('/');
         const skillName = kind === 'skill' && parts.length >= 2 ? parts[1] : null;
@@ -190,17 +328,15 @@ export async function syncRules(client,{ version='current',extDir=root,
   if (await inspect(marker)) {
     const local = JSON.parse(await fs.readFile(marker,'utf8'));
     if (local.id === id && local.sha256 === sha256) {
-      // 客户端拦截范围可先于服务端规则更新，单独原子替换本包生成的钩子。
-      const file = path.join(target,'hooks.json');
-      const expected = await hookConfig(extDir);
-      if ((await inspect(file))?.isFile() && await fs.readFile(file,'utf8') === expected)
-        return { updated:false,id };
-      const tmp = file+'.'+randomUUID();
-      try {
-        await fs.writeFile(tmp,expected,{flag:'wx'});
-        await fs.rename(tmp,file);
-      } finally { await fs.rm(tmp,{force:true}); }
-      return { updated:true,id };
+      // 客户端拦截范围与规则自动加载入口可先于服务端发版更新，单独原子替换本机生成文件。
+      const baseDir = old ?? target;
+      const nodeBin = await resolveNodeBinary();
+      const hooksChanged = await atomicWriteIfChanged(baseDir, path.join(baseDir,'hooks.json'), await hookConfig(extDir, nodeBin));
+      const autoLoad = await buildAutoLoadRule(baseDir, extDir, nodeBin);
+      const rulesChanged = autoLoad
+        ? await atomicWriteIfChanged(baseDir, autoLoad.file, autoLoad.content, { requireGenerated: true })
+        : false;
+      return { updated: hooksChanged || rulesChanged, id };
     }
   }
   const bundle = await client.getRulesBundle(version);

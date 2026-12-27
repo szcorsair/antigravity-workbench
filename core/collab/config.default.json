@@ -12,8 +12,11 @@
     "in_progress"
   ],
   "handoffStatus": "done",
+  "egoGuardEnabled": true,
   "egoWriteMode": "readonly",
-  "保护说明": "业务禁词仅在本机 user/company-collab.json 的 egoBlockedKeywords 中配置。下列正则用于识别写操作。",
+  "egoGuardWorkspacePrefixes": [],
+  "egoGuardSellerDomains": [],
+  "保护说明": "业务禁词、电商工作区前缀与卖家域名白名单仅在本机 user/company-collab.json 中配置。下列正则用于识别写操作。",
   "egoBlockedKeywords": [],
   "egoWritePatterns": [
     "\\beval\\b",

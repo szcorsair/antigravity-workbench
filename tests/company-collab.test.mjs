@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createKeystore, sanitizeError } from '../core/collab/lib/hw-keystore.mjs';
 import { createCollabClient } from '../core/collab/lib/collab-client.mjs';
-import { syncRules, listInstalledAssets } from '../core/collab/lib/rules-sync.mjs';
+import { syncRules, listInstalledAssets, resolveNodeBinary } from '../core/collab/lib/rules-sync.mjs';
 import { createExtensionHost, loadExtensionClientAssets } from '../core/daemon/extensions.mjs';
 import { createExtension } from '../core/collab/daemon.mjs';
 
@@ -644,4 +644,133 @@ test('旧版空地址首次配置只写新文件，保留旧设备的项目和�
   await host.init();
   await host.start();
   assert.equal((await host.handleAction(collab,'getState')).data.needsServerUrl,false);
+});
+
+test('规则同步生成 AGENTS.md 自动加载与本机交单入口、稳定 Node 路径且面板不重复展示', async t => {
+  const dirs = workspace(t);
+  const { client, store, responses } = setup(t);
+  store.c = creds;
+  await client.restore();
+  const a = release(dirs.extDir, 'auto-one');
+  responses.push(a.manifest, a.response(), a.manifest);
+  assert.equal((await syncRules(client, dirs)).updated, true);
+  assert.equal((await syncRules(client, dirs)).updated, false);
+
+  const generated = fs.readFileSync(path.join(dirs.target, 'rules/AGENTS.md'), 'utf8');
+  assert.match(generated, /auto-one/);
+  assert.match(generated, /本机免密钥交单脚本入口/);
+  assert.match(generated, /task-cli\.mjs.*handoff --task/);
+  assert.match(generated, /task-cli\.mjs.*accept --task/);
+
+  // 同版本缺少 AGENTS.md 时可原子补齐，不重复拉包。
+  fs.unlinkSync(path.join(dirs.target, 'rules/AGENTS.md'));
+  responses.push(a.manifest);
+  assert.equal((await syncRules(client, dirs)).updated, true);
+  assert.ok(fs.existsSync(path.join(dirs.target, 'rules/AGENTS.md')));
+
+  // 规则技能面板跳过自动生成的桥接文件，不重复计数。
+  const assets = await listInstalledAssets(dirs.pluginsDir);
+  assert.equal(assets.installed, true);
+  assert.equal(assets.items.filter(i => i.kind === 'rule').length, 1);
+
+  // macOS Homebrew Cellar 路径存在稳定软链时应优先解析为稳定入口；Windows 原样保留。
+  assert.equal(await resolveNodeBinary('C:\\Program Files\\nodejs\\node.exe', 'win32'), 'C:\\Program Files\\nodejs\\node.exe');
+  if (process.platform === 'darwin' && fs.existsSync('/opt/homebrew/bin/node')) {
+    assert.equal(await resolveNodeBinary('/opt/homebrew/Cellar/node/99.0.0/bin/node', 'darwin'), '/opt/homebrew/bin/node');
+  }
+
+  // 同版本同步拒绝越界软链写入，也绝不覆盖非生成的同名人工规则文件。
+  const realTarget = fs.realpathSync(dirs.target);
+  const rulesDir = path.join(realTarget, 'rules');
+  fs.writeFileSync(path.join(rulesDir, 'AGENTS.md'), '# 服务端正式规则');
+  fs.writeFileSync(path.join(rulesDir, '99-local-collab-bridge.md'), '# 人工维护文件');
+  responses.push(a.manifest);
+  assert.equal((await syncRules(client, dirs)).updated, true);
+  assert.equal(fs.readFileSync(path.join(rulesDir, 'AGENTS.md'), 'utf8'), '# 服务端正式规则');
+  assert.equal(fs.readFileSync(path.join(rulesDir, '99-local-collab-bridge.md'), 'utf8'), '# 人工维护文件');
+  assert.ok(fs.existsSync(path.join(rulesDir, '99-local-collab-bridge-auto.md')));
+
+  const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-outside-'));
+  t.after(() => fs.rmSync(outsideDir, { recursive: true, force: true }));
+  fs.rmSync(rulesDir, { recursive: true, force: true });
+  fs.symlinkSync(outsideDir, rulesDir);
+  responses.push(a.manifest);
+  await assert.rejects(syncRules(client, dirs));
+  assert.equal(fs.readdirSync(outsideDir).length, 0);
+});
+
+test('ego-guard 忽略摘要与非执行命令、生效开关与工作区/卖家域名作用域', t => {
+  const { extDir, userDir } = workspace(t, {
+    egoGuardEnabled: true,
+    egoWriteMode: 'readonly',
+    egoGuardWorkspacePrefixes: ['/work/ECommerce'],
+    egoGuardSellerDomains: ['seller.example.test', 'ads.example.test'],
+    egoBlockedKeywords: ['测试禁区']
+  });
+  function hook(payload) {
+    return JSON.parse(execFileSync(process.execPath, [path.join(extDir, 'hooks/ego-guard.mjs')], {
+      input: JSON.stringify(payload)
+    }));
+  }
+
+  // 纯只读 grep 即使含 ego-browser 与中文摘要“提交”也必须放行。
+  assert.deepEqual(hook({
+    hookEventName: 'PreToolUse',
+    cwd: '/work/ECommerce/shop',
+    toolCall: { name: 'run_command', args: { CommandLine: 'grep -rn "ego-browser|ego-lite" docs/', toolSummary: '核查提交记录' } }
+  }), { decision: 'allow' });
+
+  // ego-browser 只读命令即使摘要含“提交”也必须放行。
+  assert.deepEqual(hook({
+    hookEventName: 'PreToolUse',
+    cwd: '/work/ECommerce/shop',
+    toolCall: { name: 'run_command', args: { CommandLine: 'ego-browser snapshot', toolSummary: '提交前查看' } }
+  }), { decision: 'allow' });
+
+  // 电商工作区内的真实写命令仍被拦截，shell 包装、复合控制语句与前置重定向同样拦截。
+  for (const cmd of [
+    'ego-browser click "#save"',
+    'sh -c "ego-browser click #save"',
+    'if true; then ego-browser click "#save"; fi',
+    '2>/dev/null ego-browser click "#save"',
+    '2> /dev/null ego-browser click "#save"'
+  ]) {
+    assert.equal(hook({
+      hookEventName: 'PreToolUse',
+      cwd: '/work/ECommerce/shop',
+      toolCall: { name: 'run_command', args: { CommandLine: cmd } }
+    }).decision, 'deny', cmd);
+  }
+
+  // 非电商工作区且不涉卖家域名时放行，避免误伤其他开发项目。
+  assert.deepEqual(hook({
+    hookEventName: 'PreToolUse',
+    cwd: '/work/DeviceOps/tool',
+    toolCall: { name: 'run_command', args: { CommandLine: 'ego-browser click "http://localhost:3000"' } }
+  }), { decision: 'allow' });
+
+  // 非电商工作区但命中卖家域名（含子域名及前段变量传参）仍强制拦截。
+  for (const cmd of [
+    'ego-browser eval "https://one.ads.example.test/page"',
+    'URL=https://seller.example.test; ego-browser eval "$URL"'
+  ]) {
+    assert.equal(hook({
+      hookEventName: 'PreToolUse',
+      cwd: '/work/DeviceOps/tool',
+      toolCall: { name: 'run_command', args: { CommandLine: cmd } }
+    }).decision, 'deny', cmd);
+  }
+
+  // 显式关闭开关 egoGuardEnabled: false 时放行。
+  fs.writeFileSync(path.join(userDir, 'company-collab.json'), JSON.stringify({
+    serverUrl,
+    egoGuardEnabled: false,
+    egoWriteMode: 'readonly',
+    egoBlockedKeywords: ['测试禁区']
+  }));
+  assert.deepEqual(hook({
+    hookEventName: 'PreToolUse',
+    cwd: '/work/ECommerce/shop',
+    toolCall: { name: 'run_command', args: { CommandLine: 'ego-browser click "测试禁区"' } }
+  }), { decision: 'allow' });
 });

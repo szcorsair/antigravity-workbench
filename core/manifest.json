@@ -5,16 +5,16 @@
   "fullMetricsNodeVersion": "22.13.0",
   "files": {
     "collab/config.default.json": {
-      "sha256": "ce22a94096bc3efedd37a3bee8e8d8aa7d5abf46f0a4be3d0a8bce1df7e8ea04",
-      "bytes": 1376
+      "sha256": "2d04db5142cef657b406b24b671e7abde72724979fe1b1785df598fd7c0e4f5a",
+      "bytes": 1494
     },
     "collab/daemon.mjs": {
       "sha256": "2531c7ccea593aa104ef84462ac29f17692e41ab9d327fc4005b0146e4feeafb",
       "bytes": 11186
     },
     "collab/hooks/ego-guard.mjs": {
-      "sha256": "ec0a798fec7c6f3659d56598a627d0d7c2b5b0d28a87a3b6eca8f03741f6bd0b",
-      "bytes": 2002
+      "sha256": "a6d81f9d5fa0ba21250bfc7a3e5c9ea9a4598b26a357af42a7cb8f7832cd2a5d",
+      "bytes": 9851
     },
     "collab/lib/collab-client.mjs": {
       "sha256": "0e6d938daf4d72316115106ee77c6303b1ea546244833695abdf66151cf79c7e",
@@ -33,8 +33,8 @@
       "bytes": 4507
     },
     "collab/lib/rules-sync.mjs": {
-      "sha256": "fede4ee5fad7dee2dbfb80ea11c7b8f4a9a10d10299e4b942b35eef34ebd029c",
-      "bytes": 11198
+      "sha256": "08ac204ed09afe70c4430d7e2612862e0da68fcc928ef87ed26d85a0694f2d74",
+      "bytes": 16676
     },
     "collab/lib/switch-rules.ps1": {
       "sha256": "7621d190f42ca2dad28fbd15e7052769a9bdfd0cf8a93415005b46ee5996b298",
