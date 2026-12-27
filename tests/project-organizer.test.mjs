@@ -4216,6 +4216,16 @@ test('分区吸顶层使用侧栏背景，顶栏单排且下拉按钮支持省�
   assert.match(css,/#ag-po-menu,\s*#ag-po-submenu\s*\{[^}]*position: fixed/);
 });
 
+test('侧栏运行中与选中态采用分色与形态分离（蓝实底选中、橙转圈与胶囊运行中、绿已完成）', () => {
+  const css = fs.readFileSync(path.join(ROOT_DIR,'core/styles/42-project-organizer.css'),'utf8');
+  assert.match(css,/--ag-po-run-dot:\s*#ea580c/);
+  assert.match(css,/--ag-po-run-dot:\s*#fb923c/);
+  assert.match(css,/\.ag-po-conv\s+\.ag-po-dot\[data-state="running"\][^{]*\{[^}]*animation:\s*ag-po-spin/);
+  assert.match(css,/\.ag-po-conv\[data-active="1"\]\[data-run-state="running"\],\s*\.ag-po-conv\[data-active="1"\]\[data-run-state="completed"\]\s*\{[^}]*background-color:\s*var\(--ag-po-conv-active-bg\)/);
+  assert.match(css,/\.ag-po-conv\[data-active="1"\]\[data-run-state="running"\]\s+\.ag-po-conv-time\s*\{[^}]*background:\s*var\(--ag-po-run-pill-solid\)/);
+  assert.match(css,/\.ag-po-conv\[data-run-state="running"\]\s+\.ag-po-conv-time,\s*\.ag-po-conv\[data-run-state="completed"\]\s+\.ag-po-conv-time\s*\{[^}]*border-radius:\s*999px/);
+});
+
 test('分类卡云端已有内容时保留独立配置，环境顶部可指定远程或本地', async () => {
   const f = await remoteOrganizerFixture();
   f.sandbox.__ag_on_cloud_organizer_sync({categories:[{id:'cat_dev',name:'云业务'}]});
