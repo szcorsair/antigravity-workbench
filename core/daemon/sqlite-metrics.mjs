@@ -477,7 +477,7 @@ export function createMetricsReader({ getDatabaseSync, getConfig }) {
       const lastCheckpointIdx = lastCheckpoint ? lastCheckpoint.idx : -1;
 
       const activeStepRows = db
-        .prepare('SELECT idx, step_type, status, metadata, length(step_payload) AS plen FROM steps WHERE status IN (1, 2, 8, 9, 11) ORDER BY idx DESC LIMIT 10')
+        .prepare('SELECT idx, step_type, status, metadata, length(step_payload) AS plen, substr(step_payload, 1, 2048) AS payload_head FROM steps WHERE status IN (1, 2, 8, 9, 11) ORDER BY idx DESC LIMIT 10')
         .all();
 
       const lastModelStepRow = db
@@ -645,14 +645,29 @@ export function createMetricsReader({ getDatabaseSync, getConfig }) {
       const activeCompactRow = activeStepRows.find((r) => r.step_type === 23) || null;
       const compactingNow = Boolean(activeCompactRow);
       const currentTurnFloorIdx = lastUserStepIdx;
+      const isDaemonToolStep = (row) => {
+        if (!row || !row.payload_head) return false;
+        try {
+          const text =
+            Buffer.isBuffer(row.payload_head) || row.payload_head instanceof Uint8Array
+              ? Buffer.from(row.payload_head).toString('utf8')
+              : String(row.payload_head);
+          return /"IsDaemon"\s*:\s*true\b|"isDaemon"\s*:\s*true\b/.test(text);
+        } catch {
+          return false;
+        }
+      };
       const nonUserActive = activeStepRows.filter((r) => {
         if (r.step_type === 14) return false;
         if (last.maxStepIdx < 0 || r.idx > last.maxStepIdx) return true;
         // Background tool/subagent steps launched in the current turn stay status=RUNNING
         // while a subsequent PLANNER_RESPONSE finishes with an interim wait message.
+        // Skip explicit daemon commands (IsDaemon: true) once the model has already responded after them.
         const isToolLikeStep =
           r.step_type !== 15 && r.step_type !== 17 && r.step_type !== 23 && r.step_type !== 101;
-        return Boolean(isToolLikeStep && (currentTurnFloorIdx < 0 || r.idx > currentTurnFloorIdx));
+        return Boolean(
+          isToolLikeStep && !isDaemonToolStep(r) && (currentTurnFloorIdx < 0 || r.idx > currentTurnFloorIdx)
+        );
       });
       const generatingPending = compactingNow || nonUserActive.length > 0;
       const latestActiveRow = activeCompactRow || nonUserActive[0] || null;

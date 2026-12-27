@@ -1727,7 +1727,6 @@
           const status = Number(sum.status || 0);
           if (status === 2 || status === 3 || status === 4) return true;
           if (sum.notFullyIdle === true) return true;
-          if (Number(sum.backgroundTaskCount || 0) > 0) return true;
           if (sum.hasRunningSubagents === true || sum.hasActiveChildren === true) return true;
         }
         const indexes = st && st.trajectorySummaries && st.trajectorySummaries.indexes;

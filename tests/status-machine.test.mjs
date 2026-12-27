@@ -473,17 +473,21 @@ test('Live probe discovers Redux through context dependencies and cache, and rec
   assert.equal(findProbeReduxStore(box), store);
   const read = () => readLiveCascadeRuntimeState('cid');
   assert.equal(read().hasBackgroundWork, false, 'Residual fullyIdle=false is insufficient');
-  redux.trajectorySummaries.summaries.cid = { backgroundTaskCount: 3 };
+  // Daemon-only background tasks keep backgroundTaskCount > 0 while notFullyIdle=false and not in active index
+  redux.trajectorySummaries.summaries.cid = { status: 1, notFullyIdle: false, backgroundTaskCount: 1 };
+  redux.trajectorySummaries.indexes = { byBackgroundTaskCount: { 1: { cid: true } } };
+  assert.equal(read().activeBgTaskCount, 0);
+  assert.equal(read().hasBackgroundWork, false);
+  // Real non-daemon background task sets notFullyIdle=true (and/or indexes.active)
+  redux.trajectorySummaries.summaries.cid = { status: 1, notFullyIdle: true, backgroundTaskCount: 3 };
   assert.equal(read().activeBgTaskCount, 3);
   assert.equal(read().hasBackgroundWork, true);
   redux.trajectorySummaries.summaries.cid = { notFullyIdle: true };
   assert.equal(read().hasBackgroundWork, true);
   redux.trajectorySummaries.summaries.cid = {};
-  redux.trajectorySummaries.indexes.active = { cid: true };
+  redux.trajectorySummaries.indexes = { active: { cid: true } };
   assert.equal(read().hasBackgroundWork, true);
-  redux.trajectorySummaries.indexes = { byBackgroundTaskCount: { 2: ['cid'] } };
-  assert.equal(read().hasBackgroundWork, true);
-  redux.trajectorySummaries.summaries.cid = { killed: true, backgroundTaskCount: 2 };
+  redux.trajectorySummaries.summaries.cid = { killed: true, notFullyIdle: true, backgroundTaskCount: 2 };
   assert.equal(read().hasBackgroundWork, false);
   redux.trajectorySummaries.indexes = {};
   asp.backgroundTasks = [{ taskSnapshot: { isDaemon: true } }];

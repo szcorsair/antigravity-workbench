@@ -3247,8 +3247,8 @@ test('Project organizer keeps conversations running during background tasks/suba
     assert.ok(body.innerHTML.includes('2 运行中'), 'Must remain 2 运行中 when daemon reports IDLE during active background tasks');
     assert.ok(!body.innerHTML.includes('已完成'), 'Must NOT display 已完成 while background tasks are still active');
 
-    // 3) Once background work finishes (notFullyIdle=false, bgTaskCount=0, live idle, native icon gone) -> transitions to 已完成
-    mockReduxState.trajectorySummaries.summaries['conv-bg-1'] = { status: 1, notFullyIdle: false, backgroundTaskCount: 0, hasRunningSubagents: false, annotations: {} };
+    // 3) Once real background work finishes (notFullyIdle=false, even if a daemon keeps backgroundTaskCount=1) -> transitions to 已完成
+    mockReduxState.trajectorySummaries.summaries['conv-bg-1'] = { status: 1, notFullyIdle: false, backgroundTaskCount: 1, hasRunningSubagents: false, annotations: {} };
     mockReduxState.trajectorySummaries.indexes.active = {};
     liveStateVal = {
       hasProvider: true,

@@ -294,15 +294,11 @@
           const ts = rs && rs.trajectorySummaries;
           const sum = ts && ts.summaries && ts.summaries[providerCid];
           if (!sum?.killed) {
-            reduxBgCount = Number(sum?.backgroundTaskCount || 0);
-            if (!(reduxBgCount > 0)) reduxBgCount = 0;
-            const byCount = ts?.indexes?.byBackgroundTaskCount;
-            reduxNotFullyIdle = sum?.notFullyIdle === true ||
-              Boolean(ts?.indexes?.active?.[providerCid]) ||
-              Boolean(byCount?.[providerCid]) ||
-              (Array.isArray(byCount) && byCount.includes(providerCid)) ||
-              Object.values(byCount || {}).some(bucket =>
-                Array.isArray(bucket) ? bucket.includes(providerCid) : Boolean(bucket?.[providerCid]));
+            reduxNotFullyIdle = sum?.notFullyIdle === true || Boolean(ts?.indexes?.active?.[providerCid]);
+            if (reduxNotFullyIdle) {
+              reduxBgCount = Number(sum?.backgroundTaskCount || 0);
+              if (!(reduxBgCount > 0)) reduxBgCount = 0;
+            }
             const activeSubs = ts?.indexes?.activeSubagentsByParent?.[providerCid];
             hasRunningSubagents = sum?.hasRunningSubagents === true || sum?.hasActiveChildren === true ||
               Boolean(activeSubs && typeof activeSubs === 'object' && Object.keys(activeSubs).length > 0);

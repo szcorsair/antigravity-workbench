@@ -109,8 +109,8 @@
       "bytes": 59901
     },
     "daemon/sqlite-metrics.mjs": {
-      "sha256": "bee1e76580de6ebb992a88bbdd9681c8741011b89f44846b7c0ca28d393351aa",
-      "bytes": 33745
+      "sha256": "86567bf2133d16fdb42c99087d8ddea89799334bc6d54ddd77dc4c7e213c33c5",
+      "bytes": 34408
     },
     "daemon/ssh-remote.mjs": {
       "sha256": "52381c9fa1638befde667c7b1012bc98e596b3ffb8ea8386e80fa7b457c45601",
@@ -181,8 +181,8 @@
       "bytes": 4325
     },
     "runtime/30-antigravity-probe.js": {
-      "sha256": "208db4f2d78ee86ac8102c3b386fc2f7dc81740921af9cad246e1757fd647d1f",
-      "bytes": 15165
+      "sha256": "07389e5f5b9ef3c1ca8732f565f3d7ca65e6218860b7751a097ed808e2e6d28e",
+      "bytes": 14854
     },
     "runtime/40-status-machine.js": {
       "sha256": "8e004a79844939b26fabf9b86b03265a975e450d00980c1d8d1dabf50f7c4f6e",
@@ -197,8 +197,8 @@
       "bytes": 175410
     },
     "runtime/68-project-organizer.js": {
-      "sha256": "3a15691c8db2efc0d26b4b14b258d18bf25a2f2e0bc830fdc57753f6899a4202",
-      "bytes": 290554
+      "sha256": "1bf14ab947683d0b7f9f39e19c15e7e010e4e088413804a3214885b064e43135",
+      "bytes": 290485
     },
     "runtime/69-usage-analytics.js": {
       "sha256": "b7483e6f1c60e60981c8fa12136c47bd0b664a6f971eff7a2bc2723f4fa1c8cb",
