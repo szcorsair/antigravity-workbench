@@ -1,0 +1,29 @@
+{
+  "说明": "正式使用请配置受信 HTTPS 或加密隧道。defaultProjectId 留空时开工须传 projectId。同步与轮询单位毫秒。readonly 禁止代改，confirm 每次确认，禁区始终拦截。",
+  "serverUrl": "",
+  "defaultProjectId": "",
+  "配对说明": "待审批期间的查询间隔，单位毫秒。领钥结果未知时停止自动查询。",
+  "pairingPollIntervalMs": 10000,
+  "rulesSyncIntervalMs": 300000,
+  "tasksPollIntervalMs": 45000,
+  "任务说明": "红点统计本人未完工任务。服务端无验收状态，以 done 和 handoff 备注标记待老板验收。",
+  "todoStatuses": [
+    "open",
+    "in_progress"
+  ],
+  "handoffStatus": "done",
+  "egoWriteMode": "readonly",
+  "保护说明": "业务禁词仅在本机 user/company-collab.json 的 egoBlockedKeywords 中配置。下列正则用于识别写操作。",
+  "egoBlockedKeywords": [],
+  "egoWritePatterns": [
+    "\\beval\\b",
+    "evaluate",
+    "\\bselect\\b",
+    "\\.selectOption\\s*\\(",
+    "\\b(click|dblclick|fill|type|press|pressSequentially|selectOption|check|uncheck|setChecked|setInputFiles|tap|dragTo|dispatchEvent|submit|requestSubmit|upload|paste|sendKeys)\\b",
+    "\\b(mouse|keyboard|touchscreen)\\s*[.\\[]",
+    "\\.(value|checked|innerHTML|textContent)\\s*=(?!=)",
+    "\\b(POST|PATCH|PUT|DELETE)\\b",
+    "点击|填写|提交|保存修改"
+  ]
+}

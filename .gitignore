@@ -7,4 +7,6 @@
 .DS_Store
 /user/family-device.json
 /user/remote-organizers.json
+/user/company-collab.json
+/user/.company-collab-*.tmp
 /user/extensions/

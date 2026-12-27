@@ -192,7 +192,8 @@ async function applyFallback(stageDir, workspaceDir) {
   if (fs.existsSync(srcUser)) {
     fs.mkdirSync(dstUser, { recursive: true });
     for (const item of fs.readdirSync(srcUser)) {
-      if (item === '.DS_Store') continue;
+      if (/^\.company-collab-.*\.tmp$/i.test(item)) continue;
+      if (item === '.DS_Store' || item.toLowerCase() === 'company-collab.json') continue;
       const s = path.join(srcUser, item);
       const d = path.join(dstUser, item);
       if (fs.lstatSync(s).isFile() && !fs.existsSync(d)) fs.copyFileSync(s, d);

@@ -4,9 +4,61 @@
   "minNodeVersion": "22.13.0",
   "fullMetricsNodeVersion": "22.13.0",
   "files": {
+    "collab/config.default.json": {
+      "sha256": "ce22a94096bc3efedd37a3bee8e8d8aa7d5abf46f0a4be3d0a8bce1df7e8ea04",
+      "bytes": 1376
+    },
+    "collab/daemon.mjs": {
+      "sha256": "2c343e7662b3d9bff07d4bf84ee14d1c927e97add29bff6de05d7719594d26f0",
+      "bytes": 10507
+    },
+    "collab/hooks/ego-guard.mjs": {
+      "sha256": "ec0a798fec7c6f3659d56598a627d0d7c2b5b0d28a87a3b6eca8f03741f6bd0b",
+      "bytes": 2002
+    },
+    "collab/lib/collab-client.mjs": {
+      "sha256": "0e6d938daf4d72316115106ee77c6303b1ea546244833695abdf66151cf79c7e",
+      "bytes": 10329
+    },
+    "collab/lib/config.mjs": {
+      "sha256": "5705004325956000b3b102f2bccf8992b7d80a6d425fda87fb4c016fc6e77699",
+      "bytes": 1466
+    },
+    "collab/lib/hw-keystore.mjs": {
+      "sha256": "4147469d7f5e20b07f66efc266cb7a5206c2a763b849aac8487481418694eaf0",
+      "bytes": 5642
+    },
+    "collab/lib/keystore.ps1": {
+      "sha256": "ffc47f6a89b13392e6314ae844a2493c4c744fc6204f6b91bdd59ba3b35060cc",
+      "bytes": 4507
+    },
+    "collab/lib/rules-sync.mjs": {
+      "sha256": "615b03dc6ade433070ac955e76e5bec1fcd707fa4adf26d5b8a40d715d41da32",
+      "bytes": 6549
+    },
+    "collab/lib/switch-rules.ps1": {
+      "sha256": "7621d190f42ca2dad28fbd15e7052769a9bdfd0cf8a93415005b46ee5996b298",
+      "bytes": 1458
+    },
+    "collab/runtime.css": {
+      "sha256": "bc2f0e942e57d8deb9657996e215d262b9d45ec02f662d07e92e21f80a3e7fce",
+      "bytes": 3387
+    },
+    "collab/runtime.js": {
+      "sha256": "9977e6145007804397dc3df590035096f8dce1192801c325b36a2d5ba5844432",
+      "bytes": 17920
+    },
+    "collab/scripts/task-cli.mjs": {
+      "sha256": "cca75bc567d0c27a6db67799bb15e4f9cf8f35cac9ea31cb4911deb1eb050b25",
+      "bytes": 3352
+    },
+    "collab/whitelist.json": {
+      "sha256": "6d29b01adc49e83368979f8ef26caf80909a60f58de858ee2dbd33e8df6d5164",
+      "bytes": 227
+    },
     "daemon.mjs": {
-      "sha256": "11c7c2310f9380da3a1302bdc27c04b73dd0507a166ab5151ad5464a72cdabcf",
-      "bytes": 9158
+      "sha256": "450a2c0ae550dd50d3e178ebdcd39de0282a372d749769118b55f0f44471ed89",
+      "bytes": 9360
     },
     "daemon/cdp-bridge.mjs": {
       "sha256": "de1701a1094f5ba39ff8a9516206096e1aa14542c691656c6a6b5c272ebff966",
@@ -17,8 +69,8 @@
       "bytes": 17736
     },
     "daemon/extensions.mjs": {
-      "sha256": "9d5148053495031398cccb5d061b42e79d67b7a28710d2f9bbbce32038bb294a",
-      "bytes": 3881
+      "sha256": "9d3541253636879d7bd1e6ab6e3ee25514d140a4a1e286dcd9bd0d0014708c6b",
+      "bytes": 5957
     },
     "daemon/family-chat-scanner.mjs": {
       "sha256": "a4603963d940fd6a603f7de66aeff57a5bb14b5879035ab4380fecb4633bf3a9",
@@ -41,8 +93,8 @@
       "bytes": 2123
     },
     "daemon/paths.mjs": {
-      "sha256": "862b5b5b41f502e8ddaacc67c624b0e69612cec5b31fd162f1f70043837f2257",
-      "bytes": 31503
+      "sha256": "87e2bfb99e0deb635434a822baeab0707757914c005d9e95887e6703cb58a9fe",
+      "bytes": 31549
     },
     "daemon/prompt-suggest.mjs": {
       "sha256": "c58acc80bcb81f8660002aaea966aaabdda81b1e70281b0d312f75261ff0dc20",
@@ -81,8 +133,8 @@
       "bytes": 522396
     },
     "installer/bootstrap-sync.mjs": {
-      "sha256": "558220cf56689d66d93724714a52335a9747147658b4e207e75d1ef02eac08a3",
-      "bytes": 13323
+      "sha256": "67d177a69569672b30ba3dfb3b3a67c083471931253d572b20566edda5e9faa6",
+      "bytes": 13433
     },
     "installer/cdp-launch.mjs": {
       "sha256": "5d8a7c3e85672da6e3ae995e3d24cd8d4440860cce1054be840ebfaeab131fde",
@@ -105,12 +157,12 @@
       "bytes": 7263
     },
     "installer/github-sync.mjs": {
-      "sha256": "09732fcabab2a0e9fe6937724d6aa5893f2c3bb8b64f6018eda6ebfcdf0d11a8",
-      "bytes": 30011
+      "sha256": "b433c92e94f4c79c0ff13bc7803c39f6d6e7de9d73630c723a63ed2221e9f121",
+      "bytes": 30094
     },
     "installer/manifest.mjs": {
-      "sha256": "8a4fd698f7d2bf814344c25aeb49310206ff23823b60fe0735e102f4c839016d",
-      "bytes": 9016
+      "sha256": "cfd1aeda1f64e2895015a1b46362aeddd9ac31b6783e0b68d5c938793800cca9",
+      "bytes": 9148
     },
     "installer/service.mjs": {
       "sha256": "c82651724f7f7d44848977ea46c6c72bcd420d94316e97c9923d1b2e2e91f688",

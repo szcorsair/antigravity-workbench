@@ -11,6 +11,13 @@ import { createQuotaClient } from '../core/daemon/quota-client.mjs';
 import { applyStagedWorkspaceSync, copyUserTemplates } from '../core/installer/github-sync.mjs';
 import { buildManifest, buildDistZip } from '../core/installer/manifest.mjs';
 
+// 通用插槽测试固定为空白设备，避免读取开发机的协同配置和密钥库。
+const originalEnv = process.env;
+test.beforeEach(() => {
+  process.env = { ...originalEnv, AG_COLLAB_FORCE_FINGERPRINT:'0'.repeat(64), AG_COLLAB_IGNORE_LOCAL:'1' };
+});
+test.afterEach(() => { process.env = originalEnv; });
+
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-slot-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -117,16 +124,25 @@ test('热更新与覆盖模板保留本地扩展，发布包排除扩展', t => 
   const local = write('dest/user/extensions/sample/daemon.mjs', 'local');
   write('staged/user/extensions/sample/daemon.mjs', 'other');
   write('staged/user/extensions/extra/runtime.js', 'other');
+  write('staged/user/company-collab.json', 'private');
+  write('staged/user/.company-collab-test.tmp', 'private');
+  write('staged/core/collab/runtime.js','public');
   buildManifest(staged);
   applyStagedWorkspaceSync(staged, dest);
   copyUserTemplates(path.join(staged, 'user'), path.join(dest, 'user'), true);
+  assert.ok(!fs.existsSync(path.join(dest, 'user/company-collab.json')));
+  assert.ok(!fs.existsSync(path.join(dest, 'user/.company-collab-test.tmp')));
+  const privateFile = write('dest/user/company-collab.json','local-config');
+  copyUserTemplates(path.join(staged, 'user'), path.join(dest, 'user'), true);
+  assert.equal(fs.readFileSync(privateFile,'utf8'),'local-config');
   assert.equal(fs.readFileSync(local, 'utf8'), 'local');
   assert.deepEqual(fs.readdirSync(path.dirname(path.dirname(local))), ['sample']);
   if (process.platform !== 'win32') {
     const { zipPath } = buildDistZip(staged);
     const names = execFileSync('unzip', ['-Z1', zipPath], { encoding: 'utf8' });
     assert.match(names, /user\/config\.json/);
-    assert.doesNotMatch(names, /user\/extensions/);
+    assert.match(names, /core\/collab\/runtime\.js/);
+    assert.doesNotMatch(names, /user\/(extensions|company-collab\.json|\.company-collab-)/);
   }
 });
 
@@ -302,4 +318,34 @@ test('CDP 仅在存在扩展时绑定，动作回到原窗口，事件广播至�
       manager.closeAll();
     }
   }
+});
+
+test('协同启动判定完成后重建注入包，启动失败时不留入口',async t=>{
+  const {root,userDir,write} = fixture(t);
+  for (const file of ['core/shared.mjs','core/daemon/paths.mjs','core/daemon/extensions.mjs','core/runtime/90-tail.js']) {
+    write(file,fs.readFileSync(new URL('../'+file,import.meta.url)));
+  }
+  const source = new URL('../core/collab/',import.meta.url);
+  fs.cpSync(source,path.join(root,'core/collab'),{recursive:true});
+  process.env.AG_COLLAB_FORCE_FINGERPRINT = JSON.parse(fs.readFileSync(new URL('whitelist.json',source))).allowedDeviceFingerprints[0];
+  const {createBundleController} = await import(pathToFileURL(path.join(root,'core/daemon/paths.mjs')));
+  const {createExtensionHost} = await import(pathToFileURL(path.join(root,'core/daemon/extensions.mjs')));
+  const host = createExtensionHost({userDir,broadcast(){}});
+  t.after(()=>host.stop());
+  const ctrl = createBundleController({collabStarted:host.collabStarted});
+  const rebuild = ()=>{
+    ctrl.rebuildBundleIfNeeded();
+    return ctrl.getState().cachedInjectScript;
+  };
+  assert.doesNotMatch(rebuild(),/company-collab/);
+  await host.init();
+  await host.start();
+  assert.match(rebuild(),/"id":"company-collab"/);
+  await host.stop();
+  assert.doesNotMatch(rebuild(),/company-collab/);
+  write('user/company-collab.json','{"serverUrl":"bad"}');
+  await host.init();
+  await host.start();
+  assert.equal(host.hasExtensions(),false);
+  assert.doesNotMatch(rebuild(),/company-collab/);
 });

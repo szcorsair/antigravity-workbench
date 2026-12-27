@@ -339,7 +339,7 @@ ${engineCode}
 })(${serializedBoot});`;
 }
 
-export function createBundleController({ safeMode = false, cliChannel = null, hasSqlite = false, hasLsMetrics = false, cliOpts = {} } = {}) {
+export function createBundleController({ collabStarted = () => false, safeMode = false, cliChannel = null, hasSqlite = false, hasLsMetrics = false, cliOpts = {} } = {}) {
   let cachedBundleSig = '';
   let cachedInjectScript = '';
   let cachedSidecarI18nScript = '';
@@ -393,7 +393,7 @@ export function createBundleController({ safeMode = false, cliChannel = null, ha
           path.join(USER_DIR, 'custom.js')
         ];
 
-    const clientFiles = !safeMode && extensionModule ? extensionModule.extensionClientFiles(USER_DIR) : [];
+    const clientFiles = !safeMode && extensionModule ? extensionModule.extensionClientFiles(USER_DIR, collabStarted()) : [];
     const sig =
       clientFiles.map(file => file + ':' + getFileMtimeSig(file)).join('|') +
       coreFiles.map(getFileMtimeSig).join('|') +

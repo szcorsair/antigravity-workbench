@@ -1,0 +1,6 @@
+{
+  "说明": "允许首次配置公司协同的设备硬件指纹，仅填写 SHA-256 摘要，忽略大小写。",
+  "allowedDeviceFingerprints": [
+    "0fa03f2b053ab6708317a79212c1378506b60e77f8733ee38c1ba84d7c3f1bd9"
+  ]
+}

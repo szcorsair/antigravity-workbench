@@ -58,6 +58,7 @@ try {
 
 const cliOpts = parseDaemonCliArgs(process.argv.slice(2));
 const bundleCtrl = createBundleController({
+  collabStarted: () => extensionHost?.collabStarted() ?? false,
   safeMode: cliOpts.safeMode,
   cliChannel: cliOpts.cliChannel,
   hasSqlite: Boolean(DatabaseSync && sqliteMetricsMod),
@@ -262,6 +263,8 @@ export async function startDaemon() {
   if (activeConfig.enabled && extensionHost) {
     await extensionHost.init();
     await extensionHost.start();
+    // 首次构建读取启用设置。注入前仅为成功启动的内置协同加载资源。
+    bundleCtrl.rebuildBundleIfNeeded();
   }
   await cdpManager.sync();
   if (cliOpts.runOnce) {

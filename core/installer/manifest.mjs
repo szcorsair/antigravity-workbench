@@ -232,10 +232,12 @@ export function buildDistZip(baseDir) {
   ].filter((item) => fs.existsSync(path.join(baseDir, item)));
 
   const userDir = path.join(baseDir, 'user');
-  if (fs.existsSync(path.join(userDir, 'extensions'))) {
+  if (fs.existsSync(userDir)) {
     includeItems.splice(includeItems.indexOf('user'), 1);
     for (const name of fs.readdirSync(userDir)) {
-      if (name.toLowerCase() !== 'extensions') includeItems.push('user/' + name);
+      if (/^\.company-collab-.*\.tmp$/i.test(name)) continue;
+      if (['extensions', 'company-collab.json', 'family-device.json', 'remote-organizers.json'].includes(name.toLowerCase())) continue;
+      includeItems.push('user/' + name);
     }
   }
 
