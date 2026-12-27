@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  USER_DIR,
   parseDaemonCliArgs,
   createBundleController
 } from './daemon/paths.mjs';
@@ -104,17 +105,31 @@ const familyReporter = DatabaseSync && familyMod?.createFamilyReporter?.({
   chatStateFile: path.join(os.homedir(), '.gemini', 'antigravity', 'cache', 'workbench-theme', 'family-chat-sync-state.json')
 });
 
+const extensionMod = await loadOptionalModule('daemon/extensions.mjs');
+const extensionHost = extensionMod?.createExtensionHost({
+  userDir: USER_DIR,
+  cacheDir: path.join(os.homedir(), '.gemini', 'antigravity', 'cache', 'workbench-theme'),
+  quotaClient,
+  getConfig: () => bundleCtrl.getState().activeConfig,
+  broadcast: (...args) => cdpManager.broadcastExtensionEvent(...args),
+  safeMode: cliOpts.safeMode,
+  runOnce: cliOpts.runOnce
+});
+
 let activePidLock = null;
 let syncTimer = null;
 let daemonStopping = false;
 
 function stopSyncLoop() {
+  if (daemonStopping) return;
   daemonStopping = true;
+  const stopping = extensionHost?.stop();
   familyReporter?.stop();
   if (syncTimer) {
     clearTimeout(syncTimer);
     syncTimer = null;
   }
+  return stopping;
 }
 
 function scheduleNextSync(overrideDelayMs = null) {
@@ -142,6 +157,7 @@ function scheduleNextSync(overrideDelayMs = null) {
 
 const cdpManager = createCdpManager({
   familyReporter,
+  extensionHost,
   bundleCtrl,
   metricsReader,
   quotaClient,
@@ -151,8 +167,8 @@ const cdpManager = createCdpManager({
   runOnce: cliOpts.runOnce,
   safeMode: cliOpts.safeMode,
   getPidLock: () => activePidLock,
-  onSuperseded: () => {
-    stopSyncLoop();
+  onSuperseded: async () => {
+    await stopSyncLoop();
     process.exit(0);
   },
   onFastWatch: (delayMs) => {
@@ -227,8 +243,9 @@ export async function startDaemon() {
   globalThis.__ag_daemon_started = true;
 
   activePidLock = acquireDaemonPidLock(cliOpts.cliChannel, cliOpts.runOnce, () => {
-    stopSyncLoop();
+    const stopping = stopSyncLoop();
     cdpManager.closeAll();
+    return stopping;
   });
   if (cliOpts.runOnce && promptSuggester && typeof promptSuggester.stop === 'function') {
     process.on('exit', () => promptSuggester.stop({ terminateAll: true }));
@@ -242,6 +259,10 @@ export async function startDaemon() {
     `[Antigravity Codex Daemon] Started (${cachedPatchVersion}) | preset=${activeConfig.preset} | channel=${activeConfig.channel} | sqlite=${Boolean(DatabaseSync)} | safeMode=${cliOpts.safeMode}`
   );
 
+  if (activeConfig.enabled && extensionHost) {
+    await extensionHost.init();
+    await extensionHost.start();
+  }
   await cdpManager.sync();
   if (cliOpts.runOnce) {
     cdpManager.closeAll();

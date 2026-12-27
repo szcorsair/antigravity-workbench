@@ -1571,6 +1571,21 @@
         return true;
       }
 
+      if (boot.extensions?.length || typeof window.__agExtCall === 'function') {
+        window.__ag_navigate_conversation = function (convId) {
+          if (typeof convId !== 'string' || !VALID_ID_RE.test(convId) || disposed) return false;
+          try {
+            const router = findTanStackRouter();
+            if (!router) return false;
+            Promise.resolve(router.navigate({ to: '/c/' + encodeURIComponent(convId) })).catch(() => {});
+            return true;
+          } catch {
+            return false;
+          }
+        };
+        window.__ag_cleanup_fns.push(() => { delete window.__ag_navigate_conversation; });
+      }
+
       async function navigateToConversation(convId) {
         if (!convId || !VALID_ID_RE.test(convId)) return;
         acknowledgeActiveConversation(convId, getActiveConversationId());

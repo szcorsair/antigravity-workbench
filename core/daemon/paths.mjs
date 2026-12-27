@@ -25,6 +25,10 @@ import {
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+const extensionModule = fs.existsSync(path.join(__dirname, 'extensions.mjs'))
+  ? await import('./extensions.mjs')
+  : null;
+
 export const ROOT_DIR = path.resolve(__dirname, '../..');
 export const CORE_DIR = path.join(ROOT_DIR, 'core');
 export const STYLES_DIR = path.join(CORE_DIR, 'styles');
@@ -389,7 +393,9 @@ export function createBundleController({ safeMode = false, cliChannel = null, ha
           path.join(USER_DIR, 'custom.js')
         ];
 
+    const clientFiles = !safeMode && extensionModule ? extensionModule.extensionClientFiles(USER_DIR) : [];
     const sig =
+      clientFiles.map(file => file + ':' + getFileMtimeSig(file)).join('|') +
       coreFiles.map(getFileMtimeSig).join('|') +
       '|' +
       userFiles.map(getFileMtimeSig).join('|') +
@@ -549,6 +555,9 @@ export function createBundleController({ safeMode = false, cliChannel = null, ha
     });
     const baseCss = activeStyleFiles.map((f) => readTextSafe(f, '')).join('\n\n');
     const customCss = !safeMode && modules.customCss ? readTextSafe(path.join(USER_DIR, 'custom.css'), '') : '';
+    const { cssText, scripts } = enabled && clientFiles.length
+      ? extensionModule.loadExtensionClientAssets({ userDir: USER_DIR, safeMode, files: clientFiles })
+      : { cssText: '', scripts: [] };
     const baseDict = modules.i18n ? readJsonSafe(path.join(CORE_DIR, 'i18n.json'), {}) : {};
     const rawOverrideDict =
       modules.i18n && !safeMode ? readJsonSafe(path.join(USER_DIR, 'i18n.override.json'), {}) : {};
@@ -565,6 +574,8 @@ export function createBundleController({ safeMode = false, cliChannel = null, ha
       .update(customCss)
       .update(JSON.stringify(mergedDict))
       .update(customJs)
+      .update(cssText)
+      .update(scripts.length ? JSON.stringify(scripts) : '')
       .update(
         JSON.stringify({
           preset,
@@ -593,7 +604,8 @@ export function createBundleController({ safeMode = false, cliChannel = null, ha
       telemetryLayout,
       telemetrySpeedView,
       telemetryQuotaDisplay,
-      cssText: baseCss,
+      cssText: cssText ? baseCss + '\n' + cssText : baseCss,
+      extensions: scripts,
       customCss,
       themeVars,
       i18nDict: mergedDict,

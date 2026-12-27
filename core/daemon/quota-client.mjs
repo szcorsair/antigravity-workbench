@@ -1532,6 +1532,20 @@ export function createQuotaClient({
     return task;
   }
 
+  async function callConversationService(method, body, { force = false, timeoutMs } = {}) {
+    if (typeof method !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(method)) {
+      throw new Error('Invalid ConversationService method');
+    }
+    const server = await discover(force);
+    if (!server) throw new Error('Local language server unavailable');
+    try {
+      return await rpcFn(server, method, body, { timeoutMs, servicePrefix: CONV_SERVICE_PREFIX });
+    } catch (err) {
+      invalidateIfEndpointLost(server, err);
+      throw err;
+    }
+  }
+
   async function listConversations({ force = false, maxPages = 4, includeArchived = false } = {}) {
     const now = nowFn();
     if (!force && cachedConversations && !includeArchived && now - conversationsFetchedAt < CONVERSATIONS_TTL_MS) {
@@ -1640,6 +1654,7 @@ export function createQuotaClient({
     fetchHostContextComposition,
     fetchHostConversationMetrics,
     getCachedHostContext,
+    callConversationService,
     listConversations,
     stop
   };

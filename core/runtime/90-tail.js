@@ -21,6 +21,84 @@
     }
   };
 
+  function mountExtensions() {
+    if (IS_SWARM_PLUGIN_FRAME) return;
+    const scripts = boot.extensions || [];
+    if (!scripts.length && typeof window.__agExtCall !== 'function') return;
+    const ctx = window.__AG_CODEX_CTX__;
+    const pending = new Map();
+    const listeners = new Map();
+    let seq = 0;
+
+    ctx.navigateToConversation = (convId) => window.__ag_navigate_conversation?.(convId) === true;
+    ctx.callExtension = (extId, action, payload) => new Promise((resolve, reject) => {
+      if (typeof window.__agExtCall !== 'function') return reject(new Error('Extension unavailable'));
+      const reqId = PATCH_VERSION + '-' + Date.now() + '-' + (++seq);
+      const request = JSON.stringify({ reqId, extId, action, payload });
+      pending.set(reqId, { resolve, reject });
+      try {
+        window.__agExtCall(request);
+      } catch (err) {
+        pending.delete(reqId);
+        reject(err);
+      }
+    });
+    ctx.onExtensionEvent = (extId, handler) => {
+      if (typeof handler !== 'function') throw new TypeError('Invalid extension listener');
+      if (!listeners.has(extId)) listeners.set(extId, new Set());
+      const handlers = listeners.get(extId);
+      handlers.add(handler);
+      return () => {
+        handlers.delete(handler);
+        if (!handlers.size) listeners.delete(extId);
+      };
+    };
+    window.__ag_on_ext_res = (reqId, resultJson) => {
+      const request = pending.get(reqId);
+      if (!request) return;
+      pending.delete(reqId);
+      try {
+        const result = JSON.parse(resultJson);
+        if (result.ok) request.resolve(result.data);
+        else request.reject(new Error(result.error));
+      } catch (err) {
+        request.reject(err);
+      }
+    };
+    window.__ag_on_ext_evt = (extId, event, dataJson) => {
+      const handlers = listeners.get(extId);
+      if (!handlers) return;
+      let data;
+      try {
+        data = JSON.parse(dataJson);
+      } catch {
+        return;
+      }
+      for (const handler of handlers) {
+        try {
+          Promise.resolve(handler(event, data)).catch(() => {});
+        } catch {
+          // 订阅者异常仅影响本次回调。
+        }
+      }
+    };
+    ctx.onCleanup(() => {
+      delete window.__ag_on_ext_res;
+      delete window.__ag_on_ext_evt;
+      listeners.clear();
+      for (const request of pending.values()) request.reject(new Error('Extension unloaded'));
+      pending.clear();
+    });
+    for (const { id, code } of scripts) {
+      try {
+        const run = new Function('ctx', 'extId', code);
+        Promise.resolve(run(ctx, id)).catch(() => {});
+      } catch {
+        // 语法和执行错误均限定在当前扩展内。
+      }
+    }
+  }
+
   function runUserCustomScript() {
     if (IS_SWARM_PLUGIN_FRAME) return;
     if (!MODULES.customJs || typeof boot.customJs !== 'string' || !boot.customJs.trim()) return;
@@ -78,6 +156,7 @@
       mountUsageAnalytics();
     }
     ensureStylesAtEndOfHead();
+    mountExtensions();
   }
 
   if (!document.body) {

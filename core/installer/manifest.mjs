@@ -231,11 +231,19 @@ export function buildDistZip(baseDir) {
     'tests'
   ].filter((item) => fs.existsSync(path.join(baseDir, item)));
 
+  const userDir = path.join(baseDir, 'user');
+  if (fs.existsSync(path.join(userDir, 'extensions'))) {
+    includeItems.splice(includeItems.indexOf('user'), 1);
+    for (const name of fs.readdirSync(userDir)) {
+      if (name.toLowerCase() !== 'extensions') includeItems.push('user/' + name);
+    }
+  }
+
   if (process.platform === 'win32') {
     const psArgs = [
       '-NoProfile',
       '-Command',
-      `Compress-Archive -Path ${includeItems.map((i) => `'${i}'`).join(',')} -DestinationPath '${zipPath.replace(/'/g, "''")}' -Force`
+      `Compress-Archive -Path ${includeItems.map((i) => `'${i.replace(/'/g, "''")}'`).join(',')} -DestinationPath '${zipPath.replace(/'/g, "''")}' -Force`
     ];
     const r = spawnSync('powershell', psArgs, { cwd: baseDir, stdio: 'inherit', windowsHide: true });
     if (r.status !== 0) throw new Error('Compress-Archive failed');

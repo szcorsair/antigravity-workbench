@@ -396,12 +396,13 @@ export function acquireDaemonPidLock(cliChannel = null, runOnce = false, onShutd
   } catch {}
 
   let shutdownRan = false;
+  let shutdownResult;
   const runShutdown = () => {
     if (!shutdownRan) {
       shutdownRan = true;
       if (typeof onShutdown === 'function') {
         try {
-          onShutdown();
+          shutdownResult = onShutdown();
         } catch {}
       }
     }
@@ -410,18 +411,17 @@ export function acquireDaemonPidLock(cliChannel = null, runOnce = false, onShutd
         fs.unlinkSync(pidFile);
       }
     } catch {}
+    return shutdownResult;
   };
 
   if (registerSignals) {
     process.on('exit', runShutdown);
-    process.on('SIGINT', () => {
-      runShutdown();
+    const shutdown = async () => {
+      await runShutdown();
       process.exit(0);
-    });
-    process.on('SIGTERM', () => {
-      runShutdown();
-      process.exit(0);
-    });
+    };
+    process.on('SIGINT', shutdown);
+    process.on('SIGTERM', shutdown);
   }
 
   const getOwnerPid = () => {
@@ -478,6 +478,7 @@ export function trimDaemonLogsIfNeeded(runOnce = false) {
 }
 
 export function createCdpManager({
+  extensionHost = null,
   familyReporter = null,
   bundleCtrl,
   metricsReader,
@@ -533,6 +534,42 @@ export function createCdpManager({
       console.warn('读取远端分类卡失败', err.message);
       return undefined;
     }
+  }
+
+  async function broadcastExtensionEvent(extId, event, data) {
+    if (!extensionHost?.hasExtensions() || !bundleCtrl.getState().activeConfig.enabled) return;
+    let dataJson;
+    try {
+      dataJson = JSON.stringify(data ?? null);
+    } catch {
+      // 无法序列化的事件只影响当前广播。
+      return;
+    }
+    const args = [extId, event, dataJson].map(escapeJsonForEval);
+    const expression = 'window.__ag_on_ext_evt?.(' + args.join(',') + ')';
+    await Promise.allSettled([...attachedTargets.values()]
+      .filter(entry => entry.hostConfirmed && !entry.isSwarmIframe && !entry.isSidecarSubtarget)
+      .map(entry => entry.send('Runtime.evaluate', { expression, returnByValue: false })));
+  }
+
+  async function replyExtension(params, send) {
+    let request;
+    try {
+      request = JSON.parse(params.payload);
+    } catch {
+      return;
+    }
+    const reqId = request?.reqId;
+    if (typeof reqId !== 'string' && typeof reqId !== 'number') return;
+    let resultJson;
+    try {
+      const result = await extensionHost.handleAction(request.extId, request.action, request.payload);
+      resultJson = JSON.stringify(result);
+    } catch {
+      resultJson = JSON.stringify({ ok: false, error: 'Invalid response' });
+    }
+    const expression = 'window.__ag_on_ext_res?.(' + escapeJsonForEval(reqId) + ',' + escapeJsonForEval(resultJson) + ')';
+    await send('Runtime.evaluate', { expression, contextId: params.executionContextId }).catch(() => {});
   }
 
   async function broadcastOrganizer(config, kind, exceptId) {
@@ -861,9 +898,19 @@ export function createCdpManager({
           return { isHost: probe?.result?.result?.value === true, timedOut: false };
         };
 
+        let extensionBound = false;
         const updateNewDocScript = async () => {
           if (!hostConfirmed) return;
           const { activeConfig } = bundleCtrl.getState();
+          const needBinding = !isSubtarget && activeConfig.enabled && Boolean(extensionHost?.hasExtensions?.());
+          if (needBinding !== extensionBound) {
+            const res = await send(needBinding ? 'Runtime.addBinding' : 'Runtime.removeBinding', { name: '__agExtCall' });
+            if (res?.result) {
+              extensionBound = needBinding;
+              // CDP 移除绑定后，当前文档仍保留原来的全局函数。
+              if (!extensionBound) await send('Runtime.evaluate', { expression: 'delete window.__agExtCall' });
+            }
+          }
           if (evalScriptId) {
             await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: evalScriptId });
             evalScriptId = null;
@@ -1248,6 +1295,13 @@ export function createCdpManager({
               ) {
                 return;
               }
+            }
+            if (msg.method === 'Runtime.bindingCalled' && msg.params?.name === '__agExtCall') {
+              if (extensionBound && mainFrameContextIds.has(msg.params.executionContextId) &&
+                  extensionHost?.hasExtensions?.() && bundleCtrl.getState().activeConfig.enabled) {
+                void replyExtension(msg.params, send);
+              }
+              return;
             }
             if (msg.method === 'Runtime.bindingCalled' && msg.params?.name === '__agRequestMetrics') {
               const nextIds = parseCascadeIdList(msg.params.payload);
@@ -2001,5 +2055,5 @@ export function createCdpManager({
     return NORMAL_SYNC_INTERVAL_MS;
   }
 
-  return { sync, closeAll, getNextSyncDelayMs };
+  return { sync, closeAll, getNextSyncDelayMs, broadcastExtensionEvent };
 }
