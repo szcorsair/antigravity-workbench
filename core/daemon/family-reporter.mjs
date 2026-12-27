@@ -120,10 +120,16 @@ export function createFamilyReporter({
   async function syncCollabPolicy(response, data) {
     const reason = data.error ?? data.status ?? data.code;
     const refused = response.status === 403 && blocked(reason);
-    const next = refused ? false : data.collabEnabled;
-    if (typeof next !== 'boolean' || state.collabEnabled === next) return;
-    save({ collabEnabled: next });
-    await onCollabPolicyChange?.(next);
+    const changes = {};
+    const enabled = refused ? false : data.collabEnabled;
+    if (typeof enabled === 'boolean' && enabled !== state.collabEnabled) changes.collabEnabled = enabled;
+    if (!refused && typeof data.collabSyncRules === 'boolean' && data.collabSyncRules !== state.collabSyncRules)
+      changes.collabSyncRules = data.collabSyncRules;
+    if (!Object.keys(changes).length) return;
+    save(changes);
+    await onCollabPolicyChange?.(changes.collabEnabled ?? state.collabEnabled, {
+      collabEnabled: state.collabEnabled, collabSyncRules: state.collabSyncRules
+    });
   }
 
   function pauseMismatch() {

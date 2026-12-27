@@ -344,8 +344,12 @@ test('协同启动判定完成后重建注入包，启动失败时不留入口',
   assert.deepEqual(await host.reconcileBuiltinCollab(),{changed:false,started:false});
   policy(true);
   assert.deepEqual(await host.reconcileBuiltinCollab(),{changed:true,started:true});
-  assert.match(rebuild(),/"id":"company-collab"/);
+  const loaded = rebuild();
+  assert.match(loaded,/"id":"company-collab"/);
+  write('user/family-device.json',JSON.stringify({collabEnabled:true,collabSyncRules:false}));
   assert.deepEqual(await host.reconcileBuiltinCollab(),{changed:false,started:true});
+  assert.equal((await host.handleAction('company-collab','getState')).data.collabSyncRules,false);
+  assert.equal(rebuild(),loaded);
   policy(false);
   assert.deepEqual(await host.reconcileBuiltinCollab(),{changed:true,started:false});
   assert.doesNotMatch(rebuild(),/company-collab/);

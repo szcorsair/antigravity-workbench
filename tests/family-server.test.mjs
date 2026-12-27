@@ -41,7 +41,7 @@ const auth = {'X-Device-Id':'mac',Authorization:'Bearer '+secret};
 const hour = 3600000;
 const bucket = {source:'cli',hourBucket:new Date().toISOString().slice(0,13)+':00:00Z',model:'gemini-4',
   inTok:100,cacheRead:10,cacheWrite:4,outTok:8,thinkTok:3,calls:2,estCostUsd:1};
-const approved = {ok:true,status:'approved',bindMode:'shared_device',syncIntervalSec:300,collabEnabled:false};
+const approved = {ok:true,status:'approved',bindMode:'shared_device',syncIntervalSec:300,collabEnabled:false,collabSyncRules:false};
 
 async function fixture(t, overrides={}, options) {
   const dir = mkdtempSync(join(tmpdir(),'family-test-'));
@@ -98,18 +98,26 @@ test('公司协同按设备审批，编辑保留未传字段，登记、用量�
   const {api,approve,enroll,send,quota} = await fixture(t);
   const {body} = await approve({collabEnabled:true,canReportQuota:true});
   assert.equal(body.collabEnabled,true);
+  assert.equal(body.collabSyncRules,true);
   const policy = async () => (await api('devices')).body.devices[0].collabEnabled;
   assert.equal(await policy(),true);
   assert.equal((await api('devices/mac','PATCH',{collabEnabled:1})).code,400);
   assert.equal((await api('devices/mac','PATCH',{displayLabel:'办公机'})).code,200);
+  assert.equal((await api('devices')).body.devices[0].collabSyncRules,true);
   assert.equal((await enroll()).body.collabEnabled,true);
   assert.equal((await send({email,buckets:[]})).body.collabEnabled,true);
   const now = Date.now();
   const snapshot = {poolKey:'gemini',remainingPct:99,resetAtMs:now+168*hour,observedAtMs:now};
   assert.equal((await quota([snapshot])).body.collabEnabled,true);
+  for (const response of [await enroll(),await send({email,buckets:[]}),await quota([snapshot]),
+    await send({email},auth,'organizer/sync'),await send({email,conversations:[],messages:[]},auth,'chat/sync')]) {
+    assert.equal(response.body.collabSyncRules,true,JSON.stringify(response.body));
+  }
   for (const collabEnabled of [false,true]) {
     assert.equal((await api('devices/mac','PATCH',{collabEnabled})).code,200);
     assert.equal(await policy(),collabEnabled);
+    assert.equal((await api('devices')).body.devices[0].collabSyncRules,true);
+    assert.equal((await enroll()).body.collabSyncRules,collabEnabled);
     assert.equal((await send({email,buckets:[]})).body.collabEnabled,collabEnabled);
   }
   assert.equal((await send({email:'other@example.invalid',buckets:[]})).body.collabEnabled,false);
@@ -172,7 +180,7 @@ test('白名单、待批幂等、队列容量、过期与 IP 限流',async t=>{
   const {db,member,enroll,api} = await fixture(t);
   const stranger = await enroll();
   assert.equal(stranger.code,403);
-  assert.deepEqual(stranger.body,{ok:false,status:'denied',collabEnabled:false});
+  assert.deepEqual(stranger.body,{ok:false,status:'denied',collabEnabled:false,collabSyncRules:false});
   assert.equal(db.prepare('SELECT total_changes() n').get().n,0);
   await member();
   assert.equal((await api('members')).body.members[0].email,email);
@@ -541,6 +549,7 @@ test('旧库重复打开保留数据及 NOT NULL 约束，兼容待计时写入'
   const member = db.prepare('SELECT * FROM members WHERE id=5').get();
   assert.equal(member.notes,'保留');
   assert.equal(member.quota_limit_pct,null);
+  assert.equal(db.prepare("SELECT collab_sync_rules FROM devices WHERE device_id='old'").get().collab_sync_rules,1);
   assert.equal(db.prepare("SELECT collab_enabled FROM devices WHERE device_id='old'").get().collab_enabled,0);
   assert.equal(db.prepare('PRAGMA table_info(devices)').all().find(c=>c.name==='collab_enabled').notnull,1);
   assert.equal(db.prepare('SELECT reported_cost_usd FROM quota_snapshots WHERE id=7').get().reported_cost_usd,12);
@@ -1472,4 +1481,31 @@ test('聊天归档永久入库、兜底脱敏、设备转移同步归属且前�
   const revoked = await send({email:'bob@example.invalid',conversations:[],messages:[]},auth,'chat/sync');
   assert.equal(revoked.code,403);
   assert.equal(revoked.body.status,'revoked');
+});
+
+test('审批与编辑独立保存规则下发偏好，设备只收到有效策略',async t=>{
+  const {api,member,enroll,send} = await fixture(t);
+  await member();
+  await enroll();
+  assert.equal((await api('devices')).body.pending[0].collabSyncRules,true);
+  for (const collabSyncRules of [1,null,'false']) {
+    assert.equal((await api('pending/mac/approve','POST',{collabSyncRules})).code,400);
+  }
+  const result = await api('pending/mac/approve','POST',{collabEnabled:true,collabSyncRules:false});
+  assert.equal(result.body.collabEnabled,true);
+  assert.equal(result.body.collabSyncRules,false);
+  const patch = changes => api('devices/mac','PATCH',changes);
+  assert.equal((await patch({collabSyncRules:'true'})).code,400);
+  for (const collabEnabled of [false,true]) {
+    assert.equal((await patch({collabEnabled})).code,200);
+    const device = (await api('devices')).body.devices[0];
+    assert.equal(device.collabEnabled,collabEnabled);
+    assert.equal(device.collabSyncRules,false);
+    assert.equal((await enroll()).body.collabSyncRules,false);
+    assert.equal((await send({email,buckets:[]})).body.collabSyncRules,false);
+    assert.equal((await send({email},auth,'organizer/sync')).body.collabSyncRules,false);
+    assert.equal((await send({email,conversations:[],messages:[]},auth,'chat/sync')).body.collabSyncRules,false);
+  }
+  assert.equal((await patch({collabSyncRules:true})).code,200);
+  assert.equal((await enroll()).body.collabSyncRules,true);
 });

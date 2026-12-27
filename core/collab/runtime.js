@@ -2,6 +2,7 @@
   'use strict';
   let alive = true, unsubscribe, observer, timer;
   let state = {status:'loading'}, capability, claimed = false, paused = false, busy = false;
+  let assetRequest = 0;
   let tab = 0, changes, assets, openAsset = '', draft = '', selected = '', project = '', message = '';
   const events = new AbortController();
   const el = (tag,text,cls) => {
@@ -142,7 +143,18 @@
       tab = 0;
       if (!drawer.hidden) void guard(detect)();
     }
+    const policyChanged = typeof data.collabSyncRules === 'boolean' && data.collabSyncRules !== state.collabSyncRules;
     state = {...state,...data};
+    if (policyChanged) {
+      assetRequest++;
+      assets = undefined;
+      openAsset = '';
+      message = '';
+      if (!drawer.hidden && tab === 3) void guard(async () => {
+        await loadAssets();
+        if (alive) render();
+      })();
+    }
     if (state.bound && tab === 1 && selected && data.tasks && !data.tasks.some(t => t.taskId === selected)) {
       selected = draft = '';
       message = '原任务已移出待办，请重新核对交单任务。';
@@ -223,15 +235,22 @@
     else message = '待办刷新失败，请检查网络和授权。';
   }
   async function loadAssets() {
+    const request = ++assetRequest;
     assets = undefined;
     const result = await call('listSharedAssets');
-    if (result.ok) assets = result;
-    else message = '暂时无法读取已加载的规则与技能。';
+    if (!alive || !state.bound || request !== assetRequest) return;
+    if (result.ok) {
+      assets = result;
+      if (result.previewOnly) state.rulesVersion = result.versionLabel;
+    } else if (state.collabSyncRules === false) {
+      message = '暂时无法预览队友端版本，请检查网络和授权。';
+    } else message = '暂时无法读取已加载的规则与技能。';
   }
   async function sync() {
     const data = await call('syncRulesNow');
-    message = data.ok ? '规则与技能已同步' : '同步失败，已保留原版。';
     await reload();
+    message = !data.ok ? '同步失败，已保留原版。' : data.minimal
+      ? '本机已设不下发，已同步安全护栏与交单入口' : '规则与技能已同步';
     if (tab === 3) await loadAssets();
   }
   function button(label,action,cls) {
@@ -343,10 +362,17 @@
     const list = el('div',null,'cc-list');
     const tasks = state.tasks ?? [];
     if (tab === 3) {
+      if (state.collabSyncRules === false || assets?.previewOnly)
+        list.append(el('div','本机已设不下发，仅预览队友端生效内容','cc-preview-banner'));
       if (!assets) {
         list.append(el('p',busy ? '读取中…' : '暂未读取到共享规则与技能'));
       } else {
-        const statusText = assets.installed
+        const preview = assets.previewOnly;
+        const statusText = preview
+          ? '队友端版本 ' + assets.versionLabel + ' · ' + assets.rulesCount + ' 份规则 · ' + assets.skillsCount + ' 套技能' +
+            (assets.hooksReady ? ' · 本机安全护栏已启用' : ' · 本机安全护栏未就绪') +
+            (assets.handoffReady ? ' · 本机交单入口已就绪' : ' · 本机交单入口待同步')
+          : assets.installed
           ? '已生效 · 版本 ' + assets.versionLabel + ' · ' + assets.rulesCount + ' 份规则 · ' + assets.skillsCount + ' 套技能' + (assets.hooksReady ? ' · 安全护栏已启用' : '')
           : '本机暂未加载共享规则与技能，请点击下方「立即同步」';
         const statusCard = el('div',statusText,'cc-status');
@@ -354,7 +380,7 @@
         const skillItems = (assets.items || []).filter(i => i.kind === 'skill');
         const ruleItems = (assets.items || []).filter(i => i.kind === 'rule');
         if (skillItems.length) {
-          list.append(el('small','共享技能（点常用问法直接填入对话框）','cc-group-title'));
+          list.append(el('small',preview ? '共享技能（队友端生效 · 只读预览）' : '共享技能（点常用问法直接填入对话框）','cc-group-title'));
           for (const item of skillItems) {
             const expanded = openAsset === item.path;
             const card = el('article',null,'cc-asset');
@@ -368,6 +394,10 @@
             if (item.isMain && Array.isArray(item.examples) && item.examples.length) {
               const exBox = el('div',null,'cc-examples');
               for (const q of item.examples) {
+                if (preview) {
+                  exBox.append(el('span',q));
+                  continue;
+                }
                 exBox.append(button(q,async () => {
                   const filled = await fillComposer(q);
                   if (filled) close();
@@ -381,7 +411,7 @@
           }
         }
         if (ruleItems.length) {
-          list.append(el('small','共享规则（全局自动生效）','cc-group-title'));
+          list.append(el('small',preview ? '共享规则（队友端全局生效 · 本机未加载）' : '共享规则（全局自动生效）','cc-group-title'));
           for (const item of ruleItems) {
             const expanded = openAsset === item.path;
             const card = el('article',null,'cc-asset');
@@ -481,7 +511,7 @@
     }
     drawer.append(list);
     const footer = el('footer');
-    const verBtn = button('规则 '+clean(state.rulesVersion ?? '待同步'),async () => {
+    const verBtn = button((state.collabSyncRules === false ? '仅预览 ' : '规则 ')+clean(state.rulesVersion ?? '待同步'),async () => {
       tab = 3;
       await loadAssets();
     },'cc-link');

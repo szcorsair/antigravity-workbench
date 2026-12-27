@@ -245,3 +245,44 @@ test('首次保存公司服务器地址后显示六位配对码',async()=>{
   assert.ok(ui.button('提交申请'));
   ui.stop();
 });
+
+test('抽屉热切到预览时只读展开技能与规则，保留待办、交单与改动',async()=>{
+  const initial = {...bound,collabSyncRules:true};
+  const ui = mount(initial,{
+    listSharedAssets:()=>({ok:true,previewOnly:!initial.collabSyncRules,installed:initial.collabSyncRules,
+      versionLabel:'v1',hooksReady:true,handoffReady:true,rulesCount:1,skillsCount:1,items:[
+        {path:'rules/r.md',kind:'rule',title:'团队规则',content:'规则全文'},
+        {path:'skills/demo/SKILL.md',kind:'skill',title:'团队技能',isMain:true,examples:['只读样例'],content:'技能全文'}
+      ]}),
+    syncRulesNow:()=>({ok:true,minimal:true}),
+    listRecentChanges:()=>({ok:true,changes:[]})
+  });
+  await flush();
+  await ui.pill.click();
+  await ui.button('规则技能').click();
+  assert.ok(ui.button('只读样例'));
+  initial.collabSyncRules = false;
+  await ui.event(initial);
+  await flush();
+  assert.match(ui.drawer.textContent,/本机已设不下发，仅预览队友端生效内容/);
+  assert.match(ui.drawer.textContent,/共享技能（队友端生效 · 只读预览）/);
+  assert.match(ui.drawer.textContent,/共享规则（队友端全局生效 · 本机未加载）/);
+  assert.match(ui.drawer.textContent,/只读样例/);
+  assert.doesNotMatch(ui.drawer.textContent,/已生效/);
+  assert.equal(ui.button('只读样例'),undefined);
+  assert.ok(ui.button('仅预览 v1'));
+  await ui.button('完整说明').click();
+  assert.match(ui.drawer.textContent,/技能全文/);
+  await ui.button('收起').click();
+  await ui.button('查看').click();
+  assert.match(ui.drawer.textContent,/规则全文/);
+  await ui.button('立即同步').click();
+  assert.match(ui.drawer.textContent,/本机已设不下发，已同步安全护栏与交单入口/);
+  await ui.button('最近改动').click();
+  await ui.button('交单验收').click();
+  assert.ok(ui.find('textarea'));
+  await ui.button('待办').click();
+  assert.ok(ui.button('开工'));
+  ui.safe();
+  ui.stop();
+});

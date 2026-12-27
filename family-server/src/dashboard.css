@@ -59,6 +59,7 @@ dialog[open]{animation:slide .22s ease-out}dialog::backdrop{background:#211b1755
 #manage form{border-top:1px solid var(--line);padding:18px 0;gap:12px}
 form b{width:100%;overflow-wrap:anywhere}label{font-size:12px;color:var(--dim);flex:1 1 45%}
 label input,label select{width:100%;color:var(--ink);font-size:14px}label:has(select),label:has(input[type=email]){flex-basis:100%}
+#manage label:has(input:disabled){opacity:.5}
 label input[type=checkbox]{width:auto;accent-color:var(--accent)}
 @media(max-width:1480px){article{padding:14px}}
 @media(max-width:1360px){header>.filters{order:3;width:100%}}

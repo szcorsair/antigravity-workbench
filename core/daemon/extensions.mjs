@@ -135,7 +135,12 @@ export function createExtensionHost({ userDir, cacheDir, quotaClient, getConfig,
     if (!running || safeMode || runOnce) return { changed: false, started: false };
     const enabled = await allowCompanyCollab(userDir, keystore);
     const current = extensions.get(collabId);
-    if (!running || enabled === Boolean(current)) return { changed: false, started: collabStarted() };
+    if (!running) return { changed: false, started: false };
+    if (enabled && current) {
+      await current.reconcilePolicy?.();
+      return { changed: false, started: true };
+    }
+    if (!enabled && !current) return { changed: false, started: collabStarted() };
     if (current) {
       extensions.delete(collabId);
       await stopInstance(current);

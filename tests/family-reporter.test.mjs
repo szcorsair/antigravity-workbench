@@ -121,8 +121,8 @@ test('pending -> approved, hashed enrollment, authenticated private aggregates, 
   database(opts.sources[0].dir, id, [[1, now]]);
   let current = email, pending = true, refusal;
   const { requests, env } = await mock(t, route => {
-    if (pending) return [202, { status: 'pending', collabEnabled: false, deviceSecret: 'ignored' }];
-    if (refusal && route === '/api/report') return [403, { status: refusal }];
+    if (pending) return [202, { status: 'pending', collabEnabled: false, collabSyncRules:true, deviceSecret: 'ignored' }];
+    if (refusal && route === '/api/report') return [403, { status: refusal, collabSyncRules:refusal === 'account_mismatch' }];
     return [200, { status: 'approved', bindMode: 'quota_primary', syncIntervalSec: 301, collabEnabled: true, extra: secrets }];
   });
   const logs = [], policies = [];
@@ -146,6 +146,7 @@ test('pending -> approved, hashed enrollment, authenticated private aggregates, 
   assert.equal(state().boundEmail, email);
   assert.equal(state().syncIntervalSec, 301);
   assert.equal(state().collabEnabled, true);
+  assert.equal(state().collabSyncRules, true);
   assert.deepEqual(policies, [false, true]);
   assert.equal(state().extra, undefined);
   assert.deepEqual(requests.map(r => r.url), ['/api/enroll', '/api/enroll', '/api/report', '/api/quota']);
@@ -179,6 +180,7 @@ test('pending -> approved, hashed enrollment, authenticated private aggregates, 
   assert.equal(requests.length, 6);
   assert.equal(state().status, 'revoked');
   assert.equal(state().collabEnabled, false);
+  assert.equal(state().collabSyncRules, true);
   assert.deepEqual(policies, [false, true, false]);
 });
 
@@ -736,4 +738,23 @@ test('上报器聊天断点续传、旧服务端 404 静默降级与切账号暂
   const conv2 = randomUUID();
   chatDb(opts.sources[0].dir, conv2, [{ idx: 0, type: 14, ms: now, payload: u('待旧服务端跳过') }]);
   assert.equal((await reporter.tick()).status, 'approved');
+});
+
+test('只变更规则下发也落盘并通知宿主，缺字段保留原值',async t=>{
+  const opts = temp(t);
+  const changes = [];
+  let policy = {collabSyncRules:true};
+  const {env} = await mock(t,()=>[200,{status:'approved',collabEnabled:true,...policy}]);
+  const reporter = createFamilyReporter({...opts,env,quotaClient:{getUserEmail:()=>email},scanner:{scan:()=>[]},
+    onCollabPolicyChange:(enabled,state)=>changes.push([enabled,state])});
+  await reporter.tick();
+  policy = {collabSyncRules:false};
+  await reporter.tick({force:true});
+  policy = {};
+  await reporter.tick({force:true});
+  assert.equal(JSON.parse(fs.readFileSync(opts.deviceFile)).collabSyncRules,false);
+  assert.deepEqual(changes,[
+    [true,{collabEnabled:true,collabSyncRules:true}],
+    [true,{collabEnabled:true,collabSyncRules:false}]
+  ]);
 });

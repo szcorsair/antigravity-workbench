@@ -29,7 +29,7 @@ function check(valid) { if (!valid) fail(400,'invalid_request'); }
 function only(obj, fields) {
   check(obj && typeof obj === 'object' && !Array.isArray(obj) && Object.keys(obj).every(k => fields.includes(k)));
 }
-function deny(status = 'denied') { throw new RequestError(403,{ok:false,status,collabEnabled:false}); }
+function deny(status = 'denied') { throw new RequestError(403,{ok:false,status,collabEnabled:false,collabSyncRules:false}); }
 
 async function readJson(req) {
   let size = 0;
@@ -49,7 +49,9 @@ function minimal(d, status = 'approved') {
   const bindMode = !d ? 'pending' : d.is_family_dedicated
     ? (primary ? 'family_dedicated_primary' : 'family_dedicated')
     : (primary ? 'quota_primary' : 'shared_device');
-  return {ok: status !== 'account_mismatch', status, bindMode, collabEnabled: status === 'approved' && Boolean(d.collab_enabled),
+  const collabEnabled = status === 'approved' && Boolean(d?.collab_enabled);
+  const collabSyncRules = collabEnabled && (d?.collab_sync_rules == null ? true : Boolean(d.collab_sync_rules));
+  return {ok: status !== 'account_mismatch', status, bindMode, collabEnabled, collabSyncRules,
     syncIntervalSec: rules.同步间隔秒};
 }
 
@@ -219,7 +221,8 @@ function syncOrganizers(db,req,b,ip,country,now,limit) {
       if (device.deviceId !== id) peers.push(row);
       else if (config_json) self = row;
     }
-    return {ok:true,status:'approved',collabEnabled:Boolean(d.collab_enabled),selfDeviceId:id,self,peers};
+    const {collabEnabled,collabSyncRules} = minimal(d);
+    return {ok:true,status:'approved',collabEnabled,collabSyncRules,selfDeviceId:id,self,peers};
   });
 }
 
@@ -472,23 +475,24 @@ function manage(db,method,path,b,now,url) {
     db.prepare('UPDATE devices SET revoked_at_ms=? WHERE device_id=?').run(now,id);
     return ok;
   }
-  only(b,['memberId','displayLabel','isFamilyDedicated','canReportQuota','collabEnabled']);
+  only(b,['memberId','displayLabel','isFamilyDedicated','canReportQuota','collabEnabled','collabSyncRules']);
   const {memberId=d.member_id,displayLabel=d.display_label ?? d.hostname,
-    isFamilyDedicated=!!d.is_family_dedicated,canReportQuota=!!d.can_report_quota,collabEnabled=!!d.collab_enabled} = b;
+    isFamilyDedicated=!!d.is_family_dedicated,canReportQuota=!!d.can_report_quota,collabEnabled=!!d.collab_enabled,
+    collabSyncRules=d.collab_sync_rules == null ? true : !!d.collab_sync_rules} = b;
   check(count(memberId) && typeof displayLabel === 'string' && displayLabel.length <= 256 && bool(isFamilyDedicated)
-    && bool(canReportQuota) && bool(collabEnabled));
+    && bool(canReportQuota) && bool(collabEnabled) && bool(collabSyncRules));
   const member = found(db.prepare('SELECT email FROM members WHERE id=?').get(memberId));
   if (pending) {
     db.prepare(`INSERT INTO devices(device_id,secret_hash,member_id,email,display_label,hostname,platform,arch,
-      sources_json,is_family_dedicated,can_report_quota,collab_enabled,approved_at_ms,last_ip,ip_country)
+      sources_json,is_family_dedicated,can_report_quota,collab_enabled,collab_sync_rules,approved_at_ms,last_ip,ip_country)
       SELECT device_id,secret_hash,?,?,?,hostname,platform,arch,sources_json,
-      ?,?,?,?,last_ip,ip_country FROM pending_devices WHERE device_id=?`)
-      .run(memberId,member.email,displayLabel,+isFamilyDedicated,+canReportQuota,+collabEnabled,now,id);
+      ?,?,?,?,?,last_ip,ip_country FROM pending_devices WHERE device_id=?`)
+      .run(memberId,member.email,displayLabel,+isFamilyDedicated,+canReportQuota,+collabEnabled,+collabSyncRules,now,id);
     db.prepare('DELETE FROM pending_devices WHERE device_id=?').run(id);
     return minimal(lookup(db,id));
   }
-  db.prepare('UPDATE devices SET member_id=?,email=?,display_label=?,is_family_dedicated=?,can_report_quota=?,collab_enabled=? WHERE device_id=?')
-    .run(memberId,member.email,displayLabel,+isFamilyDedicated,+canReportQuota,+collabEnabled,id);
+  db.prepare('UPDATE devices SET member_id=?,email=?,display_label=?,is_family_dedicated=?,can_report_quota=?,collab_enabled=?,collab_sync_rules=? WHERE device_id=?')
+    .run(memberId,member.email,displayLabel,+isFamilyDedicated,+canReportQuota,+collabEnabled,+collabSyncRules,id);
   db.prepare('UPDATE device_organizers SET member_id=? WHERE device_id=?').run(memberId,id);
   db.prepare('UPDATE chat_conversations SET member_id=? WHERE device_id=?').run(memberId,id);
   return ok;

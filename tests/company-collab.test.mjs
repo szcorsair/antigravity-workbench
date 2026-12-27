@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createKeystore, sanitizeError } from '../core/collab/lib/hw-keystore.mjs';
 import { createCollabClient } from '../core/collab/lib/collab-client.mjs';
-import { syncRules, listInstalledAssets, resolveNodeBinary } from '../core/collab/lib/rules-sync.mjs';
+import { previewRemoteAssets, syncRules, listInstalledAssets, resolveNodeBinary } from '../core/collab/lib/rules-sync.mjs';
 import { createExtensionHost, loadExtensionClientAssets } from '../core/daemon/extensions.mjs';
 import { createExtension } from '../core/collab/daemon.mjs';
 
@@ -205,12 +205,20 @@ test('模拟 Keychain 增查删，硬件指纹稳定且进程参数无密钥',as
   noLeak(sanitizeError(Error(JSON.stringify({...creds,...pending}))));
 });
 
-function release(dir,id) {
+function release(dir,id,extras={}) {
   const name = 'rules/公司规则.md';
   fs.mkdirSync(path.join(dir,'rules'),{recursive:true});
   fs.writeFileSync(path.join(dir,name),id);
-  const bytes = execFileSync('tar',['-czf','-',name],{cwd:dir,env:{...process.env,COPYFILE_DISABLE:'1'}});
-  const manifest = {release_id:id,bundle_sha256:hash(bytes),files:[{path:name,sha256:hash(id),size:Buffer.byteLength(id)}]};
+  for (const [rel,content] of Object.entries(extras)) {
+    fs.mkdirSync(path.dirname(path.join(dir,rel)),{recursive:true});
+    fs.writeFileSync(path.join(dir,rel),content);
+  }
+  const paths = [name,...Object.keys(extras)];
+  const bytes = execFileSync('tar',['-czf','-',...paths],{cwd:dir,env:{...process.env,COPYFILE_DISABLE:'1'}});
+  const manifest = {release_id:id,bundle_sha256:hash(bytes),files:paths.map(rel=>{
+    const content = fs.readFileSync(path.join(dir,rel));
+    return {path:rel,sha256:hash(content),size:content.length};
+  })};
   const response = (sha = hash(bytes),version = id) => new Response(bytes,
     {headers:{'X-Content-SHA256':sha,'X-Release-Id':version}});
   return {manifest,response,name};
@@ -247,13 +255,15 @@ test('真实 tar 解压、插件隔离、版本跳过、双摘要、文件清单
   for (const [m,r] of [
     [b.manifest,b.response(hash('bad'))],[b.manifest,b.response(undefined,'wrong')],
     [{...b.manifest,bundle_sha256:hash('bad')},b.response(hash('bad'))],
-    [{...b.manifest,files:[{...b.manifest.files[0],sha256:hash('bad')}]},b.response()],
-    [{...b.manifest,files:[{...b.manifest.files[0],path:'rules/../../outside.md'}]},b.response()]
+    [{...b.manifest,files:[{...b.manifest.files[0],sha256:hash('bad')}]},b.response()]
   ]) {
     responses.push(m,r);
     await assert.rejects(syncRules(client,dirs));
     assert.equal(read(target),'one');
   }
+  responses.push({...b.manifest,files:[{...b.manifest.files[0],path:'rules/../../outside.md'}]});
+  await assert.rejects(syncRules(client,dirs));
+  assert.equal(read(target),'one');
   responses.push(b.manifest,b.response());
   await syncRules(client,{...dirs,version:'previous'});
   assert.equal(read(target),'two');
@@ -773,4 +783,113 @@ test('ego-guard 忽略摘要与非执行命令、生效开关与工作区/卖家
     cwd: '/work/ECommerce/shop',
     toolCall: { name: 'run_command', args: { CommandLine: 'ego-browser click "测试禁区"' } }
   }), { decision: 'allow' });
+});
+
+test('同版热切换清理团队规则技能，主机预览只读、脱敏并缓存，切回后恢复',async t=>{
+  const dirs = workspace(t);
+  const {target,userDir,pluginsDir} = dirs;
+  const {store,responses} = setup(t);
+  store.c = creds;
+  const skill = 'skills/demo/SKILL.md';
+  const pkg = release(dirs.extDir,'team',{
+    [skill]:'# 示例技能\n- **能帮你干啥**：查看记录\n- **常用问法**：核对记录\n- **注意事项**：只读\npassword: sensitive-example'
+  });
+  const events = [];
+  const ext = createExtension({broadcast:(name,data)=>events.push(data)},{...dirs,keystore:store});
+  t.after(()=>ext.stop());
+  responses.push(pkg.manifest,pkg.response(),[row]);
+  await ext.start();
+  const state = () => ext.handleAction('getState');
+  assert.equal((await state()).collabSyncRules,true);
+  const bridge = path.join(target,'rules/AGENTS.md');
+  const checkFull = () => {
+    assert.match(fs.readFileSync(bridge,'utf8'),/team/);
+    assert.ok(fs.existsSync(path.join(target,skill)));
+    assert.equal(fs.readFileSync(path.join(target,pkg.name),'utf8'),'team');
+  };
+  checkFull();
+  const policy = value => fs.writeFileSync(path.join(userDir,'family-device.json'),
+    JSON.stringify({collabEnabled:true,collabSyncRules:value}));
+  policy(false);
+  responses.push(pkg.manifest);
+  await ext.reconcilePolicy();
+  assert.equal(events.at(-1).collabSyncRules,false);
+  const checkMinimal = () => {
+    assert.deepEqual(fs.readdirSync(target).sort(),['.release.json','hooks.json','plugin.json','rules']);
+    assert.deepEqual(fs.readdirSync(path.join(target,'rules')),['AGENTS.md']);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(target,'.release.json'))).mode,'minimal');
+    assert.match(fs.readFileSync(bridge,'utf8'),/task-cli\.mjs/);
+    assert.doesNotMatch(fs.readFileSync(bridge,'utf8'),/team/);
+  };
+  checkMinimal();
+  assert.equal((await listInstalledAssets(pluginsDir)).mode,'minimal');
+  responses.push(pkg.manifest);
+  assert.equal((await ext.handleAction('syncRulesNow')).updated,false);
+  for (const dirty of ['skills','rules/extra.md']) {
+    if (dirty==='skills') fs.mkdirSync(path.join(target,dirty));
+    else fs.writeFileSync(path.join(target,dirty),'old');
+    responses.push(pkg.manifest);
+    const result = await ext.handleAction('syncRulesNow');
+    assert.equal(result.minimal,true);
+    assert.equal(result.updated,true);
+    checkMinimal();
+  }
+  responses.push(pkg.manifest,pkg.response(),pkg.manifest);
+  const preview = await ext.handleAction('listSharedAssets');
+  assert.equal(preview.previewOnly,true);
+  assert.equal(preview.collabSyncRules,false);
+  assert.equal(preview.installed,false);
+  assert.equal(preview.hooksReady,true);
+  assert.equal(preview.handoffReady,true);
+  assert.deepEqual(preview.items.map(i=>i.kind),['rule','skill']);
+  assert.doesNotMatch(JSON.stringify(preview),/sensitive-example/);
+  assert.equal(preview.items[1].summary,'查看记录');
+  assert.deepEqual(preview.items[1].examples,['核对记录']);
+  assert.deepEqual(await ext.handleAction('listSharedAssets'),preview);
+  checkMinimal();
+  policy(true);
+  // 抽屉先发现新偏好时，宿主仍要完成同版恢复。
+  assert.equal((await ext.handleAction('listSharedAssets')).previewOnly,false);
+  responses.push(pkg.manifest,pkg.response());
+  await ext.reconcilePolicy();
+  checkFull();
+  const full = await ext.handleAction('listSharedAssets');
+  assert.equal(full.previewOnly,false);
+  assert.equal(full.installed,true);
+  assert.equal((await state()).todoCount,1);
+  assert.equal(responses.length,0);
+});
+
+test('远程预览拒绝损坏的压缩包、版本与文件摘要，绝不创建插件目录',async t=>{
+  const dirs = workspace(t);
+  const {client,store,responses} = setup(t);
+  store.c = creds;
+  await client.restore();
+  const pkg = release(dirs.extDir,'one');
+  const bad = hash('bad');
+  for (const [manifest,bundle] of [
+    [pkg.manifest,pkg.response(undefined,'wrong')],
+    [{...pkg.manifest,bundle_sha256:bad},pkg.response(bad)],
+    [{...pkg.manifest,files:[{...pkg.manifest.files[0],size:1}]},pkg.response()],
+    [{...pkg.manifest,files:[{...pkg.manifest.files[0],sha256:bad}]},pkg.response()]
+  ]) {
+    responses.push(manifest,bundle);
+    await assert.rejects(previewRemoteAssets(client,dirs));
+  }
+  responses.push(pkg.manifest,pkg.response());
+  assert.equal((await previewRemoteAssets(client,dirs)).items.length,1);
+  assert.equal(fs.existsSync(dirs.pluginsDir),false);
+});
+
+test('未配置地址的内置协同热更新下发偏好并保留抽屉',async t=>{
+  const {host,assets,configPath} = gateFixture(t,true,true);
+  await host.init();
+  await host.start();
+  const file = path.join(path.dirname(configPath),'family-device.json');
+  for (const collabSyncRules of [false,true]) {
+    fs.writeFileSync(file,JSON.stringify({collabEnabled:true,collabSyncRules}));
+    assert.deepEqual(await host.reconcileBuiltinCollab(),{changed:false,started:true});
+    assert.equal((await host.handleAction(collab,'getState')).data.collabSyncRules,collabSyncRules);
+    assert.equal(assets().scripts.length,1);
+  }
 });

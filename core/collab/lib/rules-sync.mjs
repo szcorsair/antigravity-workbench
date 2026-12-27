@@ -89,7 +89,7 @@ async function pickGeneratedRulePath(rulesDir, candidates) {
   throw invalid();
 }
 
-async function buildAutoLoadRule(dir, extDir, nodeBin) {
+async function buildAutoLoadRule(dir, extDir, nodeBin, { minimal = false } = {}) {
   const rulesDir = path.join(dir, 'rules');
   const rulesStat = await inspect(rulesDir);
   if (rulesStat && (rulesStat.isSymbolicLink() || !rulesStat.isDirectory())) throw invalid();
@@ -97,8 +97,7 @@ async function buildAutoLoadRule(dir, extDir, nodeBin) {
   const sections = [];
   let hasManifestAgents = false;
   let entries = [];
-  try { entries = await fs.readdir(rulesDir, { withFileTypes: true }); }
-  catch { entries = []; }
+  if (!minimal && rulesStat) entries = await fs.readdir(rulesDir, { withFileTypes: true });
   entries.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
   for (const entry of entries) {
     if (!entry.name.endsWith('.md') || entry.name.startsWith('.')) continue;
@@ -117,6 +116,7 @@ async function buildAutoLoadRule(dir, extDir, nodeBin) {
   }
   const taskCli = path.resolve(extDir, 'scripts/task-cli.mjs');
   const taskCliStat = await inspect(taskCli);
+  if (minimal && !taskCliStat?.isFile()) throw invalid();
   if (taskCliStat?.isFile()) {
     const cmd = shellQuote(nodeBin) + ' ' + shellQuote(taskCli);
     sections.push([
@@ -169,18 +169,41 @@ async function hookConfig(extDir, nodeBin) {
   return JSON.stringify({ 'company-ego-guard':{ PreToolUse:handlers,PostToolUse:handlers } },null,2)+'\n';
 }
 
-async function stageFiles(dir,manifest,buffer,extDir) {
-  for (const entry of manifest.files) {
-    if (!/^(rules|skills)\/[\p{L}\p{N}_. /-]+\.md$/u.test(entry.path) ||
+async function readManifest(client,version) {
+  const manifest = await client.getRulesManifest(version);
+  if (!manifest) throw invalid();
+  const { release_id:id, bundle_sha256:sha256, files } = manifest;
+  if (typeof id !== 'string' || !id || !/^[a-f0-9]{64}$/.test(sha256) || !Array.isArray(files) || !files.length)
+    throw invalid();
+  const paths = new Set();
+  for (const entry of files) {
+    if (typeof entry?.path !== 'string' || !/^(rules|skills)\/[\p{L}\p{N}_. /-]+\.md$/u.test(entry.path) ||
         entry.path.split('/').some(part => !part || part.startsWith('.') || /[. ]$/.test(part)) ||
-        !Number.isSafeInteger(entry.size) || entry.size < 0) throw invalid();
-    const bytes = await unpack(buffer,entry);
-    const file = path.join(dir,entry.path);
-    await fs.mkdir(path.dirname(file),{recursive:true});
-    await fs.writeFile(file,bytes,{flag:'wx'});
+        !Number.isSafeInteger(entry.size) || entry.size < 0 || !/^[a-f0-9]{64}$/.test(entry.sha256) ||
+        paths.has(entry.path)) throw invalid();
+    paths.add(entry.path);
+  }
+  return { id,sha256,files };
+}
+
+async function readBundle(client,version,{id,sha256}) {
+  const bundle = await client.getRulesBundle(version);
+  if (bundle.sha256 !== sha256 || bundle.releaseId !== id || digest(bundle.buffer) !== sha256) throw invalid();
+  return bundle.buffer;
+}
+
+async function stageFiles(dir,{id,sha256,files},buffer,extDir,mode) {
+  const minimal = mode === 'minimal';
+  if (!minimal) {
+    for (const entry of files) {
+      const bytes = await unpack(buffer,entry);
+      const file = path.join(dir,entry.path);
+      await fs.mkdir(path.dirname(file),{recursive:true});
+      await fs.writeFile(file,bytes,{flag:'wx'});
+    }
   }
   const nodeBin = await resolveNodeBinary();
-  const autoLoad = await buildAutoLoadRule(dir, extDir, nodeBin);
+  const autoLoad = await buildAutoLoadRule(dir, extDir, nodeBin, { minimal });
   if (autoLoad) {
     await fs.mkdir(path.dirname(autoLoad.file), { recursive: true });
     await fs.writeFile(autoLoad.file, autoLoad.content, { flag: 'wx' });
@@ -188,7 +211,7 @@ async function stageFiles(dir,manifest,buffer,extDir) {
   const write = (name,obj) => fs.writeFile(path.join(dir,name),JSON.stringify(obj,null,2)+'\n');
   await write('plugin.json',{ name:pluginName,displayName:'公司协同规则',version:'1.0.0' });
   await fs.writeFile(path.join(dir,'hooks.json'),await hookConfig(extDir, nodeBin));
-  await write('.release.json',{ id:manifest.release_id,sha256:manifest.bundle_sha256 });
+  await write('.release.json',{ id,sha256,mode });
 }
 
 export async function installedVersion(pluginsDir = path.join(os.homedir(),'.gemini/config/plugins')) {
@@ -241,32 +264,64 @@ async function isHooksValid(base) {
   } catch { return false; }
 }
 
-export async function listInstalledAssets(pluginsDir = path.join(os.homedir(),'.gemini/config/plugins')) {
+function buildAssetItem(rel,raw,size) {
+  const kind = rel.startsWith('rules/') ? 'rule' : 'skill';
+  if (isGeneratedRule(raw)) return null;
+  const content = redactSecrets(raw).trim();
+  const parts = rel.split('/');
+  const skillName = kind === 'skill' && parts.length >= 2 ? parts[1] : null;
+  const meta = kind === 'skill' ? extractCardMeta(content) : { summary:'',examples:[],caution:'' };
+  return {
+    path:rel,
+    kind,
+    skillName,
+    isMain:kind === 'skill' ? parts.length === 3 && parts[2] === 'SKILL.md' : true,
+    title:extractTitle(content,rel),
+    summary:meta.summary,
+    examples:meta.examples,
+    caution:meta.caution,
+    size,
+    content
+  };
+}
+
+async function resolvePluginBase(pluginsDir) {
   const target = path.join(pluginsDir,pluginName);
   const stat = await inspect(target);
-  if (!stat) return { installed:false,releaseId:null,hooksReady:false,items:[] };
+  if (!stat) return null;
   let base;
   try {
     base = await fs.realpath(target);
     if (stat.isSymbolicLink()) {
       const storage = await fs.realpath(path.join(path.dirname(pluginsDir),'.company-collab-releases'));
       if (path.dirname(base) !== storage || !path.basename(base).startsWith('release-')) {
-        return { installed:false,releaseId:null,hooksReady:false,items:[] };
+        return null;
       }
     } else if (!stat.isDirectory()) {
-      return { installed:false,releaseId:null,hooksReady:false,items:[] };
+      return null;
     }
-  } catch { return { installed:false,releaseId:null,hooksReady:false,items:[] }; }
+  } catch { return null; }
+  return base;
+}
+
+export async function listInstalledAssets(pluginsDir = path.join(os.homedir(),'.gemini/config/plugins')) {
+  const base = await resolvePluginBase(pluginsDir);
+  if (!base) return { installed:false,releaseId:null,mode:'full',hooksReady:false,items:[] };
+  let mode = 'full';
   let releaseId = null;
   const marker = path.join(base,'.release.json');
   const markerStat = await inspect(marker);
   if (markerStat && !markerStat.isSymbolicLink() && markerStat.isFile()) {
-    try { releaseId = JSON.parse(await fs.readFile(marker,'utf8')).id ?? null; }
+    try {
+      const release = JSON.parse(await fs.readFile(marker,'utf8'));
+      releaseId = release.id ?? null;
+      mode = release.mode ?? 'full';
+    }
     catch { releaseId = null; }
   }
   const hooksReady = await isHooksValid(base);
   const items = [];
-  async function walk(dir,kind) {
+  async function walk(dir) {
     let entries;
     try { entries = await fs.readdir(dir,{withFileTypes:true}); }
     catch { return; }
@@ -277,43 +332,72 @@ export async function listInstalledAssets(pluginsDir = path.join(os.homedir(),'.
       const st = await inspect(full);
       if (!st || st.isSymbolicLink()) continue;
       if (st.isDirectory()) {
-        await walk(full,kind);
+        await walk(full);
       } else if (st.isFile() && entry.name.endsWith('.md') && st.size <= 262144) {
         const real = await fs.realpath(full);
         if (real !== base && !real.startsWith(base + path.sep)) continue;
         const rel = path.relative(base,real).split(path.sep).join('/');
         const raw = await fs.readFile(real,'utf8');
-        if (kind === 'rule' && isGeneratedRule(raw)) continue;
-        const content = redactSecrets(raw).trim();
-        const parts = rel.split('/');
-        const skillName = kind === 'skill' && parts.length >= 2 ? parts[1] : null;
-        const meta = kind === 'skill' ? extractCardMeta(content) : { summary:'',examples:[],caution:'' };
-        items.push({
-          path:rel,
-          kind,
-          skillName,
-          isMain:kind === 'skill' ? parts.length === 3 && parts[2] === 'SKILL.md' : true,
-          title:extractTitle(content,rel),
-          summary:meta.summary,
-          examples:meta.examples,
-          caution:meta.caution,
-          size:st.size,
-          content
-        });
+        const item = buildAssetItem(rel,raw,st.size);
+        if (item) items.push(item);
       }
     }
   }
-  await walk(path.join(base,'rules'),'rule');
-  await walk(path.join(base,'skills'),'skill');
-  return { installed:Boolean(releaseId && items.length),releaseId,hooksReady,items };
+  await walk(path.join(base,'rules'));
+  await walk(path.join(base,'skills'));
+  return { installed:Boolean(releaseId && items.length),releaseId,mode,hooksReady,items };
 }
 
-export async function syncRules(client,{ version='current',extDir=root,
+export async function previewRemoteAssets(client,{ version='current',cache,
   pluginsDir=path.join(os.homedir(),'.gemini/config/plugins') } = {}) {
-  const manifest = await client.getRulesManifest(version);
-  const { release_id:id, bundle_sha256:sha256 } = manifest;
-  if (!id || !/^[a-f0-9]{64}$/.test(sha256) || !Array.isArray(manifest.files) || !manifest.files.length)
-    throw invalid();
+  const manifest = await readManifest(client,version);
+  const { id,sha256,files } = manifest;
+  const base = await resolvePluginBase(pluginsDir);
+  const hooksReady = Boolean(base && await isHooksValid(base));
+  const rules = base && path.join(base,'rules');
+  let handoffReady = false;
+  if (rules && (await inspect(rules))?.isDirectory()) {
+    const file = path.join(rules,'AGENTS.md');
+    if ((await inspect(file))?.isFile()) {
+      const content = await fs.readFile(file,'utf8');
+      handoffReady = isGeneratedRule(content) && content.includes('task-cli.mjs');
+    }
+  }
+  let items;
+  if (cache?.id === id && cache.sha256 === sha256) {
+    items = cache.items;
+  } else {
+    const buffer = await readBundle(client,version,manifest);
+    items = [];
+    for (const entry of files) {
+      const bytes = await unpack(buffer,entry);
+      const item = buildAssetItem(entry.path,bytes.toString('utf8'),entry.size);
+      if (item) items.push(item);
+    }
+    items.sort((a,b) => a.kind.localeCompare(b.kind) || a.path.localeCompare(b.path,'zh-CN'));
+  }
+  return { installed:false,previewOnly:true,releaseId:id,sha256,hooksReady,handoffReady,items };
+}
+
+async function cleanMinimal(base) {
+  if (await inspect(path.join(base,'skills'))) return false;
+  const rules = path.join(base,'rules');
+  const stat = await inspect(rules);
+  if (!stat) return true;
+  if (!stat.isDirectory()) return false;
+  for (const entry of await fs.readdir(rules,{withFileTypes:true})) {
+    if (!entry.isFile()) return false;
+    if (!entry.name.toLowerCase().endsWith('.md')) continue;
+    if (entry.name !== 'AGENTS.md' || !isGeneratedRule(await fs.readFile(path.join(rules,entry.name),'utf8'))) return false;
+  }
+  return true;
+}
+
+export async function syncRules(client,{ version='current',extDir=root,syncRulesEnabled=true,
+  pluginsDir=path.join(os.homedir(),'.gemini/config/plugins') } = {}) {
+  const manifest = await readManifest(client,version);
+  const {id,sha256} = manifest;
+  const mode = syncRulesEnabled ? 'full' : 'minimal';
   const target = path.join(pluginsDir,pluginName);
   const storage = path.join(path.dirname(pluginsDir),'.company-collab-releases');
   await fs.mkdir(pluginsDir,{recursive:true});
@@ -325,28 +409,29 @@ export async function syncRules(client,{ version='current',extDir=root,
     if (path.dirname(old) !== await fs.realpath(storage) || !path.basename(old).startsWith('release-')) throw invalid();
   } else if (current && !current.isDirectory()) throw invalid();
   const marker = path.join(target,'.release.json');
-  if (await inspect(marker)) {
+  const markerStat = await inspect(marker);
+  if (markerStat?.isFile()) {
     const local = JSON.parse(await fs.readFile(marker,'utf8'));
-    if (local.id === id && local.sha256 === sha256) {
+    if (local.id === id && local.sha256 === sha256 && (local.mode ?? 'full') === mode &&
+        (syncRulesEnabled || await cleanMinimal(old ?? target))) {
       // 客户端拦截范围与规则自动加载入口可先于服务端发版更新，单独原子替换本机生成文件。
       const baseDir = old ?? target;
       const nodeBin = await resolveNodeBinary();
       const hooksChanged = await atomicWriteIfChanged(baseDir, path.join(baseDir,'hooks.json'), await hookConfig(extDir, nodeBin));
-      const autoLoad = await buildAutoLoadRule(baseDir, extDir, nodeBin);
+      const autoLoad = await buildAutoLoadRule(baseDir, extDir, nodeBin, { minimal: !syncRulesEnabled });
       const rulesChanged = autoLoad
         ? await atomicWriteIfChanged(baseDir, autoLoad.file, autoLoad.content, { requireGenerated: true })
         : false;
-      return { updated: hooksChanged || rulesChanged, id };
+      return { updated: hooksChanged || rulesChanged, id, mode };
     }
   }
-  const bundle = await client.getRulesBundle(version);
-  if (bundle.sha256 !== sha256 || bundle.releaseId !== id || digest(bundle.buffer) !== sha256) throw invalid();
+  const buffer = syncRulesEnabled ? await readBundle(client,version,manifest) : null;
   const staged = await fs.mkdtemp(path.join(storage,'release-'));
   const link = staged+'.link';
   let installed = false;
   try {
-    await stageFiles(staged,manifest,bundle.buffer,extDir);
-    if (current) {
+    await stageFiles(staged,manifest,buffer,extDir,mode);
+    if (current && syncRulesEnabled) {
       const backup = path.join(storage,'rules-backup');
       await fs.mkdir(backup,{recursive:true});
       const copy = await fs.mkdtemp(path.join(backup,'copy-'));
@@ -375,7 +460,7 @@ export async function syncRules(client,{ version='current',extDir=root,
     installed = true;
     if (current && !old) await fs.rm(displaced,{recursive:true});
     if (old) await fs.rm(old,{recursive:true});
-    return { updated:true,id };
+    return { updated:true,id,mode };
   } finally {
     if (!installed) {
       await fs.rm(link,{force:true});

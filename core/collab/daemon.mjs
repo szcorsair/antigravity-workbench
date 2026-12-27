@@ -1,15 +1,19 @@
-import { defaultUserDir, loadConfig, saveServerUrl } from './lib/config.mjs';
+import { readCollabSyncRules, defaultUserDir, loadConfig, saveServerUrl } from './lib/config.mjs';
 import { createCollabClient } from './lib/collab-client.mjs';
 import { sanitizeError } from './lib/hw-keystore.mjs';
-import { syncRules, installedVersion, listInstalledAssets } from './lib/rules-sync.mjs';
+import { syncRules, installedVersion, listInstalledAssets, previewRemoteAssets } from './lib/rules-sync.mjs';
 
 const fail = message => ({ ok:false,message });
 
 export function createExtension(hostCtx, { keystore = hostCtx.keystore, pluginsDir, extDir = hostCtx.extDir, userDir = hostCtx.userDir ?? defaultUserDir } = {}) {
   const config = loadConfig(userDir);
   const timers = [];
-  let rulesVersion = null;
+  let rulesVersion = null, previewCache;
+  let syncRulesEnabled = readCollabSyncRules(userDir);
   let tasks = [], reviewTasks = [], convToTask = {}, rulesError = false, active = false;
+  // 列表可能先于宿主通知读到新偏好，只有成功换版后才确认磁盘模式。
+  let appliedSyncRules = syncRulesEnabled;
+  const policyAction = Symbol('policy');
   let queue = Promise.resolve();
   let client;
   async function connect(serverUrl) {
@@ -28,9 +32,9 @@ export function createExtension(hostCtx, { keystore = hostCtx.keystore, pluginsD
     return match ? match[1]+'/'+match[2]+' · '+match[3].slice(0,5) : client.safeText(id);
   }
   function state() {
-    if (!client) return { status:'unconfigured', needsServerUrl:true, bound:false };
+    if (!client) return { collabSyncRules:syncRulesEnabled, status:'unconfigured', needsServerUrl:true, bound:false };
     const info = client.state();
-    return { ...info, needsServerUrl:false, rulesError, rulesVersion, needsProject:!config.defaultProjectId,
+    return { ...info, collabSyncRules:syncRulesEnabled, needsServerUrl:false, rulesError, rulesVersion, needsProject:!config.defaultProjectId,
       egoWriteMode:config.egoWriteMode === 'confirm' ? 'confirm' : 'readonly',
       pairingPollIntervalMs:config.pairingPollIntervalMs, tasks:structuredClone(tasks),
       reviewTasks:structuredClone(reviewTasks), convToTask:{ ...convToTask },
@@ -91,12 +95,22 @@ export function createExtension(hostCtx, { keystore = hostCtx.keystore, pluginsD
     publish();
     return { ok:true,...state() };
   }
+  function refreshPolicy() {
+    const next = readCollabSyncRules(userDir);
+    if (next === syncRulesEnabled) return;
+    syncRulesEnabled = next;
+    previewCache = undefined;
+    publish();
+  }
   async function sync(version) {
+    refreshPolicy();
+    previewCache = undefined;
     try {
-      const result = await syncRules(client,{ extDir,pluginsDir,version });
+      const result = await syncRules(client,{ extDir,pluginsDir,version,syncRulesEnabled });
+      appliedSyncRules = syncRulesEnabled;
       rulesVersion = releaseLabel(result.id);
       rulesError = false;
-      return { ok:true,updated:result.updated };
+      return { ok:true,updated:result.updated,minimal:!syncRulesEnabled,mode:result.mode };
     } catch (err) {
       rulesError = true;
       throw err;
@@ -159,6 +173,11 @@ export function createExtension(hostCtx, { keystore = hostCtx.keystore, pluginsD
     return { ok:true,...state() };
   }
   async function dispatch(action,payload) {
+    if (action === policyAction) {
+      refreshPolicy();
+      if (appliedSyncRules !== syncRulesEnabled && client?.state().bound) return sync();
+      return { ok:true };
+    }
     if (action === 'setServerUrl') return setServerUrl(payload.serverUrl);
     if (!client && action !== 'getState') return fail('请先保存公司服务器地址。');
     switch (action) {
@@ -183,15 +202,25 @@ export function createExtension(hostCtx, { keystore = hostCtx.keystore, pluginsD
         return {ok:true,changes:rows.map(changeView)};
       }
       case 'listSharedAssets': {
-        const assets = await listInstalledAssets(pluginsDir);
+        refreshPolicy();
+        const assets = syncRulesEnabled
+          ? await listInstalledAssets(pluginsDir)
+          : await previewRemoteAssets(client,{ pluginsDir,cache:previewCache });
+        if (assets.previewOnly) {
+          previewCache = { id:assets.releaseId,sha256:assets.sha256,items:assets.items };
+          rulesVersion = releaseLabel(assets.releaseId);
+        }
         const rulesCount = assets.items.filter(item => item.kind === 'rule').length;
         const skillNames = new Set(assets.items.filter(item => item.kind === 'skill').map(item => item.skillName || item.path));
         return {
           ok:true,
           installed:assets.installed,
+          previewOnly:!syncRulesEnabled,
+          collabSyncRules:syncRulesEnabled,
           releaseId:assets.releaseId,
           versionLabel:assets.releaseId ? releaseLabel(assets.releaseId) : '待同步',
           hooksReady:assets.hooksReady,
+          handoffReady:assets.handoffReady,
           rulesCount,
           skillsCount:skillNames.size,
           items:assets.items
@@ -201,6 +230,9 @@ export function createExtension(hostCtx, { keystore = hostCtx.keystore, pluginsD
     }
   }
   // 串行处理，避免单次领取、重置和定时刷新相互覆盖。
+  function reconcilePolicy() {
+    return handleAction(policyAction);
+  }
   function handleAction(action,payload = {}) {
     queue = queue.then(async () => {
       if (!active) return fail('扩展未启动。');
@@ -240,5 +272,5 @@ export function createExtension(hostCtx, { keystore = hostCtx.keystore, pluginsD
     for (const timer of timers.splice(0)) clearInterval(timer);
     await queue;
   }
-  return { start,stop,handleAction };
+  return { start,stop,handleAction,reconcilePolicy };
 }

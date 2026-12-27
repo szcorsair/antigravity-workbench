@@ -6,6 +6,16 @@ import { fileURLToPath } from 'node:url';
 export const defaultUserDir = fileURLToPath(new URL('../../../user/', import.meta.url));
 const template = new URL('../config.default.json', import.meta.url);
 
+export function readCollabSyncRules(userDir = defaultUserDir) {
+  try {
+    const state = JSON.parse(fs.readFileSync(path.join(userDir, 'family-device.json'), 'utf8'));
+    return typeof state?.collabSyncRules === 'boolean' ? state.collabSyncRules : true;
+  } catch (err) {
+    if (err.code !== 'ENOENT' && !(err instanceof SyntaxError)) throw err;
+    return true;
+  }
+}
+
 export function readPrivateConfig(userDir) {
   const files = [
     path.join(userDir, 'company-collab.json'),

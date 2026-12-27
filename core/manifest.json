@@ -9,8 +9,8 @@
       "bytes": 1494
     },
     "collab/daemon.mjs": {
-      "sha256": "2531c7ccea593aa104ef84462ac29f17692e41ab9d327fc4005b0146e4feeafb",
-      "bytes": 11186
+      "sha256": "b37378405a9b1d541ff22ffaba0b8c8f3785abe65ee8eb8d460429fd53616c65",
+      "bytes": 12622
     },
     "collab/hooks/ego-guard.mjs": {
       "sha256": "a6d81f9d5fa0ba21250bfc7a3e5c9ea9a4598b26a357af42a7cb8f7832cd2a5d",
@@ -21,8 +21,8 @@
       "bytes": 10329
     },
     "collab/lib/config.mjs": {
-      "sha256": "5705004325956000b3b102f2bccf8992b7d80a6d425fda87fb4c016fc6e77699",
-      "bytes": 1466
+      "sha256": "b03a51274b7bfe81d8c00f8f87fded4bce9fade8a2358321ad057dc15c51e3b2",
+      "bytes": 1839
     },
     "collab/lib/hw-keystore.mjs": {
       "sha256": "4147469d7f5e20b07f66efc266cb7a5206c2a763b849aac8487481418694eaf0",
@@ -33,20 +33,20 @@
       "bytes": 4507
     },
     "collab/lib/rules-sync.mjs": {
-      "sha256": "08ac204ed09afe70c4430d7e2612862e0da68fcc928ef87ed26d85a0694f2d74",
-      "bytes": 16676
+      "sha256": "66ff12a19144e4bac78e883df9ac3254734ba9816de2ea5dadcccf73420aece7",
+      "bytes": 19665
     },
     "collab/lib/switch-rules.ps1": {
       "sha256": "7621d190f42ca2dad28fbd15e7052769a9bdfd0cf8a93415005b46ee5996b298",
       "bytes": 1458
     },
     "collab/runtime.css": {
-      "sha256": "82aafd612e0032c7c2554eb00196fb1ce73769d98dfd5b5361a10282e72ec43a",
-      "bytes": 4428
+      "sha256": "cc215038ca89ed6392b759035603727b2ceeb1261576978ce4851187e42af9e6",
+      "bytes": 4598
     },
     "collab/runtime.js": {
-      "sha256": "95b3af67fbb32c1060008cda6806ca8678af3277fc583fc6a6d414044f7a3df0",
-      "bytes": 24157
+      "sha256": "8cdb3e0e66f0ca72178da391e530829fdce91e053e68e889543cf671f462ff46",
+      "bytes": 25861
     },
     "collab/scripts/task-cli.mjs": {
       "sha256": "cca75bc567d0c27a6db67799bb15e4f9cf8f35cac9ea31cb4911deb1eb050b25",
@@ -65,8 +65,8 @@
       "bytes": 17736
     },
     "daemon/extensions.mjs": {
-      "sha256": "4ccd15fafed05059c2b00e657f022304d4b53731e39076af9034e7ace6f9b32a",
-      "bytes": 6897
+      "sha256": "fbd51422dca453854741d7480fa8590094474a33fb52eaccc9914297bbdadb68",
+      "bytes": 7063
     },
     "daemon/family-chat-scanner.mjs": {
       "sha256": "a4603963d940fd6a603f7de66aeff57a5bb14b5879035ab4380fecb4633bf3a9",
@@ -77,8 +77,8 @@
       "bytes": 2666
     },
     "daemon/family-reporter.mjs": {
-      "sha256": "a598daf0a592c2b08e4c144d8f53b3ca84cd9acdf6e951d3facd48b155c90a65",
-      "bytes": 19226
+      "sha256": "7f02b36bcd69060cc994bc90b9612bc36695d7beeac2d6ddd56614da35a4f41b",
+      "bytes": 19611
     },
     "daemon/family-scanner.mjs": {
       "sha256": "4d89e10dce1968b6e444ee7807d663f3befc031941a51f75ac7af86b5c0c0b31",
