@@ -43,21 +43,24 @@ const MAX_RPC_BYTES = 16 * 1024 * 1024;
 const MAX_STREAM_FRAME_BYTES = 32 * 1024 * 1024;
 
 export const HOST_CONTEXT_CATEGORIES = Object.freeze([
-  { id: 'systemPrompt', label: '系统提示词', types: ['TOKEN_TYPE_SYSTEM_PROMPT', 'system prompt'] },
-  { id: 'mcpTools', label: 'MCP 工具', types: ['TOKEN_TYPE_MCP_TOOLS', 'mcp tools'] },
-  { id: 'subagents', label: '子代理', types: ['TOKEN_TYPE_SUBAGENTS', 'subagents'] },
-  { id: 'skills', label: '技能', types: ['TOKEN_TYPE_SKILLS', 'skills'] },
-  { id: 'plugins', label: '插件', types: ['TOKEN_TYPE_PLUGINS', 'plugins'] },
-  { id: 'workflows', label: '工作流', types: ['TOKEN_TYPE_WORKFLOWS', 'workflows'] },
-  { id: 'flows', label: '流程', types: ['TOKEN_TYPE_FLOWS', 'flows'] },
-  { id: 'rules', label: '规则', types: ['TOKEN_TYPE_RULES', 'rules'] },
-  { id: 'tools', label: '内置工具', types: ['TOKEN_TYPE_TOOLS', 'tools'] },
-  { id: 'chatMessages', label: '对话消息', types: ['TOKEN_TYPE_CHAT_MESSAGES', 'chat messages'] }
+  { id: 'systemPrompt', label: '系统提示词', numType: 1, types: ['TOKEN_TYPE_SYSTEM_PROMPT', 'system_prompt', 'system prompt'] },
+  { id: 'mcpTools', label: 'MCP 工具', numType: 4, types: ['TOKEN_TYPE_MCP_TOOLS', 'mcp_tools', 'mcp tools'] },
+  { id: 'subagents', label: '子代理', numType: 6, types: ['TOKEN_TYPE_SUBAGENTS', 'subagents'] },
+  { id: 'skills', label: '技能', numType: 5, types: ['TOKEN_TYPE_SKILLS', 'skills'] },
+  { id: 'plugins', label: '插件', numType: 9, types: ['TOKEN_TYPE_PLUGINS', 'plugins'] },
+  { id: 'workflows', label: '工作流', numType: 8, types: ['TOKEN_TYPE_WORKFLOWS', 'workflows'] },
+  { id: 'flows', label: '流程', numType: 10, types: ['TOKEN_TYPE_FLOWS', 'flows'] },
+  { id: 'rules', label: '规则', numType: 3, types: ['TOKEN_TYPE_RULES', 'rules'] },
+  { id: 'tools', label: '内置工具', numType: 2, types: ['TOKEN_TYPE_TOOLS', 'tools'] },
+  { id: 'chatMessages', label: '对话消息', numType: 7, types: ['TOKEN_TYPE_CHAT_MESSAGES', 'chat_messages', 'chat messages'] }
 ]);
 
 const HOST_GROUP_LOOKUP = (() => {
   const map = new Map();
   for (const cat of HOST_CONTEXT_CATEGORIES) {
+    if (Number.isInteger(cat.numType)) {
+      map.set(String(cat.numType), cat);
+    }
     for (const key of cat.types) {
       map.set(key.toLowerCase(), cat);
     }
@@ -854,14 +857,17 @@ export function parseHostContextUsage(input) {
 
   const usedTokens = safeTokenCount(root.estimatedTokensUsed ?? root.usedTokens);
   const maxTokens = safeTokenCount(root.maxContextTokens ?? root.maxTokens);
-  if (usedTokens === null || !maxTokens || !Array.isArray(root.tokenGroups)) return null;
+  if (usedTokens === null || !maxTokens) return null;
 
   const byId = new Map();
-  for (const raw of root.tokenGroups) {
+  const rawGroups = Array.isArray(root.tokenGroups) ? root.tokenGroups : [];
+  for (const raw of rawGroups) {
     if (!raw || typeof raw !== 'object') continue;
-    const typeStr = cleanText(raw.type, 64);
+    const typeKey = typeof raw.type === 'number' && Number.isInteger(raw.type)
+      ? String(raw.type)
+      : cleanText(raw.type, 64).toLowerCase();
     const nameStr = cleanText(raw.name, 64);
-    const cat = HOST_GROUP_LOOKUP.get(typeStr.toLowerCase()) || HOST_GROUP_LOOKUP.get(nameStr.toLowerCase());
+    const cat = HOST_GROUP_LOOKUP.get(typeKey) || HOST_GROUP_LOOKUP.get(nameStr.toLowerCase());
     const tokens = safeTokenCount(raw.numTokens ?? raw.tokens);
     if (!cat || tokens === null) continue;
     const prev = byId.get(cat.id);
@@ -869,11 +875,10 @@ export function parseHostContextUsage(input) {
       key: cat.id,
       label: cat.label,
       rawName: nameStr || cat.id,
-      type: typeStr || null,
+      type: raw.type != null ? String(raw.type) : null,
       tokens: (prev?.tokens || 0) + tokens
     });
   }
-  if (byId.size === 0) return null;
 
   const groups = HOST_CONTEXT_CATEGORIES.map((c) => byId.get(c.id)).filter(Boolean);
   return {
@@ -986,7 +991,7 @@ function fetchFirstConnectStreamFrame(
   server,
   method,
   body,
-  { timeoutMs = 4500, maxFrameBytes = MAX_STREAM_FRAME_BYTES, requestFn = http.request } = {}
+  { timeoutMs = 4500, maxFrameBytes = MAX_STREAM_FRAME_BYTES, requestFn = http.request, waitForContextMs = 0 } = {}
 ) {
   return new Promise((resolve, reject) => {
     const bodyJson = JSON.stringify(body);
@@ -997,10 +1002,10 @@ function fetchFirstConnectStreamFrame(
     envelope.write(bodyJson, 5, 'utf8');
 
     let settled = false;
-    let header = Buffer.alloc(0);
-    let frameLen = -1;
-    let consumed = 0;
-    const chunks = [];
+    let buf = Buffer.alloc(0);
+    let mergedUpdate = null;
+    let followUpTimer = null;
+    let framesRead = 0;
     let res = null;
     let req = null;
 
@@ -1008,6 +1013,7 @@ function fetchFirstConnectStreamFrame(
       if (settled) return;
       settled = true;
       clearTimeout(deadline);
+      if (followUpTimer) clearTimeout(followUpTimer);
       try {
         res?.destroy();
       } catch {}
@@ -1018,7 +1024,10 @@ function fetchFirstConnectStreamFrame(
       else resolve(value);
     };
 
-    const deadline = setTimeout(() => settle(new Error(`LS stream ${method} timed out`)), timeoutMs);
+    const deadline = setTimeout(() => {
+      if (mergedUpdate) settle(null, mergedUpdate);
+      else settle(new Error(`LS stream ${method} timed out`));
+    }, timeoutMs);
     deadline.unref?.();
 
     req = requestFn(
@@ -1041,44 +1050,51 @@ function fetchFirstConnectStreamFrame(
           settle(Object.assign(new Error(`LS stream ${method} returned HTTP ${res.statusCode}`), { status: res.statusCode }));
           return;
         }
-        res.on('error', (err) => settle(err));
+        res.on('error', (err) => settle(mergedUpdate ? null : err, mergedUpdate));
         res.on('data', (chunk) => {
           if (settled) return;
-          let offset = 0;
-          if (frameLen < 0) {
-            const need = 5 - header.length;
-            const take = Math.min(need, chunk.length);
-            header = header.length ? Buffer.concat([header, chunk.subarray(0, take)]) : chunk.subarray(0, take);
-            offset += take;
-            if (header.length < 5) return;
-            const flags = header[0];
-            frameLen = header.readUInt32BE(1);
+          buf = buf.length ? Buffer.concat([buf, chunk]) : chunk;
+          while (!settled && buf.length >= 5) {
+            const flags = buf[0];
+            const frameLen = buf.readUInt32BE(1);
             if (flags !== 0 || frameLen <= 0 || frameLen > maxFrameBytes) {
-              settle(null, null);
+              settle(null, mergedUpdate);
               return;
             }
-          }
-          if (offset < chunk.length && consumed < frameLen) {
-            const take = Math.min(chunk.length - offset, frameLen - consumed);
-            chunks.push(chunk.subarray(offset, offset + take));
-            consumed += take;
-          }
-          if (consumed >= frameLen) {
+            if (buf.length < 5 + frameLen) return;
+            const frameBytes = buf.subarray(5, 5 + frameLen);
+            buf = buf.subarray(5 + frameLen);
             try {
-              const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-              settle(null, parsed?.update || null);
+              const parsed = JSON.parse(frameBytes.toString('utf8'));
+              const upd = parsed?.update || null;
+              if (upd) {
+                mergedUpdate = mergedUpdate ? { ...mergedUpdate, ...upd } : upd;
+              }
+              framesRead += 1;
+              if (!waitForContextMs || mergedUpdate?.contextWindowUsage || framesRead >= 3) {
+                settle(null, mergedUpdate);
+                return;
+              }
+              if (!followUpTimer) {
+                followUpTimer = setTimeout(() => settle(null, mergedUpdate), waitForContextMs);
+                followUpTimer.unref?.();
+              }
             } catch (err) {
-              settle(err);
+              settle(mergedUpdate ? null : err, mergedUpdate);
+              return;
             }
           }
         });
         res.on('end', () => {
-          if (!settled) settle(null, null);
+          if (!settled) settle(null, mergedUpdate);
         });
       }
     );
-    req.on('error', (err) => settle(err));
-    req.setTimeout(timeoutMs, () => settle(new Error(`LS stream ${method} timed out`)));
+    req.on('error', (err) => settle(mergedUpdate ? null : err, mergedUpdate));
+    req.setTimeout(timeoutMs, () => {
+      if (mergedUpdate) settle(null, mergedUpdate);
+      else settle(new Error(`LS stream ${method} timed out`));
+    });
     req.end(envelope);
   });
 }
@@ -1414,7 +1430,7 @@ export function createQuotaClient({
         initialGeneratorMetadatasPageBounds: { startIndex: -1 },
         trajectoryVerbosity: 1,
         disableRehydration: true
-      }, { timeoutMs: 6000 });
+      }, { timeoutMs: 6000, waitForContextMs: cid.startsWith('rc~') ? 600 : 0 });
       let frame;
       try {
         frame = await probe();
@@ -1433,16 +1449,17 @@ export function createQuotaClient({
       const trajectoryUpdate = update?.mainTrajectoryUpdate;
       const stepUpdate = trajectoryUpdate?.stepsUpdate;
       const gmUpdate = trajectoryUpdate?.generatorMetadatasUpdate;
-      const hostContext = parseHostContextUsage(frame);
+      const parsedHostContext = parseHostContextUsage(frame);
       const runStatus = update?.status;
       const fullyIdle = update?.fullyIdle === true;
       const totalSteps = safeTokenCount(stepUpdate?.totalLength) ?? cached?.value.totalSteps ?? 0;
-      const gmCountFromCtx = hostContext?.generatorMetadataIndex != null ? hostContext.generatorMetadataIndex + 1 : null;
+      const gmCountFromCtx = parsedHostContext?.generatorMetadataIndex != null ? parsedHostContext.generatorMetadataIndex + 1 : null;
       const totalGm = Math.max(
         safeTokenCount(gmUpdate?.totalLength) ?? 0,
         gmCountFromCtx ?? 0,
         safeTokenCount(gmUpdate?.totalLength) == null && gmCountFromCtx == null ? (cached?.value.totalGm ?? 0) : 0
       );
+      const hostContext = parsedHostContext ?? (cached?.value?.hostContext && totalGm === cached.value.totalGm ? cached.value.hostContext : null);
       const tailSteps = Array.isArray(stepUpdate?.steps) ? stepUpdate.steps : [];
       const tailIndices = stepUpdate?.indices ?? tailSteps.map((_, i) => totalSteps - tailSteps.length + i);
       const active = runStatus === 'CASCADE_RUN_STATUS_RUNNING';

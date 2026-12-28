@@ -1949,3 +1949,84 @@ test('常驻组件使用静态状态，循环动画仅限可见的悬浮详情',
   }
   assert.match(css('00-base'), /html\[data-ag-window-hidden="1"\][^{]*\{\s*animation-play-state: paused !important/);
 });
+
+test('Remote device live agentStateProvider contextWindowUsage overrides stale/fallback daemon context and syncs via onDidChange', () => {
+  const rcCid = 'rc~Office-Mac~11111111-2222-3333-4444-555555555555';
+  const nativeCid = '11111111-2222-3333-4444-555555555555';
+  const dom = buildComposerDom({ withExplicitFooter: true });
+  dom.cid = rcCid;
+  dom.convView.setAttribute('data-cascade-id', rcCid);
+
+  const listeners = new Set();
+  let aspState = {
+    conversationId: nativeCid,
+    status: 1,
+    fullyIdle: true,
+    contextWindowUsage: {
+      estimatedTokensUsed: 124600, // 12.46% of 1M -> Math.round = 12% (not double-rounded 13%)
+      maxContextTokens: 1000000,
+      lastStepIndex: 10,
+      generatorMetadataIndex: 4,
+      tokenGroups: [
+        { name: 'System Prompt', type: 1, numTokens: 4600 },
+        { name: 'Tools', type: 2, numTokens: 10000 },
+        { name: 'Chat Messages', type: 7, numTokens: 110000 }
+      ]
+    },
+    trajectorySlice: { stepsInSlice: [] }
+  };
+  const provider = {
+    getState: () => aspState,
+    onDidChange: (cb) => {
+      listeners.add(cb);
+      return { dispose: () => listeners.delete(cb) };
+    }
+  };
+  const registry = {
+    peek: (id) => (id === rcCid ? provider : null),
+    getAgentStates: () => new Map([[rcCid, { provider }]])
+  };
+  dom.inputBox.__reactFiber$test = {
+    memoizedProps: { value: {} },
+    return: { memoizedProps: { value: registry } }
+  };
+
+  const env = mountTelemetryBundle(dom, { lang: 'zh-CN' });
+  env.win.location.pathname = '/c/' + encodeURIComponent(rcCid);
+  env.win.__ag_on_route_change();
+
+  // 1) Even before any daemon snapshot arrives (e.g. remote SSH without sshRemote), live context shows exact 12%
+  const pill = env.doc.getElementById('ag-live-metrics-pill');
+  const textEl = pill.querySelector('.ag-live-metrics-text');
+  assert.match(textEl.innerHTML, />上下文<\/span><strong>12%<\/strong>/);
+
+  // 2) Stale/degraded daemon snapshot (wrong 256K fallback -> 78%) must NOT override live host context
+  const staleSnap = makeUnifiedSnapshot(rcCid);
+  staleSnap.session.contextUsed = 200000;
+  staleSnap.session.contextLimit = 256000;
+  staleSnap.session.contextPct = 78.1;
+  env.win.__ag_render_metrics(staleSnap);
+  assert.match(textEl.innerHTML, />上下文<\/span><strong>12%<\/strong>/);
+
+  // 3) Live update via agentStateProvider.onDidChange immediately updates pill without waiting for daemon poll
+  aspState = {
+    ...aspState,
+    contextWindowUsage: {
+      estimatedTokensUsed: 340000,
+      maxContextTokens: 1000000,
+      lastStepIndex: 14,
+      generatorMetadataIndex: 6,
+      tokenGroups: [
+        { name: 'System Prompt', type: 1, numTokens: 5000 },
+        { name: 'Chat Messages', type: 7, numTokens: 335000 }
+      ]
+    }
+  };
+  for (const cb of listeners) cb();
+  env.flushRaf();
+  assert.match(textEl.innerHTML, />上下文<\/span><strong>34%<\/strong>/);
+
+  // 4) Cleanup disposes the onDidChange listener cleanly
+  for (const cleanup of env.win.__ag_cleanup_fns.splice(0)) cleanup();
+  assert.equal(listeners.size, 0);
+});

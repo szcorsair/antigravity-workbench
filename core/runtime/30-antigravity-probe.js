@@ -200,6 +200,273 @@
     }
   }
 
+  const LIVE_CONTEXT_CATEGORIES = [
+    { id: 'systemPrompt', label: '系统提示词', numType: 1, types: ['TOKEN_TYPE_SYSTEM_PROMPT', 'system_prompt', 'system prompt'] },
+    { id: 'tools', label: '内置工具', numType: 2, types: ['TOKEN_TYPE_TOOLS', 'tools'] },
+    { id: 'rules', label: '规则', numType: 3, types: ['TOKEN_TYPE_RULES', 'rules'] },
+    { id: 'mcpTools', label: 'MCP 工具', numType: 4, types: ['TOKEN_TYPE_MCP_TOOLS', 'mcp_tools', 'mcp tools'] },
+    { id: 'skills', label: '技能', numType: 5, types: ['TOKEN_TYPE_SKILLS', 'skills'] },
+    { id: 'subagents', label: '子代理', numType: 6, types: ['TOKEN_TYPE_SUBAGENTS', 'subagents'] },
+    { id: 'chatMessages', label: '对话消息', numType: 7, types: ['TOKEN_TYPE_CHAT_MESSAGES', 'chat_messages', 'chat messages'] },
+    { id: 'workflows', label: '工作流', numType: 8, types: ['TOKEN_TYPE_WORKFLOWS', 'workflows'] },
+    { id: 'plugins', label: '插件', numType: 9, types: ['TOKEN_TYPE_PLUGINS', 'plugins'] },
+    { id: 'flows', label: '流程', numType: 10, types: ['TOKEN_TYPE_FLOWS', 'flows'] }
+  ];
+
+  const LIVE_CONTEXT_ORDER = [
+    'systemPrompt',
+    'mcpTools',
+    'subagents',
+    'skills',
+    'plugins',
+    'workflows',
+    'flows',
+    'rules',
+    'tools',
+    'chatMessages'
+  ];
+
+  function extractNativeRemoteConversationId(cid) {
+    const s = String(cid || '').trim();
+    if (!s.startsWith('rc~')) return '';
+    const idx = s.indexOf('~', 3);
+    if (idx <= 3) return '';
+    const rest = s.slice(idx + 1);
+    return rest && !rest.startsWith('rc~') ? rest : '';
+  }
+
+  function isSameConversationId(expectedCid, candidateCid) {
+    const a = String(expectedCid || '').trim();
+    const b = String(candidateCid || '').trim();
+    if (!a || !b) return true;
+    if (a === b) return true;
+    if (a.toLowerCase() === b.toLowerCase()) return true;
+    const natA = extractNativeRemoteConversationId(a);
+    const natB = extractNativeRemoteConversationId(b);
+    if (natA && (natA === b || natA.toLowerCase() === b.toLowerCase())) return true;
+    if (natB && (natB === a || natB.toLowerCase() === a.toLowerCase())) return true;
+    return false;
+  }
+
+  function lookupLiveContextCategory(rawType, rawName) {
+    const num = typeof rawType === 'number' ? rawType : (typeof rawType === 'string' && /^\d+$/.test(rawType.trim()) ? Number(rawType) : NaN);
+    if (Number.isInteger(num) && num > 0) {
+      for (let i = 0; i < LIVE_CONTEXT_CATEGORIES.length; i++) {
+        if (LIVE_CONTEXT_CATEGORIES[i].numType === num) return LIVE_CONTEXT_CATEGORIES[i];
+      }
+    }
+    const tStr = typeof rawType === 'string' ? rawType.trim().toLowerCase() : '';
+    const nStr = typeof rawName === 'string' ? rawName.trim().toLowerCase() : '';
+    for (let i = 0; i < LIVE_CONTEXT_CATEGORIES.length; i++) {
+      const cat = LIVE_CONTEXT_CATEGORIES[i];
+      if (tStr && (tStr === cat.id.toLowerCase() || cat.types.indexOf(tStr) !== -1)) return cat;
+      if (nStr && (nStr === cat.id.toLowerCase() || cat.types.indexOf(nStr) !== -1)) return cat;
+    }
+    return null;
+  }
+
+  function safeLiveTokenCount(value) {
+    if (typeof value === 'bigint') {
+      const n = Number(value);
+      return Number.isFinite(n) && n >= 0 ? Math.round(n) : null;
+    }
+    if (typeof value === 'number') {
+      return Number.isFinite(value) && value >= 0 ? Math.round(value) : null;
+    }
+    if (typeof value === 'string' && /^\d+$/.test(value.trim())) {
+      const n = Number(value.trim());
+      return Number.isSafeInteger(n) && n >= 0 ? n : null;
+    }
+    return null;
+  }
+
+  function parseLiveContextWindowUsage(aspState) {
+    const usage = aspState && typeof aspState === 'object' ? aspState.contextWindowUsage : null;
+    if (!usage || typeof usage !== 'object') return null;
+    const usedTokens = safeLiveTokenCount(usage.estimatedTokensUsed ?? usage.usedTokens);
+    const maxTokens = safeLiveTokenCount(usage.maxContextTokens ?? usage.maxTokens);
+    if (usedTokens === null || !maxTokens || maxTokens <= 0) return null;
+
+    const lastStepIndex = safeLiveTokenCount(usage.lastStepIndex);
+    const generatorMetadataIndex = safeLiveTokenCount(usage.generatorMetadataIndex);
+    const byId = Object.create(null);
+    const rawGroups = Array.isArray(usage.tokenGroups) ? usage.tokenGroups : [];
+    for (let i = 0; i < rawGroups.length; i++) {
+      const grp = rawGroups[i];
+      if (!grp || typeof grp !== 'object') continue;
+      const cat = lookupLiveContextCategory(grp.type, grp.name);
+      const tokens = safeLiveTokenCount(grp.numTokens ?? grp.tokens);
+      if (!cat || tokens === null) continue;
+      if (byId[cat.id]) {
+        byId[cat.id].tokens += tokens;
+      } else {
+        byId[cat.id] = {
+          key: cat.id,
+          label: cat.label,
+          rawName: typeof grp.name === 'string' && grp.name.trim() ? grp.name.trim() : cat.id,
+          type: grp.type != null ? String(grp.type) : null,
+          tokens
+        };
+      }
+    }
+    const groups = [];
+    for (let i = 0; i < LIVE_CONTEXT_ORDER.length; i++) {
+      const key = LIVE_CONTEXT_ORDER[i];
+      if (byId[key] && byId[key].tokens > 0) groups.push(byId[key]);
+    }
+
+    const stepsInSlice = aspState.trajectorySlice && Array.isArray(aspState.trajectorySlice.stepsInSlice)
+      ? aspState.trajectorySlice.stepsInSlice
+      : [];
+    let compactedSinceLastCall = false;
+    if (stepsInSlice.length > 0 && lastStepIndex !== null) {
+      for (let i = stepsInSlice.length - 1; i >= 0; i--) {
+        const step = stepsInSlice[i];
+        const stepIdx = step && step.metadata && step.metadata.sourceTrajectoryStepInfo &&
+          typeof step.metadata.sourceTrajectoryStepInfo.stepIndex === 'number'
+          ? step.metadata.sourceTrajectoryStepInfo.stepIndex
+          : -1;
+        if (stepIdx >= 0 && stepIdx < lastStepIndex) break;
+        const stepType = Number(step && step.type);
+        const stepStatus = Number(step && step.status);
+        const isIntentOnly = Boolean(
+          step && step.step && step.step.case === 'checkpoint' && step.step.value && step.step.value.intentOnly
+        );
+        if (stepIdx >= 0 && stepType === 23 && stepStatus === 3 && !isIntentOnly) {
+          compactedSinceLastCall = true;
+          break;
+        }
+      }
+    }
+
+    return {
+      usedTokens,
+      maxTokens,
+      lastStepIndex,
+      generatorMetadataIndex,
+      groups,
+      compactedSinceLastCall,
+      hasStepsSlice: stepsInSlice.length > 0,
+      source: 'AgentStateProvider'
+    };
+  }
+
+  function findProbeTrajectoriesRegistry(seedEl) {
+    const isRegistry = (val) =>
+      Boolean(val && typeof val === 'object' && typeof val.peek === 'function' && typeof val.getAgentStates === 'function');
+    const cache = typeof window !== 'undefined' ? window : null;
+    if (isRegistry(cache?.__ag_trajectories_registry)) return cache.__ag_trajectories_registry;
+    const fiberOf = (el) => {
+      const key = el && Object.keys(el).find((k) => k.startsWith('__reactFiber$') ||
+        k.startsWith('__reactInternalInstance$') || k.startsWith('__reactContainer$'));
+      return key ? el[key] : null;
+    };
+    const inspect = (fiber) => {
+      const val = fiber && fiber.memoizedProps ? fiber.memoizedProps.value : null;
+      if (isRegistry(val)) return val;
+      for (let dep = fiber && fiber.dependencies ? fiber.dependencies.firstContext : null; dep; dep = dep.next) {
+        const mv = dep.memoizedValue || (dep.context && dep.context._currentValue);
+        if (isRegistry(mv)) return mv;
+      }
+      return null;
+    };
+    const remember = (reg) => {
+      if (cache) cache.__ag_trajectories_registry = reg;
+      return reg;
+    };
+    for (let f = fiberOf(seedEl), i = 0; f && i < 400; f = f.return, i++) {
+      const reg = inspect(f);
+      if (reg) return remember(reg);
+    }
+    if (typeof document !== 'undefined') {
+      const rootEl = document.getElementById('root');
+      const seedFiber = fiberOf(rootEl);
+      const root = seedFiber?.stateNode?.current || seedFiber;
+      if (root) {
+        const queue = [{ fiber: root, depth: 0 }];
+        for (let i = 0; i < queue.length && i < 600; i++) {
+          const { fiber, depth } = queue[i];
+          const reg = inspect(fiber);
+          if (reg) return remember(reg);
+          if (depth >= 12) continue;
+          for (let child = fiber.child; child; child = child.sibling) {
+            queue.push({ fiber: child, depth: depth + 1 });
+          }
+        }
+      }
+    }
+    return null;
+  }
+
+  function findLiveAgentStateProvider(expectedCid, scopeBox) {
+    const cid = String(expectedCid || '').trim();
+    const box =
+      scopeBox ||
+      (typeof document !== 'undefined'
+        ? document.getElementById(SELECTORS.inputBoxId) || document.querySelector('[data-testid="model-selector-trigger"]')
+        : null);
+    if (cid) {
+      const reg = findProbeTrajectoriesRegistry(box);
+      if (reg) {
+        try {
+          const direct = reg.peek(cid);
+          if (direct && typeof direct.getState === 'function') return direct;
+          const nativeCid = extractNativeRemoteConversationId(cid);
+          if (nativeCid) {
+            const byNative = reg.peek(nativeCid);
+            if (byNative && typeof byNative.getState === 'function') return byNative;
+          }
+        } catch {}
+      }
+    }
+    if (box) {
+      const fk = Object.keys(box).find(
+        (k) => k.startsWith('__reactFiber$') || k.startsWith('__reactInternalInstance$')
+      );
+      let cur = fk ? box[fk] : null;
+      for (let i = 0; i < 120 && cur; i++, cur = cur.return) {
+        const val = cur.memoizedProps && cur.memoizedProps.value;
+        if (!val || typeof val !== 'object') continue;
+        const asp =
+          (val.cascadeContext && val.cascadeContext.state && val.cascadeContext.state.agentStateProvider) ||
+          val.agentStateProvider;
+        if (asp && typeof asp.getState === 'function') {
+          try {
+            const st = asp.getState();
+            const providerCid = String(st?.conversationId || '').trim();
+            if (!cid || !providerCid || isSameConversationId(cid, providerCid)) {
+              return asp;
+            }
+          } catch {}
+        }
+      }
+    }
+    return null;
+  }
+
+  function readLiveContextWindowUsage(expectedCid, scopeBox, scopeContainer) {
+    try {
+      const isSideDraft = Boolean(
+        !expectedCid &&
+          scopeContainer &&
+          scopeContainer.getAttribute &&
+          scopeContainer.getAttribute('data-testid') === 'side-question-tab-content'
+      );
+      if (isSideDraft) return null;
+      const asp = findLiveAgentStateProvider(expectedCid, scopeBox);
+      if (!asp || typeof asp.getState !== 'function') return null;
+      const aspState = asp.getState();
+      if (!aspState) return null;
+      const providerCid = String(aspState.conversationId || '').trim();
+      if (expectedCid && providerCid && !isSameConversationId(expectedCid, providerCid)) {
+        return null;
+      }
+      return parseLiveContextWindowUsage(aspState);
+    } catch {
+      return null;
+    }
+  }
+
   function readLiveCascadeRuntimeState(expectedCid, scopeBox, scopeContainer) {
     try {
       const box =
@@ -216,23 +483,10 @@
 
       let aspState = null;
       const reduxStore = findProbeReduxStore(box);
-      if (box && !isSideDraft) {
-        const fk = Object.keys(box).find(
-          (k) => k.startsWith('__reactFiber$') || k.startsWith('__reactInternalInstance$')
-        );
-        let cur = fk ? box[fk] : null;
-        for (let i = 0; i < 120 && cur; i++, cur = cur.return) {
-          const val = cur.memoizedProps && cur.memoizedProps.value;
-          if (!val || typeof val !== 'object') continue;
-          if (!aspState && i < 80) {
-            const asp =
-              (val.cascadeContext && val.cascadeContext.state && val.cascadeContext.state.agentStateProvider) ||
-              val.agentStateProvider;
-            if (asp && typeof asp.getState === 'function') {
-              aspState = asp.getState();
-            }
-          }
-          if (aspState) break;
+      if (!isSideDraft) {
+        const asp = findLiveAgentStateProvider(expectedCid, box);
+        if (asp && typeof asp.getState === 'function') {
+          aspState = asp.getState();
         }
       }
 
@@ -261,12 +515,13 @@
           activeBgTaskCount: 0,
           hasActiveBackgroundTasks: false,
           hasRunningSubagents: false,
-          hasBackgroundWork: false
+          hasBackgroundWork: false,
+          contextWindowUsage: null
         };
       }
 
       const providerCid = String(aspState.conversationId || '').trim();
-      const matched = !expectedCid || !providerCid || providerCid === expectedCid;
+      const matched = !expectedCid || !providerCid || isSameConversationId(expectedCid, providerCid);
       if (!matched) {
         return {
           hasProvider: true,
@@ -277,9 +532,12 @@
           activeBgTaskCount: 0,
           hasActiveBackgroundTasks: false,
           hasRunningSubagents: false,
-          hasBackgroundWork: false
+          hasBackgroundWork: false,
+          contextWindowUsage: null
         };
       }
+
+      const liveContextUsage = parseLiveContextWindowUsage(aspState);
 
       const execStatus = aspState.executionStatus && aspState.executionStatus.status;
       const execCase = execStatus && execStatus.case ? String(execStatus.case) : '';
@@ -315,18 +573,20 @@
       let reduxNotFullyIdle = false;
       const pendingAgentMessageCount = countActivePendingAgentMessages(aspState);
       let hasRunningSubagents = false;
-      if (reduxStore && typeof reduxStore.getState === 'function' && providerCid) {
+      if (reduxStore && typeof reduxStore.getState === 'function' && (expectedCid || providerCid)) {
         try {
           const rs = reduxStore.getState();
           const ts = rs && rs.trajectorySummaries;
-          const sum = ts && ts.summaries && ts.summaries[providerCid];
+          const summaryKey =
+            expectedCid && ts && ts.summaries && ts.summaries[expectedCid] ? expectedCid : providerCid;
+          const sum = ts && ts.summaries && summaryKey ? ts.summaries[summaryKey] : null;
           if (!sum?.killed) {
-            reduxNotFullyIdle = sum?.notFullyIdle === true || Boolean(ts?.indexes?.active?.[providerCid]);
+            reduxNotFullyIdle = sum?.notFullyIdle === true || Boolean(summaryKey && ts?.indexes?.active?.[summaryKey]);
             if (reduxNotFullyIdle) {
               reduxBgCount = Number(sum?.backgroundTaskCount || 0);
               if (!(reduxBgCount > 0)) reduxBgCount = 0;
             }
-            const activeSubs = ts?.indexes?.activeSubagentsByParent?.[providerCid];
+            const activeSubs = summaryKey ? ts?.indexes?.activeSubagentsByParent?.[summaryKey] : null;
             hasRunningSubagents = sum?.hasRunningSubagents === true || sum?.hasActiveChildren === true ||
               Boolean(activeSubs && typeof activeSubs === 'object' && Object.keys(activeSubs).length > 0);
           }
@@ -357,10 +617,11 @@
         lastStepType,
         lastStepErrorMsg,
         loadingText,
-        stopBtnActive
+        stopBtnActive,
+        contextWindowUsage: liveContextUsage
       };
     } catch {
-      return { hasProvider: false, matched: false, loadingText: '', stopBtnActive: false };
+      return { hasProvider: false, matched: false, loadingText: '', stopBtnActive: false, contextWindowUsage: null };
     }
   }
 

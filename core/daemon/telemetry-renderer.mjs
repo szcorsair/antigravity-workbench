@@ -192,7 +192,13 @@ export function buildStepBuckets(rawCounts = {}) {
 export function buildComposition({ hostContext = null, latestGen = null, contextUsed = 0, contextLimit = 0 } = {}) {
   const safeLimit = Math.max(0, Number(contextLimit) || 0);
 
-  if (hostContext && Number.isFinite(hostContext.usedTokens) && hostContext.maxTokens > 0) {
+  if (
+    hostContext &&
+    Number.isFinite(hostContext.usedTokens) &&
+    hostContext.maxTokens > 0 &&
+    Array.isArray(hostContext.groups) &&
+    hostContext.groups.length > 0
+  ) {
     const used = Math.max(0, Number(hostContext.usedTokens) || Number(contextUsed) || 0);
     const max = Math.max(0, Number(hostContext.maxTokens) || safeLimit);
     const items = [];
@@ -693,7 +699,7 @@ export function buildUnifiedTelemetrySnapshot({
   const latestCacheHitRate = latestInputAll > 0 ? round1(((last.cacheRead || 0) / latestInputAll) * 100) : null;
 
   const speed = summarizeSpeedMetrics(valid, toolDurationMs);
-  const turns = buildTurnSummaries(valid, userStepIdxs, manualLim, fallbackLim);
+  const turns = buildTurnSummaries(valid, userStepIdxs, manualLim, hostMax > 0 ? hostMax : fallbackLim);
   const stepBuckets = buildStepBuckets(stepCounts);
   const composition = buildComposition({
     hostContext,

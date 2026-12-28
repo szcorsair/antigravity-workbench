@@ -1508,10 +1508,158 @@
     }, AG_CARD_LEAVE_GRACE_MS);
   }
 
-  function telGetSnapshotForCid(cid) {
+  function telGetManualContextLimit() {
+    const raw =
+      boot.contextLimit !== undefined
+        ? boot.contextLimit
+        : telBootUserCfg && telBootUserCfg.contextLimit !== undefined
+        ? telBootUserCfg.contextLimit
+        : 'auto';
+    if (raw === 'auto' || raw === '' || raw === null || raw === undefined) return 0;
+    const n = Number(raw);
+    return Number.isFinite(n) && n > 0 ? Math.round(n) : 0;
+  }
+
+  function telBuildLiveComposition(liveCtx, effectiveLimit) {
+    if (!liveCtx || !Array.isArray(liveCtx.groups) || liveCtx.groups.length === 0) return null;
+    const used = Math.max(0, Number(liveCtx.usedTokens) || 0);
+    const max = Math.max(0, Number(effectiveLimit) || Number(liveCtx.maxTokens) || 0);
+    const items = [];
+    let accounted = 0;
+    for (let i = 0; i < liveCtx.groups.length; i++) {
+      const grp = liveCtx.groups[i];
+      const tokens = Math.max(0, Number(grp && grp.tokens) || 0);
+      if (tokens <= 0) continue;
+      accounted += tokens;
+      items.push({
+        key: String(grp.key || 'other'),
+        label: String(grp.label || grp.key || '其他'),
+        tokens,
+        pct: used > 0 ? Math.round((tokens / used) * 1000) / 10 : 0,
+        limitPct: max > 0 ? Math.round((tokens / max) * 1000) / 10 : 0
+      });
+    }
+    if (items.length === 0) return null;
+    if (used > accounted) {
+      const otherTok = used - accounted;
+      items.push({
+        key: 'other',
+        label: '其他上下文',
+        tokens: otherTok,
+        pct: used > 0 ? Math.round((otherTok / used) * 1000) / 10 : 0,
+        limitPct: max > 0 ? Math.round((otherTok / max) * 1000) / 10 : 0
+      });
+    }
+    return {
+      mode: 'host-8cat',
+      usedTokens: used,
+      maxTokens: max,
+      source: liveCtx.source || 'AgentStateProvider',
+      items
+    };
+  }
+
+  function telLiveContextSig(liveCtx) {
+    if (!liveCtx || !(liveCtx.maxTokens > 0)) return '';
+    const grpSig = Array.isArray(liveCtx.groups)
+      ? liveCtx.groups.map((g) => g.key + '=' + g.tokens).join(',')
+      : '';
+    return (
+      liveCtx.usedTokens +
+      ':' +
+      liveCtx.maxTokens +
+      ':' +
+      (liveCtx.compactedSinceLastCall ? 1 : 0) +
+      ':' +
+      grpSig
+    );
+  }
+
+  function telOverlayLiveContext(baseSnapshot, cid, pane, liveCtxOverride) {
+    const normCid = String(cid || '').trim();
+    if (!normCid) return baseSnapshot;
+    const liveCtx =
+      liveCtxOverride !== undefined
+        ? liveCtxOverride
+        : typeof readLiveContextWindowUsage === 'function'
+        ? readLiveContextWindowUsage(normCid, pane ? pane.inputBox : null, pane ? pane.container : null)
+        : null;
+    if (!liveCtx || !telIsFiniteNonNeg(liveCtx.usedTokens) || !(liveCtx.maxTokens > 0)) {
+      return baseSnapshot;
+    }
+
+    const manualLim = telGetManualContextLimit();
+    const contextLimit = manualLim > 0 ? manualLim : liveCtx.maxTokens;
+    const contextUsed = liveCtx.usedTokens;
+    const contextPct = contextLimit > 0 ? Math.round((contextUsed / contextLimit) * 1000) / 10 : 0;
+    const contextLevel = telContextLevel(contextPct, null);
+    const baseSess = baseSnapshot && baseSnapshot.session && typeof baseSnapshot.session === 'object' ? baseSnapshot.session : null;
+    const liveComp = telBuildLiveComposition(liveCtx, contextLimit);
+    const compactedPending = liveCtx.compactedSinceLastCall
+      ? true
+      : liveCtx.hasStepsSlice
+      ? false
+      : Boolean(baseSess && baseSess.compactedPending);
+
+    const nextSess = Object.assign(
+      {
+        id: normCid,
+        model: (typeof getSelectedModelLabel === 'function' ? getSelectedModelLabel(pane ? pane.inputBox : null) : '') || '',
+        status: 'ready',
+        compacting: false,
+        compactedPending: false,
+        compactSummaryKb: 0,
+        compactionCount: 0,
+        rounds: 0,
+        steps: 0,
+        stepBuckets: [],
+        contextTrend: []
+      },
+      baseSess || {},
+      {
+        contextUsed,
+        contextLimit,
+        contextPct,
+        contextLevel,
+        compactedPending,
+        composition:
+          liveComp ||
+          (baseSess && baseSess.composition) || {
+            mode: 'sqlite-fallback',
+            usedTokens: contextUsed,
+            maxTokens: contextLimit,
+            source: liveCtx.source || 'AgentStateProvider',
+            items: []
+          }
+      }
+    );
+    if (!nextSess.model && typeof getSelectedModelLabel === 'function') {
+      nextSess.model = getSelectedModelLabel(pane ? pane.inputBox : null) || '';
+    }
+
+    return Object.assign(
+      {
+        cid: normCid,
+        cascadeId: normCid,
+        hasData: true,
+        updatedAtMs: Date.now(),
+        quota: telUiState.latestQuota || null
+      },
+      baseSnapshot || {},
+      {
+        cid: normCid,
+        cascadeId: normCid,
+        hasData: true,
+        session: nextSess
+      }
+    );
+  }
+
+  function telGetSnapshotForCid(cid, pane, liveCtxOverride) {
     const normCid = String(cid || '').trim();
     if (normCid) {
-      return Object.prototype.hasOwnProperty.call(metricsByCid, normCid) ? metricsByCid[normCid] : null;
+      const base = Object.prototype.hasOwnProperty.call(metricsByCid, normCid) ? metricsByCid[normCid] : null;
+      return telOverlayLiveContext(base, normCid, pane || null, liveCtxOverride);
     }
     const latest = telUiState.latestSnapshot;
     if (latest && !String(latest.cid || latest.cascadeId || '').trim()) {
@@ -2213,7 +2361,7 @@
     if (!tt) return null;
     const pane = getPaneByKey(paneKey);
     const cid = pane ? pane.cid : paneKey === 'main' ? extractCascadeId() : '';
-    const m = telGetSnapshotForCid(cid);
+    const m = telGetSnapshotForCid(cid, pane);
     const quota = telPickFreshestQuota(m && m.quota);
     const ps = paneStates[paneKey];
     const snap = ps ? ps.lastSnap : null;
@@ -2383,24 +2531,34 @@
       '</span>' +
       '</button>';
 
-    // 5. Context segment (unified threshold >=75% warning, >=90% critical)
+    // 5. Context segment (unified threshold >=75% warning, >=90% critical; exact integer parity with host circle)
     const hasCtx = Boolean(sess && typeof sess.contextPct === 'number' && Number.isFinite(sess.contextPct) && sess.contextLimit > 0);
     const ctxPct = hasCtx ? Math.max(0, Math.min(100, sess.contextPct)) : null;
+    const rawRatioPct =
+      hasCtx && telIsFiniteNonNeg(sess.contextUsed) && sess.contextLimit > 0
+        ? Math.min(1, sess.contextUsed / sess.contextLimit) * 100
+        : null;
+    const ctxDisplayPct =
+      rawRatioPct !== null && ctxPct !== null && Math.abs(rawRatioPct - ctxPct) <= 0.15
+        ? Math.round(rawRatioPct)
+        : ctxPct !== null
+        ? Math.round(ctxPct)
+        : null;
     const ctxLevel = telContextLevel(ctxPct, sess && sess.contextLevel);
-    const ctxFill = ctxPct !== null ? Math.round(ctxPct) : 0;
+    const ctxFill = ctxDisplayPct !== null ? ctxDisplayPct : 0;
     const ctxLabel = isZh ? '上下文' : 'Ctx';
     const ctxCompactedText = isZh ? '已压缩' : 'Compacted';
     const ctxValueHtml =
       sess && sess.compactedPending
         ? '<span class="ag-ctx-compacted">' + ctxCompactedText + '</span>'
-        : '<strong>' + escapeStatusHtml(ctxPct !== null ? Math.round(ctxPct) + '%' : '—') + '</strong>';
+        : '<strong>' + escapeStatusHtml(ctxDisplayPct !== null ? ctxDisplayPct + '%' : '—') + '</strong>';
     const ctxSeg =
       '<button type="button" class="ag-bar-seg ag-bar-seg-context" data-ag-card="context" data-level="' +
       escapeStatusHtml(ctxLevel) +
       '" aria-expanded="' +
       (telUiState.bottomActiveCard === 'context' ? 'true' : 'false') +
       '" aria-label="上下文占用 ' +
-      escapeStatusHtml(ctxPct !== null ? Math.round(ctxPct) + '%' : '—') +
+      escapeStatusHtml(ctxDisplayPct !== null ? ctxDisplayPct + '%' : '—') +
       '">' +
       '<span class="ag-ctx-ring" style="--ag-ctx-fill:' +
       ctxFill +
@@ -2420,7 +2578,7 @@
       level: ctxLevel,
       ariaLabel:
         '上下文占用 ' +
-        (ctxPct !== null ? Math.round(ctxPct) + '%' : '—') +
+        (ctxDisplayPct !== null ? ctxDisplayPct + '%' : '—') +
         '，速度 ' +
         speedText +
         ' tok/s，Token ' +
@@ -2563,7 +2721,7 @@
         '<div' +
         textSpanId +
         ' class="ag-live-metrics-text ag-fused-bar notranslate" data-level="normal"></div>';
-      const cachedM = telGetSnapshotForCid(cid);
+      const cachedM = telGetSnapshotForCid(cid, pane);
       syncPillStatuslineContent(pill, cachedM, inputBox, ps.lastSnap);
 
       // Event delegation for the 4 independent segments (250ms hover debounce + 350ms fast switch + click-to-pin)
@@ -2778,6 +2936,80 @@
     return pill;
   }
 
+  function disposePaneLiveContextSub(ps) {
+    if (!ps) return;
+    if (ps.ctxRaf && typeof cancelAnimationFrame === 'function') {
+      try { cancelAnimationFrame(ps.ctxRaf); } catch (e) {}
+      ps.ctxRaf = 0;
+    }
+    if (ps.ctxUnsub) {
+      try {
+        if (typeof ps.ctxUnsub === 'function') ps.ctxUnsub();
+        else if (typeof ps.ctxUnsub.dispose === 'function') ps.ctxUnsub.dispose();
+      } catch (e) {}
+      ps.ctxUnsub = null;
+    }
+    ps.ctxProvider = null;
+    ps.ctxSig = '';
+  }
+
+  function ensurePaneLiveContextSubscription(pane, ps) {
+    if (!pane || !ps || !pane.cid || typeof findLiveAgentStateProvider !== 'function') {
+      disposePaneLiveContextSub(ps);
+      return;
+    }
+    const asp = findLiveAgentStateProvider(pane.cid, pane.inputBox);
+    if (!asp || typeof asp.onDidChange !== 'function') {
+      if (ps.ctxProvider) disposePaneLiveContextSub(ps);
+      return;
+    }
+    if (ps.ctxProvider === asp) return;
+    disposePaneLiveContextSub(ps);
+    ps.ctxProvider = asp;
+    try {
+      const initialCtx = typeof parseLiveContextWindowUsage === 'function' ? parseLiveContextWindowUsage(asp.getState()) : null;
+      ps.ctxSig = telLiveContextSig(initialCtx);
+      const paneKey = pane.key;
+      const paneCid = pane.cid;
+      ps.ctxUnsub = asp.onDidChange(() => {
+        try {
+          if (ps.cid !== paneCid || ps.ctxProvider !== asp) return;
+          const nextCtx = typeof parseLiveContextWindowUsage === 'function' ? parseLiveContextWindowUsage(asp.getState()) : null;
+          const nextSig = telLiveContextSig(nextCtx);
+          if (nextSig === ps.ctxSig) return;
+          ps.ctxSig = nextSig;
+          if (ps.ctxRaf) return;
+          const flush = () => {
+            ps.ctxRaf = 0;
+            const curPane = getPaneByKey(paneKey);
+            if (!curPane || curPane.cid !== paneCid || ps.ctxProvider !== asp) return;
+            const latestCtx =
+              typeof parseLiveContextWindowUsage === 'function' ? parseLiveContextWindowUsage(asp.getState()) : null;
+            ps.ctxSig = telLiveContextSig(latestCtx);
+            const pill = document.getElementById(curPane.pillId);
+            if (pill) {
+              const liveData = telGetSnapshotForCid(paneCid, curPane, latestCtx);
+              const changed = syncPillStatuslineContent(pill, liveData, curPane.inputBox, ps.lastSnap);
+              if (changed) ensureMetricsPillForPane(curPane, false, false);
+            }
+            const tt = document.getElementById('ag-live-metrics-tooltip');
+            if (tt && tt.getAttribute('data-visible') === '1' && telUiState.bottomOwnerPane === paneKey && telUiState.bottomActiveCard === 'context') {
+              hydrateTooltipForPane(paneKey, 'context', telUiState.bottomPinned);
+              if (pill) positionMetricsTooltip(telGetBottomAnchorEl(paneKey, 'context') || pill, tt, curPane.inputBox);
+            }
+          };
+          if (typeof requestAnimationFrame === 'function') {
+            ps.ctxRaf = requestAnimationFrame(flush);
+          } else {
+            flush();
+          }
+        } catch (e) {}
+      });
+    } catch (e) {
+      disposePaneLiveContextSub(ps);
+    }
+  }
+
   function pruneStalePills(activePanes) {
     const activeKeys = new Set(activePanes.map((p) => p.key));
     for (const [k, pid] of [
@@ -2789,6 +3021,7 @@
       if (stale) stale.remove();
       const ps = paneStates[k];
       if (ps) {
+        disposePaneLiveContextSub(ps);
         if (ps.roRaf && typeof cancelAnimationFrame === 'function') {
           try { cancelAnimationFrame(ps.roRaf); } catch (e) {}
           ps.roRaf = 0;
@@ -2936,18 +3169,20 @@
     }
 
     if (pill) {
-      const hasInlineData = Boolean(m && m.hasData);
+      const liveCtx = live && live.matched && live.contextWindowUsage ? live.contextWindowUsage : undefined;
+      const paneData = telGetSnapshotForCid(curCid, pane, liveCtx);
+      const hasInlineData = Boolean((m && m.hasData) || (paneData && paneData.hasData));
       const showPill = Boolean(hasInlineData || routeVisible);
       const nextDisplay = showPill ? 'inline-flex' : 'none';
       const displayChanged = pill.style.display !== nextDisplay;
       pill.style.display = nextDisplay;
 
-      const paneData = telGetSnapshotForCid(curCid);
       const contentChanged = showPill ? syncPillStatuslineContent(pill, paneData, inputBox, snap) : false;
       if ((contentChanged || displayChanged) && showPill) {
         ensureMetricsPillForPane(pane, false, false);
       }
     }
+    ensurePaneLiveContextSubscription(pane, ps);
 
     const tt = document.getElementById('ag-live-metrics-tooltip');
     if (tt && tt.getAttribute('data-visible') === '1' && telUiState.bottomOwnerPane === paneKey && telUiState.bottomActiveCard) {
@@ -3584,7 +3819,7 @@
         const isMatchingPane =
           (isWatchedCid && pane.cid === payloadCid) || (!payloadCid && !pane.cid);
         if (!isMatchingPane && !payload.quota) continue;
-        const effectiveData = telGetSnapshotForCid(pane.cid);
+        const effectiveData = telGetSnapshotForCid(pane.cid, pane);
         const pill = ensureMetricsPillForPane(pane, false, false);
         const ps = paneStates[pane.key];
         if (pill) {
@@ -3633,6 +3868,7 @@
         const pane = panes[i];
         const ps = getOrCreatePaneState(pane.key);
         if (ps.cid !== pane.cid) {
+          disposePaneLiveContextSub(ps);
           ps.cid = pane.cid;
           ps.lastSnap = null;
           ps.lastIsExecuting = undefined;
@@ -3657,10 +3893,11 @@
           } catch (e) {}
           const pill = document.getElementById(pane.pillId);
           if (pill) {
-            const cachedM = telGetSnapshotForCid(pane.cid);
+            const cachedM = telGetSnapshotForCid(pane.cid, pane);
             syncPillStatuslineContent(pill, cachedM, pane.inputBox, ps.lastSnap);
           }
         }
+        ensurePaneLiveContextSubscription(pane, ps);
         ensureMetricsPillForPane(pane, false, false);
       }
     }
@@ -3779,6 +4016,7 @@
       document.querySelectorAll('[data-ag-turn-row]').forEach((el) => el.removeAttribute('data-ag-turn-row'));
       for (const k of Object.keys(paneStates)) {
         const ps = paneStates[k];
+        disposePaneLiveContextSub(ps);
         if (ps && ps.roRaf && typeof cancelAnimationFrame === 'function') {
           try { cancelAnimationFrame(ps.roRaf); } catch (e) {}
           ps.roRaf = 0;
@@ -3816,6 +4054,7 @@
     } catch (e) {}
     for (const k of Object.keys(paneStates)) {
       const ps = paneStates[k];
+      disposePaneLiveContextSub(ps);
       if (ps && ps.roRaf && typeof cancelAnimationFrame === 'function') {
         try { cancelAnimationFrame(ps.roRaf); } catch (e) {}
         ps.roRaf = 0;

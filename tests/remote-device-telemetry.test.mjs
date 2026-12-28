@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createQuotaClient, isValidConversationId, normalizeConversationId } from '../core/daemon/quota-client.mjs';
+import { createQuotaClient, isValidConversationId, normalizeConversationId, parseHostContextUsage } from '../core/daemon/quota-client.mjs';
 import { createMetricsReader, parseLsStepsSummary } from '../core/daemon/sqlite-metrics.mjs';
 import { isSupportedCascadeId } from '../core/daemon/cdp-bridge.mjs';
 import { createBundleController } from '../core/daemon/paths.mjs';
@@ -195,4 +195,91 @@ test('LS metrics distinguish fully idle, previous-turn stale steps and current-t
     assert.equal(snapshot.status.pendingKind, data.expected);
     assert.equal(snapshot.session.status, data.expected === 'idle' ? 'ready' : 'running');
   }
+});
+
+test('parseHostContextUsage accepts numeric TokenType and empty tokenGroups without losing used/max tokens', () => {
+  const numeric = parseHostContextUsage({
+    update: {
+      contextWindowUsage: {
+        estimatedTokensUsed: 124600,
+        maxContextTokens: 1000000,
+        tokenGroups: [
+          { type: 1, numTokens: 4000 },
+          { type: 2, numTokens: 12000 },
+          { type: 7, numTokens: 108600 }
+        ]
+      }
+    }
+  });
+  assert.ok(numeric);
+  assert.equal(numeric.usedTokens, 124600);
+  assert.equal(numeric.maxTokens, 1000000);
+  assert.deepEqual(
+    numeric.groups.map((g) => [g.key, g.tokens]),
+    [
+      ['systemPrompt', 4000],
+      ['tools', 12000],
+      ['chatMessages', 108600]
+    ]
+  );
+
+  const withoutGroups = parseHostContextUsage({
+    contextWindowUsage: { estimatedTokensUsed: 180000, maxContextTokens: 512000 }
+  });
+  assert.ok(withoutGroups);
+  assert.equal(withoutGroups.usedTokens, 180000);
+  assert.equal(withoutGroups.maxTokens, 512000);
+  assert.deepEqual(withoutGroups.groups, []);
+
+  // When hostContext has no tokenGroups, snapshot still honors host used/max (and propagates max to turns) while composition degrades honestly.
+  const reader = createMetricsReader({ getConfig: () => ({}) });
+  const snap = reader.buildLsConversationMetrics(cid, {
+    sig: 'no-groups-remote',
+    runStatus: 'CASCADE_RUN_STATUS_IDLE',
+    fullyIdle: true,
+    totalSteps: steps.length,
+    totalGm: 1,
+    hostContext: withoutGroups,
+    generatorMetadata: [gm],
+    steps
+  });
+  assert.equal(snap.session.contextUsed, 180000);
+  assert.equal(snap.session.contextLimit, 512000);
+  assert.equal(snap.session.composition.mode, 'sqlite-fallback');
+  assert.equal(snap.turns[0].contextLimit, 512000);
+});
+
+test('fetchHostConversationMetrics preserves cached hostContext across partial frames at the same generation count', async () => {
+  let now = 100000;
+  let includeCtx = true;
+  const client = createQuotaClient({
+    nowFn: () => now,
+    discoverProcessesFn: async () => [{ pid: 42, ports: [12345] }],
+    resolveCredentialFn: async () => ({ pid: 42, port: 12345, source: 'ls-daemon-json' }),
+    streamFrameFn: async () => ({
+      update: {
+        status: 'CASCADE_RUN_STATUS_IDLE',
+        fullyIdle: true,
+        ...(includeCtx ? { contextWindowUsage } : {}),
+        mainTrajectoryUpdate: {
+          stepsUpdate: { totalLength: steps.length, steps, indices: [0, 1, 2] },
+          generatorMetadatasUpdate: { totalLength: 1 }
+        }
+      }
+    }),
+    rpcFn: async (server, method) => {
+      if (method === 'GetCascadeTrajectoryGeneratorMetadata') return { generatorMetadata: [gm] };
+      if (method === 'GetCascadeTrajectorySteps') return { steps };
+      throw new Error(method);
+    }
+  });
+  const first = await client.fetchHostConversationMetrics(cid);
+  assert.equal(first.hostContext?.usedTokens, 8000);
+  assert.equal(first.hostContext?.maxTokens, 10000);
+  includeCtx = false;
+  now += 4000;
+  const second = await client.fetchHostConversationMetrics(cid);
+  assert.equal(second.hostContext?.usedTokens, 8000);
+  assert.equal(second.hostContext?.maxTokens, 10000);
+  client.stop();
 });
