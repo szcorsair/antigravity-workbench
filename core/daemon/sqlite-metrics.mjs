@@ -432,7 +432,13 @@ export function createMetricsReader({ getDatabaseSync, getConfig }) {
       const metaStat = db.prepare('SELECT COUNT(*) AS cnt, COALESCE(MAX(idx), -1) AS maxIdx FROM gen_metadata').get();
       const rowCount = metaStat?.cnt ?? 0;
       const maxIdx = metaStat?.maxIdx ?? -1;
-      if (rowCount === 0 || maxIdx < 0) {
+      const stepStat = db.prepare('SELECT COUNT(*) AS cnt, COALESCE(MAX(idx), -1) AS maxIdx FROM steps').get();
+      const totalStepsCount = stepStat?.cnt ?? 0;
+      const maxStepIdxAll = stepStat?.maxIdx ?? -1;
+      const hasValidHostCtx = Boolean(
+        hostContext && Number.isFinite(hostContext.usedTokens) && hostContext.usedTokens >= 0 && hostContext.maxTokens > 0
+      );
+      if ((rowCount === 0 || maxIdx < 0) && totalStepsCount === 0 && !hasValidHostCtx) {
         db.close();
         db = null;
         incrementalMetricsMap.delete(dbPath);
@@ -454,10 +460,6 @@ export function createMetricsReader({ getDatabaseSync, getConfig }) {
           ? db.prepare('SELECT metadata, length(step_payload) AS plen FROM steps WHERE idx = ?').get(lastUserStepIdx)
           : null;
       const lastUserStepSig = extractUserStepSig(lastUserStepIdx, lastUserMetaRow);
-
-      const stepStat = db.prepare('SELECT COUNT(*) AS cnt, COALESCE(MAX(idx), -1) AS maxIdx FROM steps').get();
-      const totalStepsCount = stepStat?.cnt ?? 0;
-      const maxStepIdxAll = stepStat?.maxIdx ?? -1;
 
       const stepTypeRows = db.prepare('SELECT step_type, COUNT(*) AS cnt FROM steps GROUP BY step_type').all();
       const stepCounts = {};
@@ -488,7 +490,8 @@ export function createMetricsReader({ getDatabaseSync, getConfig }) {
         .prepare('SELECT idx, step_type, status, error_details, step_payload, metadata FROM steps WHERE step_type != 14 ORDER BY idx DESC LIMIT 1')
         .get();
 
-      const lastGenMetaRow = db.prepare('SELECT size, length(data) AS dlen FROM gen_metadata WHERE idx = ?').get(maxIdx);
+      const lastGenMetaRow =
+        maxIdx >= 0 ? db.prepare('SELECT size, length(data) AS dlen FROM gen_metadata WHERE idx = ?').get(maxIdx) : null;
       const lastGenSig = lastGenMetaRow ? `${maxIdx}:${lastGenMetaRow.size}:${lastGenMetaRow.dlen}` : '';
 
       // Tool step durations (union of [startMs, completedMs] across tool steps when timestamps exist).
@@ -623,7 +626,13 @@ export function createMetricsReader({ getDatabaseSync, getConfig }) {
       setIncrementalMetrics(dbPath, inc);
 
       const valid = inc.validItems;
-      if (valid.length === 0) {
+      const fallbackGen = inc.items.length > 0 ? inc.items[inc.items.length - 1] : null;
+      if (
+        valid.length === 0 &&
+        !hasValidHostCtx &&
+        !(fallbackGen && fallbackGen.estimatedCtxUsed != null && fallbackGen.estimatedCtxUsed > 0) &&
+        activeStepRows.length === 0
+      ) {
         const emptyPayload = buildQuotaOnlySnapshot(quota, nowMs);
         emptyPayload.cid = cascadeId;
         emptyPayload.cascadeId = cascadeId;
@@ -633,7 +642,7 @@ export function createMetricsReader({ getDatabaseSync, getConfig }) {
         return emptyPayload;
       }
 
-      const last = valid[valid.length - 1];
+      const last = valid.length > 0 ? valid[valid.length - 1] : fallbackGen || { idx: -1, maxStepIdx: -1, modelName: '' };
       const compactedPending = Boolean(
         lastCheckpoint &&
           (last.maxStepIdx >= 0 ? lastCheckpoint.idx > last.maxStepIdx : lastCheckpoint.cpMetaIdx > last.idx)

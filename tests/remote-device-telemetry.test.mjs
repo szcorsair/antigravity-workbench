@@ -333,3 +333,135 @@ test('fetchHostConversationMetrics strips heavy prompt and step payloads from re
   assert.equal(res.steps[0].metadata.completedAt, '2026-01-01T00:00:05Z');
   client.stop();
 });
+
+test('multi-frame stream preserves initial trajectory totals across delta frames, auto-rehydrates cold sessions, and emits fast onPartial preview', async () => {
+  const http = await import('node:http');
+  const encodeConnectFrame = (obj, flags = 0) => {
+    const raw = obj === null ? Buffer.alloc(0) : Buffer.from(JSON.stringify(obj), 'utf8');
+    const buf = Buffer.alloc(5 + raw.length);
+    buf[0] = flags;
+    buf.writeUInt32BE(raw.length, 1);
+    raw.copy(buf, 5);
+    return buf;
+  };
+
+  let streamCallCount = 0;
+  const srv = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => { body += c.toString('utf8'); });
+    req.on('end', () => {
+      if (req.url.endsWith('/StreamAgentStateUpdates')) {
+        streamCallCount += 1;
+        const jsonStart = body.indexOf('{');
+        const parsedReq = jsonStart >= 0 ? JSON.parse(body.slice(jsonStart)) : {};
+        res.writeHead(200, { 'Content-Type': 'application/connect+json' });
+        if (parsedReq.disableRehydration === true) {
+          // Cold unhydrated remote conversation returns empty frame on disableRehydration: true
+          res.end(encodeConnectFrame({ update: { status: 'CASCADE_RUN_STATUS_IDLE', fullyIdle: true } }));
+          return;
+        }
+        // Rehydrated stream: frame 0 empty keepalive, frame 1 trajectory totals without context, frame 2 delta context with empty stepsUpdate
+        res.write(encodeConnectFrame(null, 0));
+        res.write(
+          encodeConnectFrame({
+            update: {
+              status: 'CASCADE_RUN_STATUS_IDLE',
+              fullyIdle: true,
+              mainTrajectoryUpdate: {
+                stepsUpdate: { totalLength: 6, steps: steps.slice(-2), indices: [4, 5] },
+                generatorMetadatasUpdate: { totalLength: 2, generatorMetadatas: [gm], indices: [1] }
+              }
+            }
+          })
+        );
+        setTimeout(() => {
+          res.write(
+            encodeConnectFrame({
+              update: {
+                contextWindowUsage,
+                mainTrajectoryUpdate: { stepsUpdate: {} }
+              }
+            })
+          );
+          res.end(encodeConnectFrame({}, 2));
+        }, 15);
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      if (req.url.endsWith('/GetCascadeTrajectoryGeneratorMetadata')) {
+        res.end(JSON.stringify({ generatorMetadata: [gm, { ...gm, stepIndices: [4] }] }));
+      } else if (req.url.endsWith('/GetCascadeTrajectorySteps')) {
+        res.end(JSON.stringify({ steps: [...steps, ...steps] }));
+      } else {
+        res.end('{}');
+      }
+    });
+  });
+
+  await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+  const port = srv.address().port;
+  try {
+    const client = createQuotaClient({
+      discoverProcessesFn: async () => [{ pid: 99, ports: [port] }],
+      resolveCredentialFn: async () => ({ pid: 99, port, csrf: 'tok', source: 'ls-daemon-json' }),
+      probePortFn: async () => true
+    });
+    const partials = [];
+    const res = await client.fetchHostConversationMetrics(cid, {
+      force: true,
+      onPartial: (p) => partials.push(p)
+    });
+    assert.equal(streamCallCount, 2, 'should retry once with disableRehydration=false when cold session returns empty');
+    assert.equal(partials.length, 1, 'should emit immediate partial preview before full history pagination');
+    assert.equal(partials[0].hostContext?.usedTokens, 8000);
+    assert.ok(res);
+    assert.equal(res.totalSteps, 6, 'delta frame must not wipe first frame totalSteps');
+    assert.equal(res.totalGm, 2, 'delta frame must not wipe first frame totalGm');
+    assert.equal(res.steps.length, 6);
+    assert.equal(res.generatorMetadata.length, 2);
+    assert.equal(res.hostContext?.usedTokens, 8000);
+    client.stop();
+  } finally {
+    srv.close();
+  }
+});
+
+test('SQLite parseConversationMetrics surfaces running status and hostContext for newly started first-turn conversations', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-first-turn-'));
+  const localCid = '11111111-2222-3333-4444-555555555555';
+  const dbFile = path.join(tmpDir, `${localCid}.db`);
+  try {
+    const db = new DatabaseSync(dbFile);
+    db.exec('CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, size INTEGER, data BLOB);');
+    db.exec('CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB, step_payload BLOB, error_details BLOB);');
+    db.prepare('INSERT INTO steps (idx, step_type, status) VALUES (?, ?, ?)').run(0, 14, 3);
+    db.prepare('INSERT INTO steps (idx, step_type, status) VALUES (?, ?, ?)').run(1, 15, 2);
+    db.close();
+
+    const reader = createMetricsReader({
+      getDatabaseSync: () => DatabaseSync,
+      getConfig: () => ({})
+    });
+    const hostCtx = {
+      usedTokens: 18500,
+      maxTokens: 512000,
+      groups: [{ key: 'systemPrompt', label: '系统提示词', tokens: 18500 }]
+    };
+    const snap = reader.parseConversationMetrics(localCid, tmpDir, {
+      hostContext: hostCtx,
+      includePeriodTotals: false
+    });
+    assert.equal(snap.hasData, true);
+    assert.equal(snap.session.status, 'running');
+    assert.equal(snap.status.pendingKind, 'llm');
+    assert.equal(snap.session.contextUsed, 18500);
+    assert.equal(snap.session.contextLimit, 512000);
+    assert.equal(snap.session.rounds, 1);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

@@ -415,7 +415,7 @@
       }
     }
     if (cache) {
-      cache.__ag_trajectories_registry_miss_until = now + 15000;
+      cache.__ag_trajectories_registry_miss_until = now + 500;
       if (seedEl) cache.__ag_trajectories_registry_miss_el = seedEl;
     }
     return null;
@@ -439,10 +439,45 @@
             const byNative = reg.peek(nativeCid);
             if (byNative && typeof byNative.getState === 'function') return byNative;
           }
+          if (typeof reg.getAgentStates === 'function') {
+            const states = reg.getAgentStates();
+            const entries =
+              states && typeof states.entries === 'function'
+                ? Array.from(states.entries())
+                : states && typeof states === 'object'
+                ? Object.entries(states)
+                : [];
+            for (let i = 0; i < entries.length; i++) {
+              const [key, rawEntry] = entries[i];
+              const candidate =
+                rawEntry && typeof rawEntry.getState === 'function'
+                  ? rawEntry
+                  : rawEntry && rawEntry.provider && typeof rawEntry.provider.getState === 'function'
+                  ? rawEntry.provider
+                  : null;
+              if (!candidate) continue;
+              if (key && isSameConversationId(cid, key)) return candidate;
+              try {
+                const stCid = String(candidate.getState()?.conversationId || '').trim();
+                if (stCid && isSameConversationId(cid, stCid)) return candidate;
+              } catch {}
+            }
+          }
         } catch {}
       }
     }
     if (box) {
+      if (cid && typeof box.closest === 'function') {
+        try {
+          const convView = box.closest('[data-testid="conversation-view"]');
+          const viewCid = convView
+            ? String(convView.getAttribute('data-cascade-id') || convView.getAttribute('data-quotable-pane-cascade-id') || '').trim()
+            : '';
+          if (viewCid && !isSameConversationId(cid, viewCid)) {
+            return null;
+          }
+        } catch {}
+      }
       const fk = Object.keys(box).find(
         (k) => k.startsWith('__reactFiber$') || k.startsWith('__reactInternalInstance$')
       );

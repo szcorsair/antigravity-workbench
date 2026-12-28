@@ -2054,3 +2054,83 @@ test('Remote device live agentStateProvider contextWindowUsage overrides stale/f
   assert.equal(listeners.size, 0);
   assert.equal(env.win.__ag_trajectories_registry, undefined);
 });
+
+test('Conversation switch isolates stale DOM fiber during transition and attaches delayed AgentStateProvider rapidly without waiting 2s poll', async () => {
+  const cidA = 'aaaaaaaa-1111-2222-3333-444444444444';
+  const cidB = 'rc~Remote-Host~bbbbbbbb-1111-2222-3333-444444444444';
+  const nativeCidB = 'bbbbbbbb-1111-2222-3333-444444444444';
+  const dom = buildComposerDom({ withExplicitFooter: true });
+  dom.cid = cidA;
+  dom.convView.setAttribute('data-cascade-id', cidA);
+
+  const aspA = {
+    // Deliberately omit conversationId to ensure stale convView mismatch still blocks cross-talk
+    status: 1,
+    fullyIdle: true,
+    contextWindowUsage: {
+      estimatedTokensUsed: 650000,
+      maxContextTokens: 1000000,
+      tokenGroups: [{ name: 'Chat Messages', type: 7, numTokens: 650000 }]
+    },
+    trajectorySlice: { stepsInSlice: [] }
+  };
+  const providerA = { getState: () => aspA, onDidChange: () => ({ dispose() {} }) };
+
+  let providerBReady = false;
+  const listenersB = new Set();
+  const aspB = {
+    conversationId: nativeCidB,
+    status: 1,
+    fullyIdle: true,
+    contextWindowUsage: {
+      estimatedTokensUsed: 220000,
+      maxContextTokens: 1000000,
+      tokenGroups: [{ name: 'Chat Messages', type: 7, numTokens: 220000 }]
+    },
+    trajectorySlice: { stepsInSlice: [] }
+  };
+  const providerB = {
+    getState: () => aspB,
+    onDidChange: (cb) => {
+      listenersB.add(cb);
+      return { dispose: () => listenersB.delete(cb) };
+    }
+  };
+  const registry = {
+    peek: (id) => (id === cidA ? providerA : null),
+    // Expose B only inside getAgentStates() under native UUID once hydrated
+    getAgentStates: () => (providerBReady ? new Map([[nativeCidB, providerB]]) : new Map([[cidA, providerA]]))
+  };
+  dom.inputBox.__reactFiber$test = {
+    memoizedProps: { value: { agentStateProvider: providerA } },
+    return: { memoizedProps: { value: registry } }
+  };
+
+  const env = mountTelemetryBundle(dom, { lang: 'zh-CN' });
+  env.win.location.pathname = '/c/' + encodeURIComponent(cidA);
+  env.win.__ag_on_route_change();
+
+  const pill = env.doc.getElementById('ag-live-metrics-pill');
+  const textEl = pill.querySelector('.ag-live-metrics-text');
+  assert.match(textEl.innerHTML, />上下文<\/span><strong>65%<\/strong>/);
+
+  // Switch route to B while DOM convView is still stuck on A and providerB is not hydrated yet
+  env.win.location.pathname = '/c/' + encodeURIComponent(cidB);
+  env.win.__ag_on_route_change();
+
+  // Must NOT leak conversation A's 65% context onto conversation B during transition
+  assert.doesNotMatch(textEl.innerHTML, /65%/);
+
+  // 40ms later React finishes swapping convView & hydrating providerB in getAgentStates()
+  env.advanceTime(30);
+  dom.convView.setAttribute('data-cascade-id', cidB);
+  providerBReady = true;
+
+  // Fast follow-up timer (60ms) must pick up B automatically well under 100ms (no 2000ms wait)
+  env.advanceTime(40);
+  env.flushRaf();
+  assert.match(textEl.innerHTML, />上下文<\/span><strong>22%<\/strong>/);
+  assert.equal(listenersB.size, 1);
+
+  for (const cleanup of env.win.__ag_cleanup_fns.splice(0)) cleanup();
+});

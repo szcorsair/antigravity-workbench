@@ -55,8 +55,12 @@
   const AG_RING_R = 6.5;
   const AG_RING_C = Number((2 * Math.PI * AG_RING_R).toFixed(3));
 
-  const metricsByCid = (window.__ag_metrics_by_cid = {});
-  const metricsReceivedAt = (window.__ag_metrics_received_at = {});
+  const metricsByCid = (window.__ag_metrics_by_cid =
+    window.__ag_metrics_by_cid && typeof window.__ag_metrics_by_cid === 'object' ? window.__ag_metrics_by_cid : {});
+  const metricsReceivedAt = (window.__ag_metrics_received_at =
+    window.__ag_metrics_received_at && typeof window.__ag_metrics_received_at === 'object'
+      ? window.__ag_metrics_received_at
+      : {});
   const paneStates = (window.__ag_pane_states = {});
 
   function telIsMetricsEnabled() {
@@ -1601,10 +1605,11 @@
       ? false
       : Boolean(baseSess && baseSess.compactedPending);
 
+    const domBox = pane && pane.domSynced !== false ? pane.inputBox : null;
     const nextSess = Object.assign(
       {
         id: normCid,
-        model: (typeof getSelectedModelLabel === 'function' ? getSelectedModelLabel(pane ? pane.inputBox : null) : '') || '',
+        model: (typeof getSelectedModelLabel === 'function' ? getSelectedModelLabel(domBox) : '') || '',
         status: 'ready',
         compacting: false,
         compactedPending: false,
@@ -1633,8 +1638,8 @@
           }
       }
     );
-    if (!nextSess.model && typeof getSelectedModelLabel === 'function') {
-      nextSess.model = getSelectedModelLabel(pane ? pane.inputBox : null) || '';
+    if (!nextSess.model && domBox && typeof getSelectedModelLabel === 'function') {
+      nextSess.model = getSelectedModelLabel(domBox) || '';
     }
 
     return Object.assign(
@@ -2156,7 +2161,9 @@
   function extractConvViewCascadeId(box) {
     try {
       const convView = box && box.closest ? box.closest('[data-testid="conversation-view"]') : null;
-      const attrCid = convView ? String(convView.getAttribute('data-cascade-id') || '').trim() : '';
+      const attrCid = convView
+        ? String(convView.getAttribute('data-cascade-id') || convView.getAttribute('data-quotable-pane-cascade-id') || '').trim()
+        : '';
       return isSupportedCascadeId(attrCid) ? attrCid : '';
     } catch (e) {
       return '';
@@ -2184,7 +2191,8 @@
             pillId: 'ag-side-metrics-pill',
             inputBox: box,
             container: sideContent || box.parentElement || document,
-            cid: extractSideCascadeId(sideContent)
+            cid: extractSideCascadeId(sideContent),
+            domSynced: true
           });
         } else {
           const container = (box.closest && box.closest('[data-testid="conversation-view"]')) || document;
@@ -2195,33 +2203,48 @@
       if (mainCandidates.length > 0) {
         let chosen = mainCandidates[0];
         if (mainCandidates.length > 1) {
-          const matchedRoute = routeCid
-            ? mainCandidates.find((c) => c.viewCid && c.viewCid === routeCid)
+          const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+          const focused = activeEl
+            ? mainCandidates.find(
+                (c) =>
+                  c.container &&
+                  c.container !== document &&
+                  typeof c.container.contains === 'function' &&
+                  c.container.contains(activeEl)
+              )
             : null;
-          if (matchedRoute) {
+          const matchedRoute = routeCid
+            ? mainCandidates.find((c) =>
+                c.viewCid &&
+                (typeof isSameConversationId === 'function'
+                  ? isSameConversationId(routeCid, c.viewCid)
+                  : c.viewCid === routeCid)
+              )
+            : null;
+          if (focused && focused.viewCid) {
+            chosen = focused;
+          } else if (matchedRoute) {
             chosen = matchedRoute;
-          } else {
-            const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
-            const focused = activeEl
-              ? mainCandidates.find(
-                  (c) =>
-                    c.container &&
-                    c.container !== document &&
-                    typeof c.container.contains === 'function' &&
-                    c.container.contains(activeEl)
-                )
-              : null;
-            if (focused) chosen = focused;
+          } else if (focused) {
+            chosen = focused;
           }
         }
         const resolvedCid =
           mainCandidates.length > 1 ? chosen.viewCid || routeCid : routeCid || chosen.viewCid;
+        const domSynced = Boolean(
+          !chosen.viewCid ||
+            !resolvedCid ||
+            (typeof isSameConversationId === 'function'
+              ? isSameConversationId(resolvedCid, chosen.viewCid)
+              : resolvedCid === chosen.viewCid)
+        );
         panes.unshift({
           key: 'main',
           pillId: 'ag-live-metrics-pill',
           inputBox: chosen.box,
           container: chosen.container,
-          cid: resolvedCid
+          cid: resolvedCid,
+          domSynced
         });
       }
     } catch (e) {}
@@ -2242,6 +2265,10 @@
       const s = String(id || '').trim();
       if (isSupportedCascadeId(s) && !out.includes(s)) out.push(s);
     };
+    const panes = discoverConversationPanes();
+    for (let i = 0; i < panes.length; i++) {
+      if (panes[i] && panes[i].cid) add(panes[i].cid);
+    }
     add(extractCascadeId());
     try {
       document.querySelectorAll('[data-testid="side-question-tab-content"]').forEach((sc) => {
@@ -3091,12 +3118,15 @@
 
   function applyPendingWaitVisualsForPane(pane, now) {
     const { key: paneKey, pillId, inputBox, container, cid: curCid } = pane;
+    const domSynced = pane.domSynced !== false;
+    const syncedBox = domSynced ? inputBox : null;
+    const syncedContainer = domSynced ? container : null;
     const ps = getOrCreatePaneState(paneKey);
     const m = (curCid && metricsByCid[curCid]) || null;
     const st = m && m.status ? m.status : null;
     const live =
       typeof readLiveCascadeRuntimeState === 'function'
-        ? readLiveCascadeRuntimeState(curCid, inputBox, container)
+        ? readLiveCascadeRuntimeState(curCid, syncedBox, syncedContainer)
         : null;
 
     if (ps.cid !== curCid) {
@@ -3175,7 +3205,7 @@
       documentHidden: Boolean(document.hidden),
       navigatorOnline: typeof navigator === 'undefined' ? true : navigator.onLine !== false,
       hasConversation: Boolean(curCid),
-      curModel: typeof getSelectedModelLabel === 'function' ? getSelectedModelLabel(inputBox) : ''
+      curModel: syncedBox && typeof getSelectedModelLabel === 'function' ? getSelectedModelLabel(syncedBox) : (m && m.session && m.session.model) || ''
     });
     ps.inputBox = inputBox;
     ps.container = container;
@@ -3203,7 +3233,7 @@
       const displayChanged = pill.style.display !== nextDisplay;
       pill.style.display = nextDisplay;
 
-      const contentChanged = showPill ? syncPillStatuslineContent(pill, paneData, inputBox, snap) : false;
+      const contentChanged = showPill ? syncPillStatuslineContent(pill, paneData, syncedBox, snap) : false;
       if ((contentChanged || displayChanged) && showPill) {
         ensureMetricsPillForPane(pane, false, false);
       }
@@ -3712,8 +3742,10 @@
         if (m.type === 'attributes') {
           if (
             m.attributeName === 'data-cascade-id' ||
+            m.attributeName === 'data-quotable-pane-cascade-id' ||
             m.attributeName === 'data-tiling-pane' ||
-            m.attributeName === 'data-edge-right'
+            m.attributeName === 'data-edge-right' ||
+            m.attributeName === 'data-selected'
           ) {
             hitPane = true;
             break;
@@ -3769,7 +3801,13 @@
         childList: true,
         subtree: true,
         attributes: true,
-        attributeFilter: ['data-cascade-id', 'data-tiling-pane', 'data-edge-right']
+        attributeFilter: [
+          'data-cascade-id',
+          'data-quotable-pane-cascade-id',
+          'data-tiling-pane',
+          'data-edge-right',
+          'data-selected'
+        ]
       });
     } catch (e) {}
   }
@@ -3822,7 +3860,7 @@
     const watched = getWatchedCascadeIds();
     const isWatchedCid = Boolean(payloadCid && watched.includes(payloadCid));
 
-    if (isWatchedCid) {
+    if (isWatchedCid || (isSupportedCascadeId(payloadCid) && payload.hasData)) {
       storeMetricsPayload(payloadCid, payload);
       const mainCid = extractCascadeId();
       if (payloadCid === mainCid) {
@@ -3869,6 +3907,56 @@
     applyPendingWaitVisuals();
   };
 
+  const routeFollowUpTimers = [];
+  function clearRouteFollowUpTimers() {
+    while (routeFollowUpTimers.length > 0) {
+      try { clearTimeout(routeFollowUpTimers.pop()); } catch (e) {}
+    }
+  }
+
+  function scheduleFastRouteFollowUp() {
+    clearRouteFollowUpTimers();
+    const delays = [60, 180, 450, 1000];
+    for (let i = 0; i < delays.length; i++) {
+      const delay = delays[i];
+      const t = setTimeout(() => {
+        const idx = routeFollowUpTimers.indexOf(t);
+        if (idx !== -1) routeFollowUpTimers.splice(idx, 1);
+        if (!telIsMetricsEnabled()) return;
+        if (typeof document !== 'undefined' && document.hidden) return;
+        const panes = discoverConversationPanes();
+        let allSettled = true;
+        const missingIds = [];
+        const now = Date.now();
+        for (let j = 0; j < panes.length; j++) {
+          const p = panes[j];
+          if (!p.cid) continue;
+          const ps = paneStates[p.key];
+          const hasSnap = Boolean(metricsByCid[p.cid]);
+          const hasFreshSnap = Boolean(hasSnap && metricsReceivedAt[p.cid] && now - metricsReceivedAt[p.cid] < 5000);
+          if (p.domSynced === false || !ps || !ps.ctxProvider || !hasSnap) {
+            allSettled = false;
+          }
+          if (!hasFreshSnap && delay >= 180) {
+            missingIds.push(p.cid);
+          }
+        }
+        checkRouteAndMountMetrics();
+        if (missingIds.length > 0 && typeof window.__agRequestMetrics === 'function') {
+          const watchedSig = getWatchedCascadeIds().join(',');
+          if (watchedSig) {
+            try { window.__agRequestMetrics(watchedSig); } catch (e) {}
+          }
+        }
+        if (allSettled) {
+          clearRouteFollowUpTimers();
+        }
+      }, delay);
+      if (t && typeof t.unref === 'function') t.unref();
+      routeFollowUpTimers.push(t);
+    }
+  }
+
   function checkRouteAndMountMetrics() {
     if (!telIsMetricsEnabled()) return;
     const mainCid = extractCascadeId();
@@ -3877,13 +3965,16 @@
 
     const watchedIds = getWatchedCascadeIds();
     const watchedSig = watchedIds.join(',');
-    window.__ag_watched_cascade_id = mainCid || '';
-    if (window.__ag_last_watched_sig !== watchedSig) {
+    const routeChanged = window.__ag_last_watched_sig !== watchedSig;
+    window.__ag_watched_cascade_id = (panes[0] && panes[0].key === 'main' && panes[0].cid) || mainCid || '';
+    if (routeChanged) {
       window.__ag_last_watched_sig = watchedSig;
       if (typeof window.__agRequestMetrics === 'function') {
         try { window.__agRequestMetrics(watchedSig); } catch (e) {}
       }
     }
+
+    let anyPaneSwitchedOrPending = routeChanged;
 
     if (telIsTopbarEnabled()) {
       telEnsureTopbarCapsules();
@@ -3894,6 +3985,7 @@
         const pane = panes[i];
         const ps = getOrCreatePaneState(pane.key);
         if (ps.cid !== pane.cid) {
+          anyPaneSwitchedOrPending = true;
           disposePaneLiveContextSub(ps);
           ps.cid = pane.cid;
           ps.lastSnap = null;
@@ -3920,12 +4012,19 @@
           const pill = document.getElementById(pane.pillId);
           if (pill) {
             const cachedM = telGetSnapshotForCid(pane.cid, pane);
-            syncPillStatuslineContent(pill, cachedM, pane.inputBox, ps.lastSnap);
+            const syncedBox = pane.domSynced !== false ? pane.inputBox : null;
+            syncPillStatuslineContent(pill, cachedM, syncedBox, ps.lastSnap);
           }
+        } else if (pane.cid && (pane.domSynced === false || !ps.ctxProvider)) {
+          anyPaneSwitchedOrPending = true;
         }
         ensurePaneLiveContextSubscription(pane, ps);
         ensureMetricsPillForPane(pane, false, false);
       }
+    }
+
+    if (anyPaneSwitchedOrPending && routeFollowUpTimers.length === 0) {
+      scheduleFastRouteFollowUp();
     }
 
     ensureTurnMetricsObserver();
@@ -3936,25 +4035,45 @@
   }
 
   if (!__agSkipTelemetryFrame) {
+  const _triggerImmediateRouteSync = () => {
+    checkRouteAndMountMetrics();
+    scheduleFastRouteFollowUp();
+  };
   window.__ag_on_route_change = checkRouteAndMountMetrics;
 
-  if (!window.__ag_history_hooked) {
+  if (!window.__ag_history_hooked && typeof history !== 'undefined' && history) {
     window.__ag_history_hooked = true;
     const origPush = history.pushState;
     const origReplace = history.replaceState;
-    history.pushState = function () {
-      const res = origPush.apply(this, arguments);
-      setTimeout(() => window.__ag_on_route_change && window.__ag_on_route_change(), 40);
-      return res;
-    };
-    history.replaceState = function () {
-      const res = origReplace.apply(this, arguments);
-      setTimeout(() => window.__ag_on_route_change && window.__ag_on_route_change(), 40);
-      return res;
-    };
+    if (typeof origPush === 'function') {
+      history.pushState = function () {
+        const res = origPush.apply(this, arguments);
+        setTimeout(() => window.__ag_on_route_change && window.__ag_on_route_change(), 16);
+        return res;
+      };
+    }
+    if (typeof origReplace === 'function') {
+      history.replaceState = function () {
+        const res = origReplace.apply(this, arguments);
+        setTimeout(() => window.__ag_on_route_change && window.__ag_on_route_change(), 16);
+        return res;
+      };
+    }
   }
 
-  const _onPopState = () => setTimeout(() => checkRouteAndMountMetrics(), 40);
+  const _onPopState = () => _triggerImmediateRouteSync();
+  const _onAgRouteChange = () => _triggerImmediateRouteSync();
+  const _onNavEntryChange = () => _triggerImmediateRouteSync();
+  const _onPaneFocusChange = (e) => {
+    const t = e && e.target;
+    if (!t || !t.closest) return;
+    const view = t.closest('[data-testid="conversation-view"]');
+    if (!view) return;
+    const viewCid = String(view.getAttribute('data-cascade-id') || view.getAttribute('data-quotable-pane-cascade-id') || '').trim();
+    if (viewCid && viewCid !== window.__ag_watched_cascade_id) {
+      setTimeout(() => checkRouteAndMountMetrics(), 0);
+    }
+  };
   const _onVisibility = () => {
     if (!document.hidden) {
       window.__ag_visible_since = Date.now();
@@ -4017,6 +4136,12 @@
   window.__ag_last_watched_sig = '';
 
   window.addEventListener('popstate', _onPopState);
+  window.addEventListener('ag-route-change', _onAgRouteChange);
+  if (typeof window.navigation === 'object' && window.navigation && typeof window.navigation.addEventListener === 'function') {
+    try { window.navigation.addEventListener('currententrychange', _onNavEntryChange); } catch (e) {}
+  }
+  document.addEventListener('focusin', _onPaneFocusChange, true);
+  document.addEventListener('pointerdown', _onPaneFocusChange, true);
   document.addEventListener('visibilitychange', _onVisibility);
   window.addEventListener('online', _onNetworkChange);
   window.addEventListener('offline', _onNetworkChange);
@@ -4028,6 +4153,7 @@
 
   if (telIsMetricsEnabled()) {
     if (!window.__ag_visible_since) window.__ag_visible_since = Date.now();
+    checkRouteAndMountMetrics();
     window.__ag_metrics_route_watcher = setInterval(() => {
       if (!document.hidden) checkRouteAndMountMetrics();
     }, 3000);
@@ -4057,7 +4183,14 @@
   }
 
   window.__ag_cleanup_fns.push(() => {
+    clearRouteFollowUpTimers();
     window.removeEventListener('popstate', _onPopState);
+    window.removeEventListener('ag-route-change', _onAgRouteChange);
+    if (typeof window.navigation === 'object' && window.navigation && typeof window.navigation.removeEventListener === 'function') {
+      try { window.navigation.removeEventListener('currententrychange', _onNavEntryChange); } catch (e) {}
+    }
+    document.removeEventListener('focusin', _onPaneFocusChange, true);
+    document.removeEventListener('pointerdown', _onPaneFocusChange, true);
     document.removeEventListener('visibilitychange', _onVisibility);
     window.removeEventListener('online', _onNetworkChange);
     window.removeEventListener('offline', _onNetworkChange);

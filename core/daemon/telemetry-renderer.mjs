@@ -632,7 +632,18 @@ export function buildUnifiedTelemetrySnapshot({
   status = null
 } = {}) {
   const valid = Array.isArray(validItems) ? validItems : [];
-  if (valid.length === 0 && !(Number.isFinite(hostContext?.usedTokens) && hostContext.usedTokens >= 0 && hostContext.maxTokens > 0)) {
+  const rawAll = Array.isArray(allItems) ? allItems : [];
+  const tailRaw = rawAll.length > 0 ? rawAll[rawAll.length - 1] : null;
+  const hasHostCtx = Boolean(
+    Number.isFinite(hostContext?.usedTokens) && hostContext.usedTokens >= 0 && hostContext.maxTokens > 0
+  );
+  const hasEstimatedStartCtx = Boolean(
+    tailRaw && Number.isFinite(tailRaw.estimatedCtxUsed) && tailRaw.estimatedCtxUsed > 0
+  );
+  const hasActiveRun = Boolean(
+    compacting || (status && status.pendingKind && status.pendingKind !== 'idle') || status?.pendingRetrying
+  );
+  if (valid.length === 0 && !hasHostCtx && !hasEstimatedStartCtx && !hasActiveRun) {
     const empty = buildQuotaOnlySnapshot(quota, updatedAtMs);
     empty.cid = cid;
     empty.cascadeId = cid;
@@ -641,7 +652,7 @@ export function buildUnifiedTelemetrySnapshot({
     return empty;
   }
 
-  const last = valid[valid.length - 1] || {};
+  const last = valid[valid.length - 1] || tailRaw || {};
   let nativeContextLimit = last.maxCtx > 0 ? last.maxCtx : 0;
   if (!nativeContextLimit) {
     for (let i = valid.length - 1; i >= 0; i--) {
@@ -662,13 +673,24 @@ export function buildUnifiedTelemetrySnapshot({
 
   const hostUsed = hostContext && Number.isFinite(hostContext.usedTokens) ? hostContext.usedTokens : null;
   const hostMax = hostContext && Number.isFinite(hostContext.maxTokens) && hostContext.maxTokens > 0 ? hostContext.maxTokens : 0;
-  const contextLimit = manualLim > 0 ? manualLim : hostMax > 0 ? hostMax : nativeContextLimit > 0 ? nativeContextLimit : fallbackLim;
+  const hasMeasuredContext = Boolean(
+    hostUsed !== null || (last.estimatedCtxUsed != null && last.estimatedCtxUsed > 0) || (last.ctx != null && last.ctx > 0)
+  );
+  const contextLimit = !hasMeasuredContext
+    ? 0
+    : manualLim > 0
+    ? manualLim
+    : hostMax > 0
+    ? hostMax
+    : nativeContextLimit > 0
+    ? nativeContextLimit
+    : fallbackLim;
   const contextUsed =
     hostUsed !== null
       ? hostUsed
       : last.estimatedCtxUsed != null && last.estimatedCtxUsed > 0
       ? last.estimatedCtxUsed
-      : last.ctx;
+      : last.ctx || 0;
   const contextPct = contextLimit > 0 ? round1((contextUsed / contextLimit) * 100) : 0;
   const contextLevel = classifyContextLevel(contextPct);
 

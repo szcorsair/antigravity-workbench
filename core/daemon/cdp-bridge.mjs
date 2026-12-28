@@ -895,53 +895,80 @@ export function createCdpManager({
           });
         };
 
-        const syncMetricsForSession = async (force = false, { forceQuota = false } = {}) => {
-          if (isSwarmIframe || !hostConfirmed) return;
+        const queryWatchedCascadeIdsFromPage = async () => {
+          const evalRes = await send('Runtime.evaluate', {
+            expression: `(function(){
+              if (typeof window.__ag_get_watched_cascade_ids === 'function') {
+                const list = window.__ag_get_watched_cascade_ids();
+                if (Array.isArray(list)) return list;
+              }
+              const out = [];
+              const add = (id) => {
+                const s = String(id || '').trim();
+                if (s.length <= 200 && !s.includes('..') && (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s) || /^rc~[a-zA-Z0-9._:-]+~[a-zA-Z0-9._~:-]+$/.test(s)) && !out.includes(s)) out.push(s);
+              };
+              if (window.__ag_watched_cascade_id) add(window.__ag_watched_cascade_id);
+              document.querySelectorAll('[data-testid="conversation-view"]').forEach((el) => {
+                add(el.getAttribute('data-cascade-id') || el.getAttribute('data-quotable-pane-cascade-id'));
+              });
+              const m = window.location.pathname.match(/\\/c\\/([^/?#]+)/i);
+              if (m) {
+                try { add(decodeURIComponent(m[1])); } catch {}
+              } else if (!document.querySelector('[data-testid="home-greeting"]')) {
+                const el = document.querySelector('[data-testid=conversation-row-sidebar][data-selected=true]');
+                if (el) add(el.getAttribute('data-cascade-id'));
+              }
+              document.querySelectorAll('[data-testid="side-question-tab-conversation"][data-cascade-id]').forEach((el) => {
+                if (!el.querySelector('[data-testid="side-question-tab-empty"]')) {
+                  add(el.getAttribute('data-cascade-id'));
+                }
+              });
+              return out;
+            })()`,
+            returnByValue: true
+          });
+          return parseCascadeIdList(evalRes?.result?.result?.value);
+        };
+
+        let metricsSyncInFlight = null;
+        let pendingMetricsSync = null;
+
+        const runSyncMetricsPass = async (force = false, { forceQuota = false, explicitIds = null } = {}) => {
+          if (isSwarmIframe || !hostConfirmed || ws.readyState !== WebSocket.OPEN) return;
           const { activeConfig } = bundleCtrl.getState();
           if (!hasAnyTelemetrySurface(activeConfig)) return;
 
-          if (activeCascadeIds.length === 0 || force) {
-            const evalRes = await send('Runtime.evaluate', {
-              expression: `(function(){
-                if (typeof window.__ag_get_watched_cascade_ids === 'function') {
-                  const list = window.__ag_get_watched_cascade_ids();
-                  if (Array.isArray(list)) return list;
-                }
-                const out = [];
-                const add = (id) => {
-                  const s = String(id || '').trim();
-                  if (s.length <= 200 && !s.includes('..') && (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s) || /^rc~[a-zA-Z0-9._:-]+~[a-zA-Z0-9._~:-]+$/.test(s)) && !out.includes(s)) out.push(s);
-                };
-                if (window.__ag_watched_cascade_id) add(window.__ag_watched_cascade_id);
-                document.querySelectorAll('[data-testid="conversation-view"]').forEach((el) => {
-                  add(el.getAttribute('data-cascade-id') || el.getAttribute('data-quotable-pane-cascade-id'));
-                });
-                const m = window.location.pathname.match(/\\/c\\/([^/?#]+)/i);
-                if (m) {
-                  try { add(decodeURIComponent(m[1])); } catch {}
-                } else if (!document.querySelector('[data-testid="home-greeting"]')) {
-                  const el = document.querySelector('[data-testid=conversation-row-sidebar][data-selected=true]');
-                  if (el) add(el.getAttribute('data-cascade-id'));
-                }
-                document.querySelectorAll('[data-testid="side-question-tab-conversation"][data-cascade-id]').forEach((el) => {
-                  if (!el.querySelector('[data-testid="side-question-tab-empty"]')) {
-                    add(el.getAttribute('data-cascade-id'));
-                  }
-                });
-                return out;
-              })()`,
-              returnByValue: true
-            });
-            const detected = parseCascadeIdList(evalRes?.result?.result?.value);
-            activeCascadeIds = detected;
-            for (const existingCid of [...pushedSessions.keys()]) {
-              if (!activeCascadeIds.includes(existingCid)) {
-                pushedSessions.delete(existingCid);
-              }
+          if (Array.isArray(explicitIds)) {
+            activeCascadeIds = explicitIds;
+          } else {
+            const detected = await queryWatchedCascadeIdsFromPage();
+            if (detected.length > 0 || activeCascadeIds.length === 0 || force) {
+              activeCascadeIds = detected;
+            } else {
+              activeCascadeIds = [];
+            }
+          }
+          for (const existingCid of [...pushedSessions.keys()]) {
+            if (!activeCascadeIds.includes(existingCid)) {
+              pushedSessions.delete(existingCid);
             }
           }
 
-          const baseQuota = await resolveCurrentQuota({ force: forceQuota });
+          const hasUnpushedSession = activeCascadeIds.some((cid) => {
+            const p = pushedSessions.get(cid);
+            return !p || !p.hash;
+          });
+          const cachedBaseQuota =
+            !forceQuota && hasUnpushedSession && quotaClient && typeof quotaClient.getCachedQuota === 'function'
+              ? quotaClient.getCachedQuota('')
+              : null;
+          let baseQuota;
+          if (cachedBaseQuota && cachedBaseQuota.source && cachedBaseQuota.source !== 'unavailable') {
+            baseQuota = cachedBaseQuota;
+            void resolveCurrentQuota({ force: false }).catch(() => {});
+          } else {
+            baseQuota = await resolveCurrentQuota({ force: forceQuota });
+          }
           if (usageAnalyticsReader && typeof usageAnalyticsReader.recordQuotaSnapshot === 'function') {
             usageAnalyticsReader.recordQuotaSnapshot(baseQuota);
           }
@@ -957,7 +984,11 @@ export function createCdpManager({
           }
 
           lastQuotaOnlySig = '';
-          for (const cid of activeCascadeIds) {
+          const snapshotIds = [...activeCascadeIds];
+          for (const cid of snapshotIds) {
+            if (pendingMetricsSync?.explicitIds && !pendingMetricsSync.explicitIds.includes(cid)) {
+              continue;
+            }
             const prev = pushedSessions.get(cid) || { hash: '', pendingActive: false, model: '' };
             let rawSig = hasSqlite() && isLocalUuid(cid) ? getDbSignature(cid, endpoint.conversationsDir) : null;
             let remoteSource = null;
@@ -971,12 +1002,27 @@ export function createCdpManager({
               }
             }
             if (!rawSig) {
+              const scopedQuota = prev.model ? quotaClient?.getCachedQuota?.(prev.model) ?? baseQuota : baseQuota;
               const lsData = typeof metricsReader.buildLsConversationMetrics === 'function'
-                ? await quotaClient?.fetchHostConversationMetrics?.(cid, { force })
+                ? await quotaClient?.fetchHostConversationMetrics?.(cid, {
+                    force: force || !prev.hash,
+                    onPartial: !prev.hash
+                      ? (partialLs) => {
+                          if (pendingMetricsSync?.explicitIds && !pendingMetricsSync.explicitIds.includes(cid)) return;
+                          const partialPayload = metricsReader.buildLsConversationMetrics(cid, partialLs, {
+                            quota: scopedQuota
+                          });
+                          if (partialPayload?.hasData) {
+                            const pModel = partialPayload.session?.model || '';
+                            if (pModel) partialPayload.quota = quotaClient?.getCachedQuota?.(pModel) ?? scopedQuota;
+                            void pushSnapshotToPage(partialPayload).catch(() => {});
+                          }
+                        }
+                      : null
+                  })
                 : null;
               const sessionKey = `${cid}@ls:${lsData?.sig ?? 'empty'}|lim:${activeConfig.manualContextLimit || 0}:${activeConfig.fallbackContextLimit || 256000}|q:${quotaSig}`;
               if (!force && !forceQuota && sessionKey === prev.hash) continue;
-              const scopedQuota = prev.model ? quotaClient?.getCachedQuota?.(prev.model) ?? baseQuota : baseQuota;
               const payload = lsData
                 ? metricsReader.buildLsConversationMetrics(cid, lsData, { quota: scopedQuota })
                 : buildQuotaOnlySnapshot(scopedQuota);
@@ -988,18 +1034,50 @@ export function createCdpManager({
               const activeModel = payload.session?.model || '';
               if (activeModel) payload.quota = quotaClient?.getCachedQuota?.(activeModel) ?? scopedQuota;
               await pushSnapshotToPage(payload);
-              pushedSessions.set(cid, { hash: sessionKey, pendingActive: Boolean(lsData?.active || (payload.status?.pendingKind && payload.status.pendingKind !== 'idle')), model: activeModel });
+              pushedSessions.set(cid, {
+                hash: lsData ? sessionKey : '',
+                pendingActive: Boolean(lsData?.active || (payload.status?.pendingKind && payload.status.pendingKind !== 'idle')),
+                model: activeModel
+              });
               continue;
             }
             const isRemote = Boolean(remoteSource?.sig && typeof remoteSource.openDb === 'function');
             const lsSig = prev.pendingActive && !isRemote ? getLsLogSig(endpoint.lsLogFile) : '';
+            const scopedQuota =
+              quotaClient && typeof quotaClient.getCachedQuota === 'function' && prev.model
+                ? quotaClient.getCachedQuota(prev.model)
+                : baseQuota;
+
+            // Fast first-frame push on conversation switch so local SQLite speed & tokens appear in <5ms
+            // without waiting on StreamAgentStateUpdates RPC.
+            const cachedHostCtx =
+              !isRemote && quotaClient && typeof quotaClient.getCachedHostContext === 'function'
+                ? quotaClient.getCachedHostContext(cid)
+                : null;
+            let fastPushedSig = '';
+            if ((force || !prev.hash) && !isRemote && !cachedHostCtx && rawSig !== 'empty') {
+              const fastPayload = metricsReader.parseConversationMetrics(cid, endpoint.conversationsDir, {
+                lsLogFile: endpoint.lsLogFile,
+                lsSig,
+                hostContext: null,
+                quota: scopedQuota
+              });
+              if (fastPayload && !fastPayload.transientError && fastPayload.hasData) {
+                const fastModel = fastPayload.session?.model || '';
+                if (fastModel && quotaClient && typeof quotaClient.getCachedQuota === 'function') {
+                  fastPayload.quota = quotaClient.getCachedQuota(fastModel);
+                }
+                fastPushedSig = fastPayload.sig || 'fast';
+                await pushSnapshotToPage(fastPayload);
+              }
+            }
 
             // Local conversations may enrich context composition with authoritative LS 8-category tokenGroups.
-            let hostContext = null;
+            let hostContext = cachedHostCtx;
             if (!isRemote && rawSig !== 'empty' && quotaClient && typeof quotaClient.fetchHostContextComposition === 'function') {
               hostContext = await quotaClient
-                .fetchHostContextComposition(cid, { sig: rawSig, force: forceQuota })
-                .catch(() => null);
+                .fetchHostContextComposition(cid, { sig: rawSig, force: forceQuota || !prev.hash })
+                .catch(() => cachedHostCtx);
             }
             const hostCtxSig = hostContext
               ? `${hostContext.usedTokens}:${hostContext.maxTokens}:${hostContext.groups.length}`
@@ -1007,12 +1085,7 @@ export function createCdpManager({
             const sessionKey = `${cid}@${rawSig}|lim:${activeConfig.manualContextLimit || 0}:${activeConfig.fallbackContextLimit || 256000}|hc:${hostCtxSig}|q:${quotaSig}${lsSig ? `|ls:${lsSig}` : ''}`;
             if (!force && !forceQuota && sessionKey === prev.hash) continue;
 
-            const scopedQuota =
-              quotaClient && typeof quotaClient.getCachedQuota === 'function' && prev.model
-                ? quotaClient.getCachedQuota(prev.model)
-                : baseQuota;
-
-            const payload = metricsReader.parseConversationMetrics(
+            let payload = metricsReader.parseConversationMetrics(
               cid,
               endpoint.conversationsDir,
               isRemote
@@ -1033,10 +1106,17 @@ export function createCdpManager({
                   }
             );
             if (!payload || payload.transientError) {
-              if (force && payload?.cachedPayload) {
-                await pushSnapshotToPage(payload.cachedPayload);
+              if (payload?.cachedPayload) {
+                if (force || !prev.hash) await pushSnapshotToPage(payload.cachedPayload);
+                continue;
               }
-              continue;
+              if (!isRemote && typeof metricsReader.buildLsConversationMetrics === 'function' && quotaClient?.fetchHostConversationMetrics) {
+                const lsFallback = await quotaClient.fetchHostConversationMetrics(cid, { force: true }).catch(() => null);
+                if (lsFallback) {
+                  payload = metricsReader.buildLsConversationMetrics(cid, lsFallback, { quota: scopedQuota });
+                }
+              }
+              if (!payload || payload.transientError) continue;
             }
 
             // Ensure activePoolKey reflects the latest resolved model from this conversation.
@@ -1051,9 +1131,41 @@ export function createCdpManager({
                 payload.status?.pendingRetrying ||
                 (payload.status?.pendingKind && payload.status.pendingKind !== 'idle')
             );
-            await pushSnapshotToPage(payload);
+            if (!fastPushedSig || payload.sig !== fastPushedSig || hostContext) {
+              await pushSnapshotToPage(payload);
+            }
             pushedSessions.set(cid, { hash: sessionKey, pendingActive: nextPendingActive, model: activeModel });
           }
+        };
+
+        const syncMetricsForSession = (force = false, opts = {}) => {
+          const forceQuota = Boolean(opts?.forceQuota);
+          const explicitIds = Array.isArray(opts?.explicitIds) ? opts.explicitIds : null;
+          if (metricsSyncInFlight) {
+            if (!pendingMetricsSync) {
+              pendingMetricsSync = { force: Boolean(force), forceQuota, explicitIds };
+            } else {
+              pendingMetricsSync.force = pendingMetricsSync.force || Boolean(force);
+              pendingMetricsSync.forceQuota = pendingMetricsSync.forceQuota || forceQuota;
+              if (explicitIds !== null) pendingMetricsSync.explicitIds = explicitIds;
+            }
+            return metricsSyncInFlight;
+          }
+          metricsSyncInFlight = (async () => {
+            let curForce = Boolean(force);
+            let curOpts = { forceQuota, explicitIds };
+            while (true) {
+              await runSyncMetricsPass(curForce, curOpts);
+              if (!pendingMetricsSync || ws.readyState !== WebSocket.OPEN) break;
+              const nextReq = pendingMetricsSync;
+              pendingMetricsSync = null;
+              curForce = nextReq.force;
+              curOpts = { forceQuota: nextReq.forceQuota, explicitIds: nextReq.explicitIds };
+            }
+          })().finally(() => {
+            metricsSyncInFlight = null;
+          });
+          return metricsSyncInFlight;
         };
 
         const checkAndInject = async () => {
@@ -1215,17 +1327,16 @@ export function createCdpManager({
             }
             if (msg.method === 'Runtime.bindingCalled' && msg.params?.name === '__agRequestMetrics') {
               const nextIds = parseCascadeIdList(msg.params.payload);
-              activeCascadeIds = nextIds;
               for (const existingCid of [...pushedSessions.keys()]) {
-                if (!activeCascadeIds.includes(existingCid)) {
+                if (!nextIds.includes(existingCid)) {
                   pushedSessions.delete(existingCid);
                 }
               }
-              for (const cid of activeCascadeIds) {
+              for (const cid of nextIds) {
                 const prev = pushedSessions.get(cid);
                 if (prev) pushedSessions.set(cid, { hash: '', pendingActive: prev.pendingActive, model: prev.model });
               }
-              syncMetricsForSession(true);
+              void syncMetricsForSession(true, { explicitIds: nextIds });
               return;
             }
             if (msg.method === 'Runtime.bindingCalled' && msg.params?.name === '__agRequestQuotaRefresh') {

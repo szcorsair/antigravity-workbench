@@ -501,6 +501,9 @@
               typeof v.registry.peek === 'function'
             ) {
               cachedTrajectoryRegistry = v.registry;
+              if (typeof window !== 'undefined' && !window.__ag_trajectories_registry) {
+                window.__ag_trajectories_registry = v.registry;
+              }
             }
           };
           let f = seed[fk];
