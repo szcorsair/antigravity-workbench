@@ -192,9 +192,9 @@ function renderTail(scripts, binding) {
   const tail = fs.readFileSync(new URL('../core/runtime/90-tail.js', import.meta.url), 'utf8');
   const page = vm.createContext({
     __AG_BOOT_PAYLOAD__: { extensions: scripts },
-    PATCH_VERSION: 'test', DEFAULT_PRESET: '', MODULES: {}, THEME_VARS: {},
+    PATCH_VERSION: 'test', MODULES: {},
     IS_SWARM_PLUGIN_FRAME: false, document: { body: {}, documentElement: { removeAttribute() {} } }, __ag_cleanup_fns: [],
-    restoreAllTranslations() {}, ensureStylesAtEndOfHead() {}
+    syncThemePreset() {}, ensureStylesAtEndOfHead() {}
   });
   page.window = page;
   if (binding) page.__agExtCall = binding;

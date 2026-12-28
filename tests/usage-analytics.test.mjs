@@ -5,6 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
+import { Readable } from 'node:stream';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -467,23 +468,20 @@ test('computeRoutingAnalysis detects suspect lightweight cluster, daily drift, a
   assert.equal(trRes.transitions.unexplainedDowngrades, 1);
 });
 
-test('createCdpManager handles __agRequestUsageAnalytics via resolveCurrentQuota and replies with merged quota', async () => {
+test('createCdpManager handles __agRequestUsageAnalytics via resolveCurrentQuota and replies with merged quota', async (t) => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-ua-cdp-test-'));
   const portFile = path.join(tmpDir, 'DevToolsActivePort');
   let targetList = [];
 
-  const server = http.createServer((req, res) => {
-    if (req.url === '/json/list') {
-      res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify(targetList));
-      return;
-    }
-    res.writeHead(404);
-    res.end();
+  const port = 12345;
+  t.mock.method(http, 'get', (options, respond) => {
+    assert.equal(options.host, '127.0.0.1');
+    assert.equal(options.port, port);
+    assert.equal(options.path, '/json/list');
+    const stream = Readable.from([JSON.stringify(targetList)]);
+    respond(stream);
+    return stream;
   });
-
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const { port } = server.address();
   fs.writeFileSync(portFile, `${port}\n/devtools/browser/test\n`, 'utf8');
 
   const socketsByUrl = new Map();
@@ -659,8 +657,6 @@ test('createCdpManager handles __agRequestUsageAnalytics via resolveCurrentQuota
   } finally {
     if (manager) manager.closeAll();
     globalThis.WebSocket = OrigWebSocket;
-    server.closeAllConnections?.();
-    await new Promise((resolve) => server.close(resolve));
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

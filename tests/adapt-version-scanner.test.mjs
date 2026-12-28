@@ -177,7 +177,6 @@ test('compareSnapshots reports P0 broken deps, P1 official overlap radar, P2 API
   assert.deepEqual(diff.broken.sqliteTables, []);
 
   const hitIds = diff.featureRadar.map((h) => h.id);
-  assert.ok(hitIds.includes('i18n'));
   assert.ok(hitIds.includes('projectOrganizer'));
   assert.ok(hitIds.includes('usageAnalytics'));
 
@@ -193,6 +192,25 @@ test('compareSnapshots reports P0 broken deps, P1 official overlap radar, P2 API
   assert.ok(md.includes('P1 · 官方新功能重叠雷达'));
   assert.ok(md.includes('P2 · 官方底层接口 / 语义锚点变化'));
   assert.ok(md.includes('Project Categories'));
+
+  for (const liveUiLanguage of ['zh-CN', 'en-US', null]) {
+    const snapshot = {
+      ...curr,
+      renderer: {
+        ...curr.renderer,
+        liveUiLanguage,
+        signals: { ...curr.renderer.signals, i18nCatalog: { enCount: 12, zhCnTranslatedCount: 12 } }
+      }
+    };
+    const retired = compareSnapshots(prev, snapshot, scanRepoDependencies());
+    assert.equal(retired.i18nRetired, true);
+    assert.deepEqual(retired.uncoveredUiStrings, []);
+    assert.ok(!retired.featureRadar.some(hit => ['theme', 'i18n'].includes(hit.id)));
+    const report = formatMarkdownReport(snapshot, retired, null);
+    assert.match(report, /自研汉化已退场/);
+    assert.equal(report.includes('官方中文界面已激活'), liveUiLanguage === 'zh-CN');
+    assert.doesNotMatch(report, /评估自研汉化退场|暂保留自研汉化|候选英文文案/);
+  }
 });
 
 test('extractAntigravityAppChangelog slices only Antigravity App entries', () => {
@@ -213,9 +231,9 @@ test('extractAntigravityAppChangelog slices only Antigravity App entries', () =>
   assert.ok(entries[1].includes('2.40.0'));
 });
 
-test('scanRepoDependencies excludes repo-defined CSS variables like --sidebar-border', () => {
+test('scanRepoDependencies tracks native sidebar tokens after palette retirement', () => {
   const deps = scanRepoDependencies();
-  assert.equal(Object.prototype.hasOwnProperty.call(deps.cssVars, '--sidebar-border'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(deps.cssVars, '--sidebar-border'), true);
   assert.equal(Object.prototype.hasOwnProperty.call(deps.testIds, 'home-splash-content'), false);
   assert.equal(Object.prototype.hasOwnProperty.call(deps.testIds, 'project-branch-picker'), false);
 });

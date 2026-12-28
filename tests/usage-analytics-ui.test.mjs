@@ -460,7 +460,8 @@ test('69-usage-analytics mounts in Settings modal, renders quota strip & routing
   };
 
   const requests = [];
-  const code = ['00-head.js', '69-usage-analytics.js', '90-tail.js']
+  fakeDoc.documentElement.lang = 'zh-CN';
+  const code = ['00-head.js', '20-theme-sync.js', '69-usage-analytics.js', '90-tail.js']
     .map((f) => fs.readFileSync(path.join(ROOT_DIR, 'core', 'runtime', f), 'utf8'))
     .join('\n');
 
@@ -502,10 +503,9 @@ test('69-usage-analytics mounts in Settings modal, renders quota strip & routing
       cssText: '',
       customCss: '',
       themeVars: {},
-      i18nDict: {},
-      modules: { theme: false, i18n: true, metrics: false, usageAnalytics: true, promptSuggestions: false },
+      modules: { metrics: false, usageAnalytics: true, promptSuggestions: false },
       selectors: {},
-      userConfig: { modules: { i18n: true, usageAnalytics: true }, sshHosts: [] },
+      userConfig: { modules: { usageAnalytics: true }, sshHosts: [] },
       customJs: ''
     }
   };
@@ -626,9 +626,13 @@ test('69-usage-analytics mounts in Settings modal, renders quota strip & routing
   for (const fn of sandbox.__ag_cleanup_fns.splice(0)) fn();
   assert.equal(fakeDoc.getElementById('ag-analytics-pane'), null);
   assert.equal(sandbox.__ag_analytics_tab_open, true, 'Cleanup during hot-reload must keep __ag_analytics_tab_open');
+  fakeDoc.documentElement.lang = 'en-US';
   vm.runInContext(code, sandbox);
+  assert.match(fakeDoc.getElementById('ag-analytics-nav-btn').innerHTML, /Usage &amp; Analytics/);
   await new Promise((resolve) => setTimeout(resolve, 10));
   assert.equal(dialog.getAttribute('data-ag-analytics-open'), '1', 'Re-mount must restore active Analytics tab');
+
+  assert.match(fakeDoc.getElementById('ag-analytics-pane').innerHTML, /Personal weekly cycle ledger/);
 
   // Clicking another Settings sidebar tab clears open state
   nativeBtn.click();

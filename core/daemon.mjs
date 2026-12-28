@@ -263,7 +263,7 @@ export async function startDaemon() {
 
   const { activeConfig, cachedPatchVersion } = bundleCtrl.getState();
   console.log(
-    `[Antigravity Codex Daemon] Started (${cachedPatchVersion}) | preset=${activeConfig.preset} | channel=${activeConfig.channel} | sqlite=${Boolean(DatabaseSync)} | safeMode=${cliOpts.safeMode}`
+    `[Antigravity Codex Daemon] Started (${cachedPatchVersion}) | channel=${activeConfig.channel} | sqlite=${Boolean(DatabaseSync)} | safeMode=${cliOpts.safeMode}`
   );
 
   if (activeConfig.enabled && extensionHost) {

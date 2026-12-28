@@ -67,7 +67,7 @@ export function buildWindowsTaskXml({
   command = 'wscript.exe',
   argumentsStr = '',
   workingDirectory = '',
-  description = 'Antigravity Workbench Theme, Localization & Telemetry Daemon'
+  description = 'Antigravity Workbench Enhancements & Telemetry Daemon'
 } = {}) {
   const workDirXml = workingDirectory
     ? `\r\n      <WorkingDirectory>${escapeXml(workingDirectory)}</WorkingDirectory>`
@@ -336,7 +336,7 @@ export function registerSystemService(targetDir, wrapperDaemon) {
     const serviceFile = path.join(systemdDir, SERVICE_IDS.linuxUnit);
     const escSystemd = (s) => String(s).replace(/(["\\])/g, '\\$1');
     const unitContent = `[Unit]
-Description=Antigravity Workbench Theme, Localization & Telemetry Daemon
+Description=Antigravity Workbench Enhancements & Telemetry Daemon
 After=default.target
 
 [Service]

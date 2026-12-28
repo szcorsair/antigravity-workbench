@@ -1,22 +1,16 @@
 /**
- * tests/unified-snapshot.test.mjs — End-to-End SQLite -> UnifiedTelemetrySnapshot & Sidecar i18n Bundle Tests
+ * tests/unified-snapshot.test.mjs — End-to-End SQLite -> UnifiedTelemetrySnapshot Tests
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import vm from 'node:vm';
-import { fileURLToPath } from 'node:url';
 
 const { DatabaseSync } = await import('node:sqlite');
 const { createMetricsReader } = await import('../core/daemon/sqlite-metrics.mjs');
 const { buildComposition } = await import('../core/daemon/telemetry-renderer.mjs');
-const { buildSidecarI18nScript } = await import('../core/daemon/paths.mjs');
 const { parseHostContextUsage } = await import('../core/daemon/quota-client.mjs');
-
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const ROOT_DIR = path.resolve(__dirname, '..');
 
 function encodeVarint(num) {
   const bytes = [];
@@ -231,134 +225,6 @@ test('createMetricsReader produces complete UnifiedTelemetrySnapshot with stepBu
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-});
-
-test('buildSidecarI18nScript translates sub-frame DOM, sets __ag_i18n_patch_version, and restores cleanly when disabled', () => {
-  const engineSrc = fs.readFileSync(path.join(ROOT_DIR, 'core', 'runtime', '60-i18n-engine.js'), 'utf8');
-
-  const textNode = { nodeType: 3, nodeValue: 'Settings', parentElement: null };
-  const btnEl = {
-    nodeType: 1,
-    tagName: 'BUTTON',
-    isConnected: true,
-    attributes: new Map([['title', 'Settings']]),
-    textContent: 'Settings',
-    matches: () => false,
-    closest: () => null,
-    getAttribute(k) { return this.attributes.has(k) ? this.attributes.get(k) : null; },
-    setAttribute(k, v) { this.attributes.set(k, String(v)); },
-    hasAttribute(k) { return this.attributes.has(k); },
-    removeAttribute(k) { this.attributes.delete(k); },
-    querySelectorAll: () => []
-  };
-  textNode.parentElement = btnEl;
-
-  const nodes = [btnEl, textNode];
-  let treeWalkerCalls = 0;
-  const fakeDoc = {
-    body: {
-      nodeType: 1,
-      tagName: 'BODY',
-      isConnected: true,
-      matches: () => false,
-      closest: () => null,
-      querySelectorAll: () => [btnEl]
-    },
-    createTreeWalker(_root, whatToShow, filter) {
-      treeWalkerCalls += 1;
-      const list = whatToShow === 4 ? [textNode] : nodes;
-      let idx = -1;
-      return {
-        currentNode: null,
-        nextNode() {
-          while (++idx < list.length) {
-            const node = list[idx];
-            const accepted = filter?.acceptNode ? filter.acceptNode(node) : 1;
-            if (accepted === 1) {
-              this.currentNode = node;
-              return true;
-            }
-          }
-          return false;
-        }
-      };
-    }
-  };
-
-  const sandbox = {
-    document: fakeDoc,
-    location: { protocol: 'plugin:', hostname: 'custom-sidecar--panel-57126', href: 'plugin://custom-sidecar--panel-57126/' },
-    Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 },
-    NodeFilter: { SHOW_ELEMENT: 1, SHOW_TEXT: 4, FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3 },
-    MutationObserver: class { observe() {} disconnect() {} },
-    requestAnimationFrame: (fn) => { fn(); return 1; },
-    cancelAnimationFrame() {},
-    setTimeout: (fn) => { fn(); return 1; },
-    clearTimeout() {},
-    addEventListener() {},
-    removeEventListener() {}
-  };
-  sandbox.window = sandbox;
-  sandbox.top = {}; // Simulate non-Swarm child iframe (window.top !== window)!
-  vm.createContext(sandbox);
-
-  const enableScript = buildSidecarI18nScript(engineSrc, {
-    version: '1.4.0-test',
-    enabled: true,
-    i18nDict: { Settings: '设置' },
-    modules: { i18n: true },
-    selectors: {}
-  });
-  vm.runInContext(enableScript, sandbox);
-  assert.equal(sandbox.__ag_i18n_patch_version, '1.4.0-test');
-  assert.equal(treeWalkerCalls, 1, 'buildSidecarI18nScript must scan document.body once instead of double-scanning');
-  assert.equal(textNode.nodeValue, '设置');
-  assert.equal(btnEl.getAttribute('title'), '设置');
-
-  // Verify deferred DOMContentLoaded mount when document.body is initially null (new-doc script)
-  let dclHandler = null;
-  const deferredDoc = {
-    body: null,
-    createTreeWalker: fakeDoc.createTreeWalker
-  };
-  const deferredSandbox = {
-    document: deferredDoc,
-    location: sandbox.location,
-    Node: sandbox.Node,
-    NodeFilter: sandbox.NodeFilter,
-    MutationObserver: sandbox.MutationObserver,
-    requestAnimationFrame: sandbox.requestAnimationFrame,
-    cancelAnimationFrame: sandbox.cancelAnimationFrame,
-    setTimeout: sandbox.setTimeout,
-    clearTimeout: sandbox.clearTimeout,
-    addEventListener(type, fn) { if (type === 'DOMContentLoaded') dclHandler = fn; },
-    removeEventListener() {}
-  };
-  deferredSandbox.window = deferredSandbox;
-  deferredSandbox.top = {};
-  vm.createContext(deferredSandbox);
-  vm.runInContext(enableScript, deferredSandbox);
-  assert.equal(
-    deferredSandbox.__ag_i18n_patch_version,
-    undefined,
-    'must not set __ag_i18n_patch_version before document.body is ready'
-  );
-  assert.equal(typeof dclHandler, 'function');
-  deferredDoc.body = fakeDoc.body;
-  dclHandler();
-  assert.equal(deferredSandbox.__ag_i18n_patch_version, '1.4.0-test');
-
-  const disableScript = buildSidecarI18nScript(engineSrc, {
-    version: '1.4.0-test',
-    enabled: true,
-    i18nDict: {},
-    modules: { i18n: false },
-    selectors: {}
-  });
-  vm.runInContext(disableScript, sandbox);
-  assert.equal(sandbox.__ag_i18n_patch_version, '1.4.0-test-off');
-  assert.equal(textNode.nodeValue, 'Settings');
-  assert.equal(btnEl.getAttribute('title'), 'Settings');
 });
 
 test('createMetricsReader retains pendingKind=tool when an active background tool step precedes a DONE interim PLANNER_RESPONSE in the same turn', () => {

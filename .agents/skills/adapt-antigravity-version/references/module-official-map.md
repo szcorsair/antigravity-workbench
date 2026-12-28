@@ -4,8 +4,6 @@
 
 | 模块键 | 对应核心文件 | 自研初衷（官方缺失点） | 官方原生替代信号（命中即评估退场/让路） | 冲突与优化重点 |
 | :--- | :--- | :--- | :--- | :--- |
-| `i18n` | `core/i18n.json`, `core/runtime/60-i18n-engine.js` | 官方客户端默认纯英文界面 | 官方设置出现显示语言/UI Locale 切换、官方内置中文包（`zh-CN` UI 字符串） | 若官方上线完整中文 UI：整块评估退场或降级为“仅补官方未译残缺词条”；若未上线：补增量词条并防误译用户内容与模型名 |
-| `theme` | `core/runtime/20-theme-sync.js`, `core/styles/00-base.css`, `10-light-codex.css`, `20-dark-codex.css` | 统一 Codex 浅/深色配色、字号与对比度 | 官方 Appearance / 插件主题系统支持同等纯白/暗灰主题或自定义主题包 | 优先消费官方原生 CSS 变量（`--background`, `--shell-canvas` 等）；严防覆盖官方录音红标、禁用按钮、browser-hole 三层穿透区域 |
 | `projectOrganizer` | `core/runtime/68-project-organizer.js`, `core/styles/42-project-organizer.css` | 官方侧边栏缺少项目分类树、休眠折叠、长按排序与部分快捷菜单 | 官方侧边栏上线项目分组/文件夹分类、隐藏/休眠、拖拽排序、原生会话右键菜单补全 | 若官方补齐部分菜单项或状态角标，优先复用/对齐原生菜单动作而非重复造轮子；若官方上线完整分类树，整块评估退场或只留差集 |
 | `usageAnalytics` | `core/runtime/69-usage-analytics.js`, `core/daemon/usage-analytics.mjs` | 官方缺少跨会话用量看板、周账本与路由归因统计 | 官方设置/顶栏上线完整 Usage Dashboard、历史消耗明细或导出接口 | 若官方已有 `model-selector-view-usage` 等入口并扩充为完整看板，评估退场或缩减为官方未提供的维度；若 SQLite 新增聚合字段，优先替换手算逻辑 |
 | `metrics` / `topbarCapsules` / `bottomStatusBar` / `turnMetrics` | `core/runtime/30-antigravity-probe.js`, `40-status-machine.js`, `50-telemetry-ui.js`, `core/daemon/sqlite-metrics.mjs`, `protobuf.mjs`, `quota-client.mjs` | 官方缺少常驻顶栏配额/速率胶囊、底栏 4 段上下文条与每轮耗时/Token 徽章 | 官方常驻展示上下文百分比（如 `context-usage-indicator` 升级）、常驻配额/速率、每轮统计或完整状态提示 | 检查分屏（split-pane）、公告条占位与官方 `context-usage-indicator` 是否重叠；优先用官方新增 `data-cascade-id` 等稳定锚点绑定当前会话 |
@@ -18,3 +16,5 @@
 ### 已按官方优先退场的历史模块
 
 - **`zoomShortcuts`（跨平台缩放快捷键补丁）**：已在 Antigravity `2.40.1` 核查确认由官方 `dist/hubZoom.js`、`dist/menu.js`（`CmdOrCtrl+0/+/-/=`）与 `dist/wcvZOrderController.js` 原生全套接管，本仓已拆除。
+- **`i18n`（中文界面汉化）** 已由 Antigravity `2.43.1` 原生 `zh-CN` 接管。增强面板跟随官方界面语言。
+- **`theme`（Codex 昼夜配色）** 已由 Antigravity `2.43.1` 官方主题及 `/theme` 预设接管。基础包仅保留搜索框单焦点环、深浅色识别与 Swarm 模式同步。

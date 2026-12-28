@@ -60,7 +60,7 @@
 }
 
 /* Dark mode — Deep Slate + Codex Blue primary with soft accents */
-:is(html[data-ag-theme-mode="dark"] body, html.dark body, body.dark, body.theme-dark, body.ag-codex-dark, body[data-agy-theme].dark) :is(#ag-analytics-nav-btn, #ag-analytics-pane) {
+:is(html[data-ag-theme-mode="dark"] body, html.dark body, body.dark, body.theme-dark, body[data-agy-theme].dark) :is(#ag-analytics-nav-btn, #ag-analytics-pane) {
   --ag-ua-canvas: #131519;
   --ag-ua-card: #191c22;
   --ag-ua-sub: #21252e;

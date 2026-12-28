@@ -2077,7 +2077,7 @@
       nav.id = 'ag-analytics-nav-btn';
       nav.setAttribute('data-testid', 'settings-nav-item-UsageAnalytics');
       nav.innerHTML = '<svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2 13h12M4 10V7m4 3V3m4 7V5"/></svg><span>' +
-        (MODULES.i18n ? '用量与分析' : 'Usage &amp; Analytics') + '</span>';
+        (isOfficialChineseUi() ? '用量与分析' : 'Usage &amp; Analytics') + '</span>';
       group.insertBefore(nav, wrap?.nextSibling || null);
       root = document.createElement('div');
       root.id = 'ag-analytics-pane';
@@ -2091,7 +2091,7 @@
             .filter(host => host && !host.startsWith('-') && /^[a-zA-Z0-9_@][a-zA-Z0-9._:@-]{0,127}$/.test(host))
         )
       );
-      pane = createUsageAnalyticsPane({ root, request, isZhUi: () => Boolean(MODULES.i18n), openChat, sshHosts });
+      pane = createUsageAnalyticsPane({ root, request, isZhUi: isOfficialChineseUi, openChat, sshHosts });
       sidebar.addEventListener('click', deactivate, true);
       sidebar.addEventListener('keydown', deactivateOnSearch, true);
       nav.addEventListener('click', activate);

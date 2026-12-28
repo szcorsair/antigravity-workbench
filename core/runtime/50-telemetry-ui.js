@@ -76,7 +76,7 @@
   }
 
   function telIsZhUi() {
-    return MODULES.i18n !== false;
+    return isOfficialChineseUi();
   }
 
   function telNormalizeLayout(val) {

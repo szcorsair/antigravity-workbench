@@ -847,7 +847,7 @@ class MockElement {
   }
 }
 
-function createPromptSuggestionsHarness({ modules = {}, historyObj = null } = {}) {
+function createPromptSuggestionsHarness({ lang = 'zh-CN', historyObj = null } = {}) {
   const part70Src = fs.readFileSync(
     path.join(ROOT_DIR, 'core', 'runtime', '70-prompt-suggestions.js'),
     'utf8'
@@ -1068,12 +1068,15 @@ function createPromptSuggestionsHarness({ modules = {}, historyObj = null } = {}
     },
     IS_SWARM_PLUGIN_FRAME: false,
     ENABLED: true,
-    MODULES: Object.assign({ promptSuggestions: true, i18n: true }, modules),
+    MODULES: { promptSuggestions: true },
     console
   };
 
+  const head = fs.readFileSync(path.join(ROOT_DIR, 'core/runtime/00-head.js'), 'utf8');
+  const languageHelper = head.match(/function isOfficialChineseUi\(\) \{[\s\S]*?\n  \}/)[0];
+  sandbox.window.chrome = { i18n: { getUILanguage: () => lang } };
   vm.createContext(sandbox);
-  vm.runInContext(`${part70Src}\nmountPromptSuggestions();`, sandbox, {
+  vm.runInContext(`${languageHelper}\n${part70Src}\nmountPromptSuggestions();`, sandbox, {
     filename: '70-prompt-suggestions.js'
   });
 
@@ -2071,9 +2074,8 @@ test('16-F frontend: subagent-tab-composer is isolated as subagent pane and neve
   for (const fn of h.window.__ag_cleanup_fns) fn();
 });
 
-test('bilingual kbd.title switches between Chinese and English based on MODULES.i18n', () => {
-  // Chinese when MODULES.i18n is true
-  const hZh = createPromptSuggestionsHarness({ modules: { i18n: true } });
+test('bilingual kbd.title switches between Chinese and English based on official UI language', () => {
+  const hZh = createPromptSuggestionsHarness({ lang: 'zh_CN' });
   const paneZh = hZh.makePane({
     cascadeId: 'conv-i18n-zh',
     userText: '你好',
@@ -2087,8 +2089,7 @@ test('bilingual kbd.title switches between Chinese and English based on MODULES.
   assert.equal(kbdZh.title, '按 Tab 或 → 填入预测输入');
   for (const fn of hZh.window.__ag_cleanup_fns) fn();
 
-  // English when MODULES.i18n is false
-  const hEn = createPromptSuggestionsHarness({ modules: { i18n: false } });
+  const hEn = createPromptSuggestionsHarness({ lang: 'en' });
   const paneEn = hEn.makePane({
     cascadeId: 'conv-i18n-en',
     userText: 'hello',

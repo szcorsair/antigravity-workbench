@@ -26,18 +26,6 @@ const CHANGELOG_URL = 'https://antigravity.google/docs/changelog.md';
  */
 export const FEATURE_RADAR_DOMAINS = Object.freeze([
   {
-    id: 'i18n',
-    label: '中文界面汉化 (i18n)',
-    modules: ['i18n'],
-    pattern: /\b(i18n|l10n|locale|locales|translation|translate|language[-_]?pack|display[-_]?language|ui[-_]?language|zh[-_]?cn)\b/i
-  },
-  {
-    id: 'theme',
-    label: 'Codex 亮/暗主题与外观 (theme)',
-    modules: ['theme'],
-    pattern: /(theme|appearance|wallpaper|color[-_]?scheme|dark[-_]?mode|light[-_]?mode|shell[-_]?canvas)/i
-  },
-  {
     id: 'projectOrganizer',
     label: '侧边栏项目分类/休眠/排序/菜单 (projectOrganizer)',
     modules: ['projectOrganizer'],
@@ -449,7 +437,10 @@ async function collectLiveRendererAssets(portFile) {
               id: 1,
               method: 'Runtime.evaluate',
               params: {
-                expression: `(window.chrome && window.chrome.i18n && window.chrome.i18n.getUILanguage ? window.chrome.i18n.getUILanguage() : document.documentElement.lang) || ''`,
+                expression: `(() => {
+                  const languages = [window.chrome?.i18n?.getUILanguage?.(), document.documentElement?.lang];
+                  return languages.find(lang => /^zh(?:-|_|$)/i.test(lang)) || languages.find(Boolean) || '';
+                })()`,
                 returnByValue: true
               }
             })
@@ -618,12 +609,12 @@ export function scanRepoDependencies(repoRoot = DEFAULT_REPO_ROOT) {
     }
   }
 
-  // Exclude CSS variables defined by our own theme stylesheets (e.g. --sidebar-border)
+  // Exclude variables defined by our own stylesheets.
   for (const ownVar of repoDefinedCssVars) {
     cssVars.delete(ownVar);
   }
 
-  let i18nKeys = new Set();
+  let i18nKeys = null;
   const i18nPath = path.join(repoRoot, 'core', 'i18n.json');
   if (fs.existsSync(i18nPath)) {
     i18nKeys = new Set(Object.keys(JSON.parse(fs.readFileSync(i18nPath, 'utf8'))));
@@ -637,7 +628,7 @@ export function scanRepoDependencies(repoRoot = DEFAULT_REPO_ROOT) {
     cssVars: toObj(cssVars),
     windowApis: toObj(windowApis),
     sqliteTables: toObj(sqliteTables),
-    i18nCount: i18nKeys.size,
+    i18nCount: i18nKeys?.size ?? 0,
     i18nKeys
   };
 }
@@ -805,13 +796,13 @@ export function compareSnapshots(prev, curr, repoDeps) {
   const featureRadar = matchFeatureRadar(radarSource);
 
   // P3: Uncovered UI strings (incremental when baseline exists; otherwise full audit count + list)
-  const i18nKeys = repoDeps.i18nKeys || new Set();
+  const { i18nKeys } = repoDeps;
   const candidateStrings = rendererDiff.comparedWithBaseline
     ? rendererDiff.uiStrings.added
     : curr.renderer?.ok
       ? curr.renderer.signals.uiStrings
       : [];
-  const uncoveredUiStrings = candidateStrings.filter((s) => !i18nKeys.has(s));
+  const uncoveredUiStrings = i18nKeys ? candidateStrings.filter((s) => !i18nKeys.has(s)) : [];
 
   return {
     hasBaseline,
@@ -822,6 +813,7 @@ export function compareSnapshots(prev, curr, repoDeps) {
     electronDiff,
     rendererDiff,
     sqliteDiff,
+    i18nRetired: !i18nKeys,
     uncoveredUiStrings
   };
 }
@@ -886,8 +878,12 @@ export function formatMarkdownReport(curr, diff, changelog) {
   if (!diff.hasBaseline) {
     lines.push('> 提示：当前尚无历史基线，以下为当前版本全量命中清单（用于建立基线对照）；下次升级将仅列出增量新增项。');
   }
-  if (i18nCat && i18nCat.zhCnTranslatedCount > 0) {
-    const langActive = typeof curr.renderer?.liveUiLanguage === 'string' && /^zh\b/i.test(curr.renderer.liveUiLanguage);
+  const lang = curr.renderer?.liveUiLanguage;
+  const langActive = /^zh(?:-|_|$)/i.test(lang);
+  if (diff.i18nRetired) {
+    const state = langActive ? '官方中文界面已激活（' + lang + '）' : lang ? '当前界面语言为 ' + lang : '未采集当前界面语言';
+    lines.push('- 自研汉化已退场，使用官方原生 zh-CN。' + state + '。');
+  } else if (i18nCat && i18nCat.zhCnTranslatedCount > 0) {
     lines.push(
       langActive
         ? `- **官方中文界面状态**：已检测到 \`/i18n/zh-CN.json\`（已译 ${i18nCat.zhCnTranslatedCount}/${i18nCat.enCount} 条），且实机已激活 \`${curr.renderer.liveUiLanguage}\` —— 请立即按“官方优先”原则评估自研汉化退场或降级补缺！`
@@ -955,22 +951,24 @@ export function formatMarkdownReport(curr, diff, changelog) {
   lines.push('');
 
   // P3
-  lines.push('## P3 · 模型标识与未覆盖英文 UI 文案');
+  lines.push(diff.i18nRetired ? '## P3 · 模型标识' : '## P3 · 模型标识与未覆盖英文 UI 文案');
   if (diff.rendererDiff.comparedWithBaseline) {
     lines.push(`- 模型标识变化: +${fmtList(diff.rendererDiff.modelIds.added, 25)} / -${fmtList(diff.rendererDiff.modelIds.removed, 25)}`);
   }
-  const strTitle = diff.rendererDiff.comparedWithBaseline
-    ? `本次新增且未在 \`core/i18n.json\` 覆盖的候选英文文案 (${diff.uncoveredUiStrings.length})`
-    : `当前版本未在 \`core/i18n.json\` 覆盖的候选英文文案 (${diff.uncoveredUiStrings.length})`;
-  lines.push(`- ${strTitle}:`);
-  if (!diff.uncoveredUiStrings.length) {
-    lines.push('  - _无_');
-  } else {
-    for (const s of diff.uncoveredUiStrings.slice(0, 80)) {
-      lines.push(`  - ${JSON.stringify(s)}`);
-    }
-    if (diff.uncoveredUiStrings.length > 80) {
-      lines.push(`  - ... 其余 ${diff.uncoveredUiStrings.length - 80} 条请查看保存的完整报告文件或使用 \`--json\``);
+  if (!diff.i18nRetired) {
+    const strTitle = diff.rendererDiff.comparedWithBaseline
+      ? `本次新增且未在 \`core/i18n.json\` 覆盖的候选英文文案 (${diff.uncoveredUiStrings.length})`
+      : `当前版本未在 \`core/i18n.json\` 覆盖的候选英文文案 (${diff.uncoveredUiStrings.length})`;
+    lines.push(`- ${strTitle}:`);
+    if (!diff.uncoveredUiStrings.length) {
+      lines.push('  - _无_');
+    } else {
+      for (const s of diff.uncoveredUiStrings.slice(0, 80)) {
+        lines.push(`  - ${JSON.stringify(s)}`);
+      }
+      if (diff.uncoveredUiStrings.length > 80) {
+        lines.push(`  - ... 其余 ${diff.uncoveredUiStrings.length - 80} 条请查看保存的完整报告文件或使用 \`--json\``);
+      }
     }
   }
   lines.push('');

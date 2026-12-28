@@ -37,9 +37,9 @@
   --ag-po-hover: rgba(0, 0, 0, 0.055);
   --ag-po-selected: var(--sidebar-secondary, #efefef);
   --ag-po-border: var(--sidebar-border, rgba(0, 0, 0, 0.08));
-  --ag-po-fg: var(--ag-sidebar-header-title-fg, #171717);
-  --ag-po-fg-row: var(--ag-sidebar-row-fg, #262626);
-  --ag-po-fg-muted: var(--ag-sidebar-muted-fg, #6b7280);
+  --ag-po-fg: var(--foreground, #171717);
+  --ag-po-fg-row: var(--secondary-foreground, #262626);
+  --ag-po-fg-muted: var(--muted-foreground, #6b7280);
   --ag-po-cat-bg: rgba(0, 0, 0, 0.042);
   --ag-po-cat-bg-hover: rgba(0, 0, 0, 0.075);
   --ag-po-cat-border: rgba(0, 0, 0, 0.055);
@@ -108,9 +108,9 @@ body.dark #ag-po-drop-line {
   --ag-po-hover: rgba(255, 255, 255, 0.07);
   --ag-po-selected: var(--sidebar-secondary, #353535);
   --ag-po-border: var(--sidebar-border, rgba(255, 255, 255, 0.09));
-  --ag-po-fg: var(--ag-sidebar-header-title-fg, #eaeaea);
-  --ag-po-fg-row: var(--ag-sidebar-row-fg, #d4d4d4);
-  --ag-po-fg-muted: var(--ag-sidebar-muted-fg, #9a9a9a);
+  --ag-po-fg: var(--foreground, #eaeaea);
+  --ag-po-fg-row: var(--secondary-foreground, #d4d4d4);
+  --ag-po-fg-muted: var(--muted-foreground, #9a9a9a);
   --ag-po-cat-bg: rgba(255, 255, 255, 0.062);
   --ag-po-cat-bg-hover: rgba(255, 255, 255, 0.105);
   --ag-po-cat-border: rgba(255, 255, 255, 0.075);

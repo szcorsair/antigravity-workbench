@@ -110,16 +110,14 @@ test('deriveEffortFromModelId maps model ID suffixes to valid agy --effort flags
 test('sanitizeConfigPatch validates whitelisted fields and preserves untouched config keys', () => {
   const baseCfg = {
     enabled: true,
-    preset: 'codex-pure-white',
+    channel: 'stable',
     telemetryLayout: 'compact',
     telemetrySpeedView: 'waveform',
     telemetryQuotaDisplay: 'both',
     promptSuggestionModel: 'gemini-3.8-flash-low',
     sshHosts: ['existing-node'],
-    themeVars: { '--ag-chat-font-size': '14px' },
     modules: {
-      theme: true,
-      i18n: true,
+      projectOrganizer: true,
       metrics: true,
       topbarCapsules: true,
       bottomStatusBar: true,
@@ -143,13 +141,14 @@ test('sanitizeConfigPatch validates whitelisted fields and preserves untouched c
       usageAnalytics: false,
       promptSuggestions: true,
       sshRemote: true,
-      theme: 0,
+      theme: true,
+      i18n: true,
+      projectOrganizer: 0,
       injectedUnknownModule: true
     }
   });
 
-  assert.equal(next.preset, 'codex-pure-white');
-  assert.deepEqual(next.themeVars, { '--ag-chat-font-size': '14px' });
+  assert.equal(next.channel, 'stable');
   assert.equal(next.telemetryLayout, 'detailed');
   assert.equal(next.telemetrySpeedView, 'cat');
   assert.equal(next.telemetryQuotaDisplay, 'compact');
@@ -161,7 +160,9 @@ test('sanitizeConfigPatch validates whitelisted fields and preserves untouched c
   assert.equal(next.modules.usageAnalytics, false);
   assert.equal(next.modules.promptSuggestions, true);
   assert.equal(next.modules.sshRemote, true);
-  assert.equal(next.modules.theme, true, 'non-boolean module values should be ignored');
+  assert.equal(next.modules.theme, undefined);
+  assert.equal(next.modules.i18n, undefined);
+  assert.equal(next.modules.projectOrganizer, true, 'non-boolean module values should be ignored');
   assert.equal(next.modules.injectedUnknownModule, undefined);
 
   const rejected = sanitizeConfigPatch(next, {
@@ -422,13 +423,10 @@ test('75-settings-ui renders split telemetry switches & preferences, dispatches 
     enabled: true,
     cssText: '',
     customCss: '',
-    themeVars: {},
     telemetryLayout: 'compact',
     telemetrySpeedView: 'waveform',
     telemetryQuotaDisplay: 'both',
     modules: {
-      theme: true,
-      i18n: true,
       metrics: true,
       topbarCapsules: true,
       bottomStatusBar: true,
@@ -441,8 +439,6 @@ test('75-settings-ui renders split telemetry switches & preferences, dispatches 
       telemetrySpeedView: 'waveform',
       telemetryQuotaDisplay: 'both',
       modules: {
-        theme: true,
-        i18n: true,
         metrics: true,
         topbarCapsules: true,
         bottomStatusBar: true,
@@ -472,7 +468,8 @@ test('75-settings-ui renders split telemetry switches & preferences, dispatches 
   sandbox.window = sandbox;
   sandbox.top = sandbox;
 
-  const code = ['00-head.js', '69-usage-analytics.js', '75-settings-ui.js', '90-tail.js']
+  fakeDoc.documentElement.lang = 'zh-CN';
+  const code = ['00-head.js', '20-theme-sync.js', '69-usage-analytics.js', '75-settings-ui.js', '90-tail.js']
     .map((f) => fs.readFileSync(path.join(ROOT_DIR, 'core', 'runtime', f), 'utf8'))
     .join('\n');
   vm.runInNewContext(code, sandbox);
@@ -535,135 +532,14 @@ test('75-settings-ui renders split telemetry switches & preferences, dispatches 
   pane.querySelector('button[data-seg="telemetryQuotaDisplay"][data-val="compact"]').dispatchEvent({ type: 'click' });
   assert.deepEqual(sentPatches[sentPatches.length - 1], { telemetryQuotaDisplay: 'compact' });
 
-  // Toggle i18n off -> switches panel copy to English cleanly
-  const swI18n = pane.querySelector('input[data-bind-mod="i18n"]');
-  swI18n.checked = false;
-  swI18n.dispatchEvent({ type: 'change' });
+  assert.match(pane.innerHTML, /工作台增强/);
+  assert.doesNotMatch(pane.innerHTML, /data-bind-mod="(?:theme|i18n)"/);
+  assert.match(fakeDoc.getElementById('ag-analytics-nav-btn').innerHTML, /用量与分析/);
+  fakeDoc.documentElement.lang = 'en-US';
+  pane.querySelector('button[data-seg="telemetryLayout"][data-val="detailed"]').dispatchEvent({ type: 'click' });
   assert.match(pane.innerHTML, /Topbar Three Capsules/);
   assert.match(pane.innerHTML, /Pixel Cat/);
   assert.doesNotMatch(pane.innerHTML, /Token-Context/i);
-});
-
-test('60-i18n-engine translates dynamic quota-exhausted banners while preserving model names', () => {
-  const i18nDict = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'core', 'i18n.json'), 'utf8'));
-  const code = ['00-head.js', '60-i18n-engine.js', '90-tail.js']
-    .map((f) => fs.readFileSync(path.join(ROOT_DIR, 'core', 'runtime', f), 'utf8'))
-    .join('\n');
-
-  const textNodes = [
-    "Your plan's baseline quota will refresh on 11/23/2026, 3:00:00 PM. To continue using this model now, enable AI Credit overages.",
-    "You need at least 50 AI Credits to send messages. To continue using Gemini 4 Neon now, purchase more AI Credits. Your plan's baseline quota will refresh on 23.11.2026, 15:00:00.",
-    'Your quota for Gemini 4 Neon will reset on 11/23/2026, 3:00:00 PM. Switch to another available model to continue.',
-    'Your quota for this model has been reached. Switch to another available model to continue.',
-    'Too many requests, please try again in a bit!',
-    'See plans'
-  ].map((s) => ({
-    nodeType: 3,
-    nodeValue: s,
-    parentElement: {
-      tagName: 'SPAN',
-      closest: () => null,
-      getAttribute: () => null,
-      hasAttribute: () => false,
-      querySelectorAll: () => []
-    }
-  }));
-
-  let walkIdx = -1;
-  const headChildren = [];
-  const headEl = { appendChild(el) { el.parentNode = headEl; headChildren.push(el); } };
-  const fakeDoc = {
-    head: headEl,
-    body: {
-      nodeType: 1,
-      tagName: 'BODY',
-      classList: { contains: () => false },
-      style: { removeProperty() {} },
-      closest: () => null,
-      matches: () => false,
-      hasAttribute: () => false,
-      getAttribute: () => null,
-      querySelectorAll: () => []
-    },
-    hidden: false,
-    documentElement: { style: { removeProperty() {} }, setAttribute() {}, getAttribute: () => null, removeAttribute() {} },
-    getElementById: (id) => headChildren.find((e) => e.id === id) || null,
-    createElement: (tag) => ({
-      tagName: tag.toUpperCase(),
-      id: '',
-      textContent: '',
-      style: {},
-      setAttribute() {},
-      removeAttribute() {},
-      remove() {}
-    }),
-    getElementsByTagName: (t) => (t === 'head' ? [headEl] : []),
-    querySelector: () => null,
-    querySelectorAll: () => [],
-    createTreeWalker: () => ({
-      currentNode: null,
-      nextNode() {
-        walkIdx += 1;
-        if (walkIdx >= textNodes.length) return false;
-        this.currentNode = textNodes[walkIdx];
-        return true;
-      }
-    }),
-    addEventListener() {},
-    removeEventListener() {}
-  };
-
-  const sandbox = {
-    location: { pathname: '/', href: 'http://127.0.0.1/', search: '' },
-    navigator: { platform: 'MacIntel', onLine: true },
-    history: { pushState() {}, replaceState() {} },
-    addEventListener() {},
-    removeEventListener() {},
-    setInterval: () => 1,
-    clearInterval() {},
-    setTimeout: () => 1,
-    clearTimeout() {},
-    requestAnimationFrame: () => 1,
-    document: fakeDoc,
-    NodeFilter: { SHOW_ELEMENT: 1, SHOW_TEXT: 4, FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3 },
-    MutationObserver: class { observe() {} disconnect() {} },
-    __AG_BOOT_PAYLOAD__: {
-      version: '1.2.1-test',
-      platform: 'darwin',
-      enabled: true,
-      cssText: '',
-      customCss: '',
-      themeVars: {},
-      i18nDict,
-      modules: { theme: false, i18n: true, metrics: false, promptSuggestions: false, deadlockHealer: false },
-      selectors: {},
-      userConfig: { modules: { i18n: true } },
-      customJs: ''
-    }
-  };
-  sandbox.window = sandbox;
-  sandbox.top = sandbox;
-  vm.createContext(sandbox);
-  vm.runInContext(`const __AG_BOOT_PAYLOAD__ = globalThis.__AG_BOOT_PAYLOAD__;\n${code}`, sandbox);
-
-  assert.equal(
-    textNodes[0].nodeValue,
-    '当前方案的基础配额将于 11/23/2026, 3:00:00 PM 刷新。如需立即继续使用该模型，请开启 AI 点数超额抵扣。'
-  );
-  assert.equal(
-    textNodes[1].nodeValue,
-    '发送消息需要至少 50 AI 点数。如需立即继续使用 Gemini 4 Neon，请购买更多 AI 点数。当前方案的基础配额将于 23.11.2026, 15:00:00 刷新。'
-  );
-  assert.equal(
-    textNodes[2].nodeValue,
-    'Gemini 4 Neon 的配额将于 11/23/2026, 3:00:00 PM 重置。请切换至其他可用模型继续。'
-  );
-  assert.equal(
-    textNodes[3].nodeValue,
-    '该模型的配额已用尽。请切换至其他可用模型继续。'
-  );
-  assert.equal(textNodes[4].nodeValue, '请求过于频繁，请稍后再试！');
-  assert.equal(textNodes[5].nodeValue, '查看套餐');
 });
 
 test('v2.43.0 fallback model families include Gemini Helium with four efforts', () => {

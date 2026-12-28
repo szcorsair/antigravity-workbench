@@ -1098,7 +1098,7 @@ export function createPromptSuggestionEngine({
     consecutiveFastExits = 0;
     transientStartupRetries = 0;
     console.warn(
-      `[PromptSuggest] Model "${modelName}" is unavailable or deprecated. Worker paused until you select another model in Settings -> Codex Theme.${invalidModelReason ? ` (${invalidModelReason})` : ''}`
+      `[PromptSuggest] Model "${modelName}" is unavailable or deprecated. Worker paused until you select another model in Settings -> Workbench Enhancements.${invalidModelReason ? ` (${invalidModelReason})` : ''}`
     );
   }
 

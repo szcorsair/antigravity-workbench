@@ -5,7 +5,7 @@
  * Subcommands:
  *   node install.mjs status       [--channel auto|stable|insiders] [--target-dir <dir>]
  *   node install.mjs sync         [--repo owner/repo] [--branch main] [--workspace <dir>] [--target-dir <dir>] [--check-only] [--force] [--no-deploy] [--allow-git-workspace]
- *   node install.mjs install      [--channel auto|stable|insiders] [--preset codex-pure-white|codex-dark] [--only <features>] [--without <features>] [--minimal] [--with-launcher] [--target-dir <dir>] [--sync-user]
+ *   node install.mjs install      [--channel auto|stable|insiders] [--only <features>] [--without <features>] [--minimal] [--with-launcher] [--target-dir <dir>] [--sync-user]
  *   node install.mjs update-console [--check-only|--prepare|--apply] --current-version <ver> [--repo <owner/repo>] [--app-path <path>] [--pid <pid>] [--updates-dir <dir>]
  *   node install.mjs update-client [--check-only] [--no-relaunch] [--reinstall] [--force] [--target-dir <dir>]
  *   node install.mjs relaunch     [--channel auto|stable|insiders] [--force] [--target-dir <dir>]
@@ -226,7 +226,7 @@ async function runStatus() {
       reason: live.reason || null,
       injected: Boolean(live.state?.hasStyle),
       version: live.state?.version || null,
-      dictCount: live.state?.dictCount || 0,
+      dictCount: 0,
       pillMounted: Boolean(live.state?.pillMounted),
       themeMode: live.state?.themeMode || null
     },
@@ -239,7 +239,6 @@ async function runStatus() {
 async function runInstall() {
   const cliChannel = getArg('--channel', null);
   const channel = cliChannel || 'auto';
-  const presetArg = getArg('--preset', null);
   const onlyArg = getArg('--only', getArg('--features', null));
   const withoutArg = getArg('--without', getArg('--skip', null));
   const minimalMode = hasFlag('--minimal');
@@ -323,11 +322,6 @@ async function runInstall() {
   } else if (!currentCfg.channel) {
     currentCfg.channel = 'auto';
   }
-  if (presetArg) {
-    currentCfg.preset = presetArg === 'codex-dark' || presetArg === 'onyx-dark' ? 'codex-dark' : 'codex-pure-white';
-  } else if (currentCfg.preset !== 'codex-pure-white' && currentCfg.preset !== 'codex-dark') {
-    currentCfg.preset = currentCfg.preset === 'onyx-dark' ? 'codex-dark' : 'codex-pure-white';
-  }
   currentCfg.telemetryLayout = normalizeTelemetryLayout(currentCfg.telemetryLayout);
   currentCfg.telemetrySpeedView = normalizeTelemetrySpeedView(currentCfg.telemetrySpeedView);
   currentCfg.telemetryQuotaDisplay = normalizeTelemetryQuotaDisplay(currentCfg.telemetryQuotaDisplay);
@@ -363,14 +357,6 @@ async function runInstall() {
     currentCfg.modules.customJs = false;
   }
   // Automatically disable modules whose optional files were omitted by sparse checkout or --minimal
-  if (!fs.existsSync(path.join(targetCore, 'styles', '10-light-codex.css'))) {
-    currentCfg.modules.theme = false;
-  } else if (typeof currentCfg.modules.theme !== 'boolean') {
-    currentCfg.modules.theme = true;
-  }
-  if (!fs.existsSync(path.join(targetCore, 'i18n.json'))) {
-    currentCfg.modules.i18n = false;
-  }
   if (!fs.existsSync(path.join(targetCore, 'runtime', '50-telemetry-ui.js'))) {
     currentCfg.modules.metrics = false;
     currentCfg.modules.topbarCapsules = false;
@@ -700,7 +686,7 @@ switch (subcommand) {
     console.log(`antigravity-workbench-theme CLI Usage:
   node install.mjs status         [--channel auto|stable|insiders] [--target-dir <dir>]
   node install.mjs sync           [--repo owner/repo] [--branch main] [--workspace <dir>] [--target-dir <dir>] [--check-only] [--force] [--no-deploy] [--allow-git-workspace]
-  node install.mjs install        [--channel auto|stable|insiders] [--preset codex-pure-white|codex-dark] [--only theme,i18n,metrics,fixes,suggest,analytics] [--without <list>] [--minimal] [--with-launcher] [--target-dir <dir>] [--sync-user]
+  node install.mjs install        [--channel auto|stable|insiders] [--only metrics,fixes,suggest,analytics] [--without <list>] [--minimal] [--with-launcher] [--target-dir <dir>] [--sync-user]
   node install.mjs update-console [--check-only|--prepare|--apply] --current-version <ver> [--repo <owner/repo>] [--app-path <path>] [--pid <pid>] [--updates-dir <dir>]
   node install.mjs update-client [--check-only] [--no-relaunch] [--reinstall] [--force] [--target-dir <dir>]
   node install.mjs relaunch       [--channel auto|stable|insiders] [--force]
@@ -708,7 +694,7 @@ switch (subcommand) {
   node install.mjs verify         [--safe-mode] [--channel auto|stable|insiders]
   node install.mjs rollback
   node install.mjs uninstall
-  node install.mjs sparse-paths   [--only theme,i18n,metrics,fixes,suggest,analytics] [--without <list>] [--json]
+  node install.mjs sparse-paths   [--only metrics,fixes,suggest,analytics] [--without <list>] [--json]
   node install.mjs build-manifest
   node install.mjs pack`);
     break;

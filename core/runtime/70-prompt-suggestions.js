@@ -71,7 +71,7 @@
         if (box && box.getAttribute('data-model') === badModel) return;
         if (box) box.remove();
 
-        const isZh = Boolean(MODULES && MODULES.i18n);
+        const isZh = isOfficialChineseUi();
         box = document.createElement('div');
         box.id = MODEL_ALERT_ID;
         box.className = 'ag-prompt-model-alert notranslate';
@@ -1250,7 +1250,7 @@
           matchedState.currentFingerprint = '';
           matchedState.currentSuggestion = '';
           if (wasManual) {
-            setManualFeedback(matchedState, MODULES.i18n ? '未生成，重试' : 'Retry');
+            setManualFeedback(matchedState, isOfficialChineseUi() ? '未生成，重试' : 'Retry');
           } else {
             scheduleRetryAfterBackoff(matchedState, expectedFp);
           }
@@ -1272,7 +1272,7 @@
         } else {
           forgetScopeSuggestion(matchedPane.scopeKey);
           if (wasManual) {
-            setManualFeedback(matchedState, MODULES.i18n ? '未生成，重试' : 'Retry');
+            setManualFeedback(matchedState, isOfficialChineseUi() ? '未生成，重试' : 'Retry');
           }
         }
         syncOverlays(panes);
@@ -1311,7 +1311,7 @@
           state.inflightFingerprint = '';
           state.inflightManual = false;
           if (timedOutManual) {
-            setManualFeedback(state, MODULES.i18n ? '超时，重试' : 'Timed out');
+            setManualFeedback(state, isOfficialChineseUi() ? '超时，重试' : 'Timed out');
             if (!disposed) syncOverlays();
           } else if (timedOutFp && !disposed) {
             scheduleRetryAfterBackoff(state, timedOutFp, 250);
@@ -1529,15 +1529,15 @@
             const feedbackText = !isLoading && state && state.manualFeedbackText ? state.manualFeedbackText : '';
             const nextState = isLoading ? 'loading' : feedbackText ? 'retry' : 'idle';
             const nextLabel = isLoading
-              ? MODULES.i18n
+              ? isOfficialChineseUi()
                 ? '预测中…'
                 : 'Thinking…'
-              : feedbackText || (MODULES.i18n ? '✦ 生成预测' : '✦ Suggest');
+              : feedbackText || (isOfficialChineseUi() ? '✦ 生成预测' : '✦ Suggest');
             const nextTitle = isLoading
-              ? MODULES.i18n
+              ? isOfficialChineseUi()
                 ? '正在基于对话上下文生成下一句预测'
                 : 'Generating next-prompt suggestion from conversation context'
-              : MODULES.i18n
+              : isOfficialChineseUi()
               ? '手动基于当前对话上下文生成下一句预测'
               : 'Manually generate next-prompt suggestion from conversation context';
             if (manualBtn.getAttribute('data-state') !== nextState) {
@@ -1589,7 +1589,7 @@
             const kbd = document.createElement('kbd');
             kbd.className = 'ag-prompt-ghost-kbd';
             kbd.textContent = 'Tab';
-            kbd.title = MODULES.i18n ? '按 Tab 或 → 填入预测输入' : 'Press Tab or → to accept suggestion';
+            kbd.title = isOfficialChineseUi() ? '按 Tab 或 → 填入预测输入' : 'Press Tab or → to accept suggestion';
             kbd.addEventListener('mousedown', (ev) => {
               ev.preventDefault();
               ev.stopPropagation();

@@ -43,7 +43,7 @@ test('isLoopbackWsUrl rejects remote WebSocket URLs and accepts local loopback e
   assert.equal(isLoopbackWsUrl('http://127.0.0.1:9222/json/list'), false);
 });
 
-test('classifyCdpTarget partitions host pages, swarm iframes, sidecar subtargets, and rejects unsafe targets', () => {
+test('classifyCdpTarget partitions host pages, swarm iframes, and rejects sidecar and unsafe targets', () => {
   const ws = 'ws://127.0.0.1:57101/devtools/page/1';
   assert.equal(
     classifyCdpTarget({ id: 'p1', type: 'page', url: 'https://127.0.0.1:57103/c/abc', webSocketDebuggerUrl: ws }),
@@ -67,7 +67,7 @@ test('classifyCdpTarget partitions host pages, swarm iframes, sidecar subtargets
       url: 'plugin://other-sidecar--view-57126/',
       webSocketDebuggerUrl: ws
     }),
-    'sidecar-subtarget'
+    null
   );
   assert.equal(
     classifyCdpTarget({
@@ -77,7 +77,7 @@ test('classifyCdpTarget partitions host pages, swarm iframes, sidecar subtargets
       url: 'http://127.0.0.1:57200/sidecar',
       webSocketDebuggerUrl: ws
     }),
-    'sidecar-subtarget'
+    null
   );
   assert.equal(
     classifyCdpTarget({
@@ -87,7 +87,7 @@ test('classifyCdpTarget partitions host pages, swarm iframes, sidecar subtargets
       url: 'vscode-webview://abc123/index.html',
       webSocketDebuggerUrl: ws
     }),
-    'sidecar-subtarget'
+    null
   );
   // Loopback iframe without parentId, remote URL, devtools, and Launchpad must be rejected
   assert.equal(
@@ -136,7 +136,7 @@ test('remote updater is removed, main-frame context guard is active, config uses
   assert.equal(bridgeSrc.includes('__agApplyPluginUpdate'), false);
   assert.equal(bridgeSrc.includes('__agCheckPluginUpdate'), false);
   assert.equal(bridgeSrc.includes('mainFrameContextIds'), true);
-  assert.equal(bridgeSrc.includes('if (!isSubtarget)'), true, 'privileged bindings must stay restricted to top-level host');
+  assert.equal(bridgeSrc.includes('if (!isSwarmIframe)'), true, 'privileged bindings must stay restricted to top-level host');
 
   const userCfg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'user', 'config.json'), 'utf8'));
   assert.deepEqual(
@@ -173,7 +173,10 @@ test('remote updater is removed, main-frame context guard is active, config uses
   const { activeConfig, cachedSidecarI18nScript } = bundleCtrl.getState();
   assert.equal(activeConfig.modules.promptSuggestions, false);
   assert.equal(activeConfig.modules.sshRemote, false);
-  assert.ok(cachedSidecarI18nScript.includes('__ag_i18n_patch_version'));
+  assert.equal(cachedSidecarI18nScript, undefined);
+  assert.equal(activeConfig.modules.theme, undefined);
+  assert.equal(activeConfig.modules.i18n, undefined);
+  assert.match(bundleCtrl.getState().cachedInjectScript, /new-tab-search-input/);
 });
 
 test('verifyCoreIntegrity rejects path traversal entries without modifying files in read-only mode', () => {
@@ -298,7 +301,7 @@ test('buildUnifiedTelemetrySnapshot feeds 50-telemetry-ui cleanly (topbar 3 caps
   assert.equal(snapshot.turns[0].cacheHitRate, 96.4);
 
   // Also ensure the assembled runtime JS boots cleanly with the new config shape and accepts UnifiedTelemetrySnapshot.
-  const code = ['00-head.js', '30-antigravity-probe.js', '40-status-machine.js', '50-telemetry-ui.js', '90-tail.js']
+  const code = ['00-head.js', '20-theme-sync.js', '30-antigravity-probe.js', '40-status-machine.js', '50-telemetry-ui.js', '90-tail.js']
     .map((f) => fs.readFileSync(path.join(ROOT_DIR, 'core', 'runtime', f), 'utf8'))
     .join('\n');
 
@@ -472,11 +475,7 @@ test('buildUnifiedTelemetrySnapshot feeds 50-telemetry-ui cleanly (topbar 3 caps
       telemetryQuotaDisplay: 'both',
       cssText: '',
       customCss: '',
-      themeVars: {},
-      i18nDict: {},
       modules: {
-        theme: true,
-        i18n: false,
         metrics: true,
         topbarCapsules: true,
         bottomStatusBar: true,

@@ -40,9 +40,6 @@ const EDITABLE_MODULE_SET = new Set(EDITABLE_MODULE_KEYS);
 const VALID_SSH_HOST_RE = /^[a-zA-Z0-9_@][a-zA-Z0-9._:@-]{0,127}$/;
 const VALID_SUGGEST_MODEL_RE = /^[a-zA-Z0-9._:/-]{2,80}$/;
 
-const SIDECAR_DEFAULT_EXCLUDE_I18N =
-  'code, pre, kbd, samp, textarea, input, style, script, noscript, [contenteditable="true"], [contenteditable]:not([contenteditable="false"]), [data-lexical-editor="true"], [role="textbox"], [data-markdown-root], [data-testid="user-message-content"], .agy-user-bubble, .monaco-editor, .monaco-diff-editor, .xterm, [class*="onyx-key"], .prose, .markdown, [class*="chat-message"], [class*="group/file-title"], #ag-topbar-capsules, #ag-topbar-tooltip, .ag-telemetry-card, #ag-live-metrics-pill, .ag-live-metrics-pill, #ag-live-metrics-tooltip, #ag-turn-metrics-tooltip, .ag-turn-metrics, #ag-project-organizer-bar, #ag-project-organizer-body, #ag-po-menu, #ag-analytics-nav-btn, #ag-analytics-pane, [data-ag-i18n-ignore="1"], [data-ag-i18n-ignore="true"]';
-
 export function parseDaemonCliArgs(argv = process.argv.slice(2)) {
   const hasFlag = (f) => argv.some((a) => a === f || a.startsWith(f + '='));
   const getArg = (flag, fallback = null) => {
@@ -99,19 +96,6 @@ export function listSortedFiles(dirPath, ext) {
   } catch {
     return [];
   }
-}
-
-export function normalizeOverrideDict(rawObj) {
-  if (!rawObj || typeof rawObj !== 'object') return {};
-  const source = rawObj.exact && typeof rawObj.exact === 'object' ? rawObj.exact : rawObj;
-  const clean = {};
-  for (const [k, v] of Object.entries(source)) {
-    if (k.startsWith('_')) continue;
-    if (typeof v === 'string') {
-      clean[k] = v;
-    }
-  }
-  return clean;
 }
 
 export function resolveChannelPaths(singleChannel = 'stable', userCfg = {}, cliOpts = {}) {
@@ -230,124 +214,13 @@ export function sanitizeConfigPatch(currentCfg, patch) {
   return base;
 }
 
-/**
- * Build a lightweight, sandboxed i18n-only injection bundle for non-Swarm Sidecar / Sub-WebView targets.
- * Avoids 00-head.js top-frame bailout and mounts ZERO privileged host bindings or theme/telemetry UI.
- */
-export function buildSidecarI18nScript(i18nEngineSource, sidecarBootPayload) {
-  const serializedBoot = JSON.stringify(sidecarBootPayload)
-    .replace(/\u2028/g, '\\u2028')
-    .replace(/\u2029/g, '\\u2029');
-  const engineCode = String(i18nEngineSource || '');
-
-  return `((boot) => {
-  if (!boot || typeof boot !== 'object') return;
-  const PATCH_VERSION = boot.version || '${BASE_VERSION}';
-  const ENABLED = boot.enabled !== false;
-  const MODULES = { i18n: Boolean(ENABLED && boot.modules && boot.modules.i18n !== false) };
-  const DEFAULT_EXCLUDE_I18N = ${JSON.stringify(SIDECAR_DEFAULT_EXCLUDE_I18N)};
-  const SELECTORS = Object.assign({ excludeI18n: DEFAULT_EXCLUDE_I18N }, boot.selectors || {});
-
-  if (Array.isArray(window.__ag_cleanup_fns) && window.__ag_cleanup_fns.length > 0) {
-    const prevCleanups = window.__ag_cleanup_fns.splice(0, window.__ag_cleanup_fns.length);
-    for (let i = 0; i < prevCleanups.length; i++) {
-      try { if (typeof prevCleanups[i] === 'function') prevCleanups[i](); } catch (e) {}
-    }
-  }
-  window.__ag_cleanup_fns = [];
-
-  if (!window.__ag_orig_text_map) {
-    window.__ag_orig_text_map = new WeakMap();
-  }
-  const origTextMap = window.__ag_orig_text_map;
-
-  function restoreAllTranslations(root = document.body) {
-    if (!root) return;
-    try {
-      if (root.querySelectorAll) {
-        const restoreSvgs = root.querySelectorAll('svg[data-ag-restore-icon]');
-        for (let i = 0; i < restoreSvgs.length; i++) {
-          try { restoreSvgs[i].remove(); } catch (e) {}
-        }
-      }
-      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-      while (walker.nextNode()) {
-        const node = walker.currentNode;
-        const rec = origTextMap.get(node);
-        if (rec) {
-          if (node.nodeValue === rec.lastVal) {
-            node.nodeValue = rec.origRaw;
-          }
-          origTextMap.delete(node);
-        }
-      }
-      const attrNames = ['title', 'placeholder', 'aria-label'];
-      const attrEls = root.querySelectorAll
-        ? root.querySelectorAll(
-            '[data-ag-orig-title], [data-ag-orig-title-last], [data-ag-orig-placeholder], [data-ag-orig-placeholder-last], [data-ag-orig-aria-label], [data-ag-orig-aria-label-last]'
-          )
-        : [];
-      for (let i = 0; i < attrEls.length; i++) {
-        const el = attrEls[i];
-        for (let j = 0; j < attrNames.length; j++) {
-          const attr = attrNames[j];
-          const origAttr = 'data-ag-orig-' + attr;
-          const lastAttr = origAttr + '-last';
-          if (el.hasAttribute(origAttr) || el.hasAttribute(lastAttr)) {
-            const savedOrig = el.getAttribute(origAttr);
-            const savedLast = el.getAttribute(lastAttr);
-            const cur = el.getAttribute(attr);
-            if (savedOrig !== null && (savedLast === null || cur === savedLast)) {
-              el.setAttribute(attr, savedOrig);
-            }
-            el.removeAttribute(origAttr);
-            el.removeAttribute(lastAttr);
-            delete el['__ag_attr_ver_' + attr];
-          }
-        }
-        delete el.__ag_attr_ver;
-      }
-    } catch (e) {}
-  }
-
-  if (window.__ag_sidecar_dcl_handler) {
-    try { window.removeEventListener('DOMContentLoaded', window.__ag_sidecar_dcl_handler); } catch (e) {}
-    window.__ag_sidecar_dcl_handler = null;
-  }
-
-${engineCode}
-
-  function mountSidecarI18n() {
-    if (MODULES.i18n && document.body && typeof scanBodyFn === 'function') {
-      scanBodyFn(document.body);
-      if (window.__ag_i18n_observer && typeof I18N_OBS_OPTS !== 'undefined') {
-        try {
-          window.__ag_i18n_observer.observe(document.body, I18N_OBS_OPTS);
-        } catch (e) {}
-      }
-      window.__ag_i18n_patch_version = PATCH_VERSION;
-    } else if (!MODULES.i18n) {
-      if (document.body) restoreAllTranslations(document.body);
-      window.__ag_i18n_patch_version = PATCH_VERSION + '-off';
-    }
-  }
-
-  if (!document.body) {
-    window.__ag_sidecar_dcl_handler = mountSidecarI18n;
-    window.addEventListener('DOMContentLoaded', window.__ag_sidecar_dcl_handler, { once: true });
-  }
-})(${serializedBoot});`;
-}
-
 export function createBundleController({ collabStarted = () => false, safeMode = false, cliChannel = null, hasSqlite = false, hasLsMetrics = false, cliOpts = {} } = {}) {
   let cachedBundleSig = '';
   let cachedInjectScript = '';
-  let cachedSidecarI18nScript = '';
   let cachedPatchVersion = '';
   let activeConfig = {
     enabled: true,
     channel: 'auto',
-    preset: 'codex-pure-white',
     telemetryLayout: DEFAULT_TELEMETRY_PREFS.telemetryLayout,
     telemetrySpeedView: DEFAULT_TELEMETRY_PREFS.telemetrySpeedView,
     telemetryQuotaDisplay: DEFAULT_TELEMETRY_PREFS.telemetryQuotaDisplay,
@@ -356,8 +229,6 @@ export function createBundleController({ collabStarted = () => false, safeMode =
     fallbackContextLimit: 256000,
     promptSuggestionModel: 'gemini-4-hydrogen-low',
     modules: {
-      theme: true,
-      i18n: true,
       metrics: Boolean(hasSqlite || hasLsMetrics),
       topbarCapsules: Boolean(hasSqlite || hasLsMetrics),
       bottomStatusBar: Boolean(hasSqlite || hasLsMetrics),
@@ -374,7 +245,6 @@ export function createBundleController({ collabStarted = () => false, safeMode =
     sshHosts: [],
     projectOrganizer: normalizeProjectOrganizerConfig(DEFAULT_PROJECT_ORGANIZER),
     cloudProjectOrganizer: normalizeProjectOrganizerConfig(DEFAULT_PROJECT_ORGANIZER, { stripRemoteIds: true }),
-    themeVars: {},
     selectors: {},
     allowedOrigins: DEFAULT_ALLOWED_ORIGINS,
     endpoints: []
@@ -383,13 +253,12 @@ export function createBundleController({ collabStarted = () => false, safeMode =
   function rebuildBundleIfNeeded(force = false) {
     const styleFiles = listSortedFiles(STYLES_DIR, '.css');
     const runtimeFiles = listSortedFiles(RUNTIME_DIR, '.js');
-    const coreFiles = [...styleFiles, path.join(CORE_DIR, 'i18n.json'), ...runtimeFiles];
+    const coreFiles = [...styleFiles, ...runtimeFiles];
     const userFiles = safeMode
       ? []
       : [
           path.join(USER_DIR, 'config.json'),
           path.join(USER_DIR, 'custom.css'),
-          path.join(USER_DIR, 'i18n.override.json'),
           path.join(USER_DIR, 'custom.js')
         ];
 
@@ -408,8 +277,6 @@ export function createBundleController({ collabStarted = () => false, safeMode =
     const userCfg = safeMode ? {} : readJsonSafe(path.join(USER_DIR, 'config.json'), {});
     const enabled = safeMode ? true : userCfg.enabled !== false;
     const channel = cliChannel || userCfg.channel || 'auto';
-    const presetRaw = String(userCfg.preset || 'codex-pure-white').trim();
-    const preset = presetRaw === 'codex-dark' || presetRaw === 'onyx-dark' ? 'codex-dark' : 'codex-pure-white';
     const telemetryLayout = normalizeTelemetryLayout(userCfg.telemetryLayout);
     const telemetrySpeedView = normalizeTelemetrySpeedView(userCfg.telemetrySpeedView);
     const telemetryQuotaDisplay = normalizeTelemetryQuotaDisplay(userCfg.telemetryQuotaDisplay);
@@ -431,8 +298,6 @@ export function createBundleController({ collabStarted = () => false, safeMode =
     }
     const modules = Object.assign(
       {
-        theme: true,
-        i18n: true,
         metrics: true,
         topbarCapsules: true,
         bottomStatusBar: true,
@@ -446,14 +311,8 @@ export function createBundleController({ collabStarted = () => false, safeMode =
         customCss: true,
         customJs: false
       },
-      rawModules
+      Object.fromEntries(Object.entries(rawModules).filter(([key]) => EDITABLE_MODULE_SET.has(key)))
     );
-    const hasThemeFiles =
-      fs.existsSync(path.join(STYLES_DIR, '10-light-codex.css')) ||
-      fs.existsSync(path.join(STYLES_DIR, '00-base.css'));
-    const hasI18nFiles =
-      fs.existsSync(path.join(CORE_DIR, 'i18n.json')) &&
-      fs.existsSync(path.join(RUNTIME_DIR, '60-i18n-engine.js'));
     const hasMetricsFiles =
       fs.existsSync(path.join(RUNTIME_DIR, '50-telemetry-ui.js')) &&
       fs.existsSync(path.join(CORE_DIR, 'daemon', 'sqlite-metrics.mjs'));
@@ -467,8 +326,6 @@ export function createBundleController({ collabStarted = () => false, safeMode =
       fs.existsSync(path.join(CORE_DIR, 'daemon', 'usage-analytics.mjs')) &&
       fs.existsSync(path.join(CORE_DIR, 'daemon', 'protobuf.mjs'));
     const hasGuardsFile = fs.existsSync(path.join(RUNTIME_DIR, '10-guards.js'));
-    if (!hasThemeFiles) modules.theme = false;
-    if (!hasI18nFiles) modules.i18n = false;
     if ((!hasSqlite && !hasLsMetrics) || !hasMetricsFiles) {
       modules.metrics = false;
       modules.topbarCapsules = false;
@@ -483,7 +340,6 @@ export function createBundleController({ collabStarted = () => false, safeMode =
       modules.deadlockHealer = false;
     }
 
-    const themeVars = !safeMode && userCfg.themeVars && typeof userCfg.themeVars === 'object' ? userCfg.themeVars : {};
     const endpoints = resolveActiveChannelEndpoints(channel, userCfg, cliOpts);
 
     const normalizedSelectors = Object.assign({}, userCfg.selectors || {});
@@ -495,14 +351,6 @@ export function createBundleController({ collabStarted = () => false, safeMode =
     }
     if (normalizedSelectors.homeGreeting && !String(normalizedSelectors.homeGreeting).includes('home-greeting')) {
       delete normalizedSelectors.homeGreeting;
-    }
-    if (
-      typeof normalizedSelectors.excludeI18n === 'string' &&
-      normalizedSelectors.excludeI18n.trim() &&
-      !normalizedSelectors.excludeI18n.includes('.monaco-editor')
-    ) {
-      normalizedSelectors.excludeI18n +=
-        ', .monaco-editor, .monaco-diff-editor, .xterm, [data-markdown-root], [data-testid="user-message-content"], .agy-user-bubble, [class*="onyx-key"]';
     }
 
     const rawPromptModel = typeof userCfg.promptSuggestionModel === 'string' ? userCfg.promptSuggestionModel.trim() : '';
@@ -523,7 +371,6 @@ export function createBundleController({ collabStarted = () => false, safeMode =
     activeConfig = {
       enabled,
       channel,
-      preset,
       telemetryLayout,
       telemetrySpeedView,
       telemetryQuotaDisplay,
@@ -535,7 +382,6 @@ export function createBundleController({ collabStarted = () => false, safeMode =
       sshHosts: Array.isArray(userCfg.sshHosts) ? userCfg.sshHosts : [],
       projectOrganizer,
       cloudProjectOrganizer,
-      themeVars,
       selectors: normalizedSelectors,
       allowedOrigins: Array.isArray(userCfg.allowedOrigins) ? userCfg.allowedOrigins : DEFAULT_ALLOWED_ORIGINS,
       endpoints
@@ -550,21 +396,15 @@ export function createBundleController({ collabStarted = () => false, safeMode =
       if (base === '40-prompt-suggestions.css') return Boolean(modules.promptSuggestions);
       if (base === '42-project-organizer.css') return Boolean(enabled && modules.projectOrganizer);
       if (base === '43-usage-analytics.css') return Boolean(enabled && modules.usageAnalytics);
-      if (base === '45-settings-ui.css') return Boolean(enabled);
-      return modules.theme !== false;
+      return enabled && (base === '00-base.css' || base === '45-settings-ui.css');
     });
     const baseCss = activeStyleFiles.map((f) => readTextSafe(f, '')).join('\n\n');
     const customCss = !safeMode && modules.customCss ? readTextSafe(path.join(USER_DIR, 'custom.css'), '') : '';
     const { cssText, scripts } = enabled && clientFiles.length
       ? extensionModule.loadExtensionClientAssets({ userDir: USER_DIR, safeMode, files: clientFiles })
       : { cssText: '', scripts: [] };
-    const baseDict = modules.i18n ? readJsonSafe(path.join(CORE_DIR, 'i18n.json'), {}) : {};
-    const rawOverrideDict =
-      modules.i18n && !safeMode ? readJsonSafe(path.join(USER_DIR, 'i18n.override.json'), {}) : {};
-    const mergedDict = modules.i18n ? Object.assign({}, baseDict, normalizeOverrideDict(rawOverrideDict)) : {};
     const customJs = !safeMode && modules.customJs ? readTextSafe(path.join(USER_DIR, 'custom.js'), '') : '';
     const runtimeTemplate = runtimeFiles.map((f) => readTextSafe(f, '')).join('\n');
-    const i18nEngineSource = hasI18nFiles ? readTextSafe(path.join(RUNTIME_DIR, '60-i18n-engine.js'), '') : '';
 
     const hash = crypto
       .createHash('sha256')
@@ -572,13 +412,11 @@ export function createBundleController({ collabStarted = () => false, safeMode =
       .update(runtimeTemplate)
       .update(baseCss)
       .update(customCss)
-      .update(JSON.stringify(mergedDict))
       .update(customJs)
       .update(cssText)
       .update(scripts.length ? JSON.stringify(scripts) : '')
       .update(
         JSON.stringify({
-          preset,
           telemetryLayout,
           telemetrySpeedView,
           telemetryQuotaDisplay,
@@ -586,7 +424,6 @@ export function createBundleController({ collabStarted = () => false, safeMode =
           promptSuggestionModel,
           sshHosts: activeConfig.sshHosts,
           modules,
-          themeVars,
           selectors: activeConfig.selectors
         })
       )
@@ -600,15 +437,12 @@ export function createBundleController({ collabStarted = () => false, safeMode =
       version: cachedPatchVersion,
       platform: process.platform,
       enabled,
-      preset,
       telemetryLayout,
       telemetrySpeedView,
       telemetryQuotaDisplay,
       cssText: cssText ? baseCss + '\n' + cssText : baseCss,
       extensions: scripts,
       customCss,
-      themeVars,
-      i18nDict: mergedDict,
       modules,
       projectOrganizer,
       cloudProjectOrganizer,
@@ -616,7 +450,6 @@ export function createBundleController({ collabStarted = () => false, safeMode =
       userConfig: {
         enabled,
         channel,
-        preset,
         telemetryLayout,
         telemetrySpeedView,
         telemetryQuotaDisplay,
@@ -625,8 +458,7 @@ export function createBundleController({ collabStarted = () => false, safeMode =
         sshHosts: activeConfig.sshHosts,
         projectOrganizer,
         cloudProjectOrganizer,
-        modules,
-        themeVars
+        modules
       },
       customJs
     };
@@ -635,13 +467,6 @@ export function createBundleController({ collabStarted = () => false, safeMode =
       '})(__AG_BOOT_PAYLOAD__);',
       () => `})(${JSON.stringify(bootPayload)});`
     );
-    cachedSidecarI18nScript = buildSidecarI18nScript(i18nEngineSource, {
-      version: cachedPatchVersion,
-      enabled,
-      i18nDict: mergedDict,
-      modules: { i18n: Boolean(modules.i18n) },
-      selectors: activeConfig.selectors
-    });
     cachedBundleSig = sig;
     return true;
   }
@@ -765,7 +590,6 @@ export function createBundleController({ collabStarted = () => false, safeMode =
     getState: () => ({
       activeConfig,
       cachedInjectScript,
-      cachedSidecarI18nScript,
       cachedPatchVersion
     })
   };

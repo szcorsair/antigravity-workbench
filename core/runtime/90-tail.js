@@ -3,16 +3,13 @@
  */
   window.__AG_CODEX_CTX__ = {
     version: PATCH_VERSION,
-    preset: DEFAULT_PRESET,
     config: boot.userConfig && typeof boot.userConfig === 'object' ? boot.userConfig : {},
     modules: Object.assign({}, MODULES),
     telemetryLayout: boot.telemetryLayout || 'compact',
-    themeVars: Object.assign({}, THEME_VARS),
-    dict: typeof DICT !== 'undefined' ? DICT : {},
     get metrics() {
       return window.__ag_last_metrics || null;
     },
-    syncPreset: typeof syncThemePreset === 'function' ? syncThemePreset : () => {},
+    syncPreset: syncThemePreset,
     ensureMetricsPill: typeof ensureMetricsPill === 'function' ? ensureMetricsPill : () => null,
     onCleanup(fn) {
       if (typeof fn === 'function' && Array.isArray(window.__ag_cleanup_fns)) {
@@ -113,33 +110,7 @@
   }
 
   function finishDomMount() {
-    if (MODULES.theme !== false && typeof syncThemePreset === 'function') {
-      syncThemePreset();
-      if (window.__ag_theme_mode_observer && document.body) {
-        try {
-          window.__ag_theme_mode_observer.observe(document.body, {
-            attributes: true,
-            attributeFilter: ['class']
-          });
-        } catch (e) {}
-      }
-    } else {
-      document.documentElement.removeAttribute('data-ag-preset');
-      document.documentElement.removeAttribute('data-ag-theme-mode');
-    }
-    if (MODULES.i18n && document.body && typeof scanBodyFn === 'function') {
-      if (window.__ag_i18n_patch_version !== PATCH_VERSION) {
-        scanBodyFn(document.body);
-        if (window.__ag_i18n_observer && typeof I18N_OBS_OPTS !== 'undefined') {
-          try {
-            window.__ag_i18n_observer.observe(document.body, I18N_OBS_OPTS);
-          } catch (e) {}
-        }
-        window.__ag_i18n_patch_version = PATCH_VERSION;
-      }
-    } else if (document.body) {
-      restoreAllTranslations(document.body);
-    }
+    syncThemePreset();
     if (typeof checkRouteAndMountMetrics === 'function') {
       checkRouteAndMountMetrics();
     }
@@ -161,6 +132,7 @@
 
   if (!document.body) {
     window.__ag_dcl_handler = () => {
+      observeThemeBody();
       window.__ag_body_ready = true;
       finishDomMount();
       runUserCustomScript();

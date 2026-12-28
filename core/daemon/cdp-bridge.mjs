@@ -1,6 +1,6 @@
 /**
  * core/daemon/cdp-bridge.mjs — CDP Target Discovery, Host Fingerprint Gate,
- * Swarm & Sidecar/Sub-WebView Relay, UnifiedTelemetrySnapshot Push & Log Hygiene
+ * Swarm Theme Relay, UnifiedTelemetrySnapshot Push & Log Hygiene
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -131,16 +131,6 @@ function sliceTailUtf16(raw, maxChars) {
   return str.slice(start);
 }
 
-function isLoopbackHttpUrl(urlStr) {
-  try {
-    const u = new URL(String(urlStr || ''));
-    if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
-    return u.hostname === '127.0.0.1' || u.hostname === 'localhost' || u.hostname === '[::1]';
-  } catch {
-    return false;
-  }
-}
-
 function escapeJsonForEval(obj) {
   return JSON.stringify(obj)
     .replace(/\u2028/g, '\\u2028')
@@ -213,8 +203,6 @@ export function isSkippedTargetCoolingDown(entry, currentOrigin, nowMs = Date.no
  * Pure classifier for CDP target injection mode:
  * - 'page'            : main workbench page (requires host fingerprint verification)
  * - 'swarm-iframe'    : plugin://swarm--* iframe (full bundle + theme relay)
- * - 'sidecar-subtarget': non-Swarm plugin:// iframe, vscode-webview:// iframe/webview,
- *                        or loopback http(s) iframe/webview attached under a confirmed host
  * - null              : ignored target
  */
 export function classifyCdpTarget(target, allowedOrigins) {
@@ -228,13 +216,6 @@ export function classifyCdpTarget(target, allowedOrigins) {
 
   if (type === 'page') return 'page';
   if (type === 'iframe' && url.startsWith('plugin://swarm--')) return 'swarm-iframe';
-  if (type === 'iframe' && url.startsWith('plugin://')) return 'sidecar-subtarget';
-  if (type === 'iframe' && (url.startsWith('vscode-webview://') || isLoopbackHttpUrl(url))) {
-    return target.parentId ? 'sidecar-subtarget' : null;
-  }
-  if (type === 'webview') {
-    return target.parentId ? 'sidecar-subtarget' : null;
-  }
   return null;
 }
 
@@ -253,7 +234,7 @@ export function shouldTriggerImmediateTargetDiscovery(msg, attachedTargetIds = n
     const url = String(info.url || '');
     const title = String(info.title || '');
     if (type === 'iframe') {
-      return url.startsWith('plugin://');
+      return url.startsWith('plugin://swarm--');
     }
     if (type === 'page') {
       if (!url || url.startsWith('devtools://') || title.includes('Launchpad')) return false;
@@ -271,7 +252,7 @@ export function shouldTriggerImmediateTargetDiscovery(msg, attachedTargetIds = n
     const frame = msg.params?.frame;
     if (!frame || !frame.parentId) return false;
     const frameUrl = String(frame.url || '');
-    if (!frameUrl.startsWith('plugin://')) return false;
+    if (!frameUrl.startsWith('plugin://swarm--')) return false;
     const frameId = String(frame.id || '');
     if (frameId && hasAttached(frameId)) return false;
     return true;
@@ -548,7 +529,7 @@ export function createCdpManager({
     const args = [extId, event, dataJson].map(escapeJsonForEval);
     const expression = 'window.__ag_on_ext_evt?.(' + args.join(',') + ')';
     await Promise.allSettled([...attachedTargets.values()]
-      .filter(entry => entry.hostConfirmed && !entry.isSwarmIframe && !entry.isSidecarSubtarget)
+      .filter(entry => entry.hostConfirmed && !entry.isSwarmIframe)
       .map(entry => entry.send('Runtime.evaluate', { expression, returnByValue: false })));
   }
 
@@ -580,7 +561,7 @@ export function createCdpManager({
     }[kind];
     const expression = `if (typeof window.${callback} === 'function') { window.${callback}(${escapeJsonForEval(config)}); }`;
     await Promise.all([...attachedTargets].map(async ([id, entry]) => {
-      if (!entry.hostConfirmed || entry.isSwarmIframe || entry.isSidecarSubtarget) return;
+      if (!entry.hostConfirmed || entry.isSwarmIframe) return;
       try {
         if (kind !== 'remote') await entry.updateNewDocScript?.();
         if (id !== exceptId) await entry.send?.('Runtime.evaluate', { expression, returnByValue: false });
@@ -696,42 +677,6 @@ export function createCdpManager({
     return false;
   }
 
-  function findConfirmedHostAncestor(targetId) {
-    let curId = targetId;
-    for (let depth = 0; depth < 6 && curId; depth += 1) {
-      const meta = targetMetaMap.get(curId);
-      const pid = meta?.parentId || null;
-      if (!pid) break;
-      const parentEntry = attachedTargets.get(pid);
-      if (parentEntry && parentEntry.hostConfirmed && !parentEntry.isSwarmIframe && !parentEntry.isSidecarSubtarget) {
-        return parentEntry;
-      }
-      curId = pid;
-    }
-    return null;
-  }
-
-  async function verifyLoopbackSidecarIframe(target) {
-    const parentHost = findConfirmedHostAncestor(target.id);
-    if (!parentHost || typeof parentHost.send !== 'function') return false;
-    const urlStr = String(target.url || '');
-    const probe = await parentHost.send('Runtime.evaluate', {
-      expression: `(() => {
-        const expected = ${JSON.stringify(urlStr)};
-        const iframes = document.querySelectorAll('iframe[data-testid="sidecar-iframe"]');
-        for (let i = 0; i < iframes.length; i++) {
-          const src = String(iframes[i].src || iframes[i].getAttribute('src') || '');
-          if (src && (src === expected || expected.startsWith(src.split('#')[0]) || src.startsWith(expected.split('#')[0]))) {
-            return true;
-          }
-        }
-        return false;
-      })()`,
-      returnByValue: true
-    });
-    return probe?.result?.result?.value === true;
-  }
-
   function resolveParentThemeMode(targetId, channel) {
     let curId = targetId;
     for (let depth = 0; depth < 6 && curId; depth += 1) {
@@ -787,8 +732,6 @@ export function createCdpManager({
     const wsUrl = target.webSocketDebuggerUrl;
     if (!isLoopbackWsUrl(wsUrl)) return Promise.resolve(false);
     const isSwarmIframe = targetKind === 'swarm-iframe';
-    const isSidecarSubtarget = targetKind === 'sidecar-subtarget';
-    const isSubtarget = isSwarmIframe || isSidecarSubtarget;
 
     return new Promise((resolveAttach) => {
       let settled = false;
@@ -855,8 +798,7 @@ export function createCdpManager({
           });
 
         const buildEffectiveScript = () => {
-          const { cachedInjectScript, cachedSidecarI18nScript } = bundleCtrl.getState();
-          if (isSidecarSubtarget) return cachedSidecarI18nScript || '';
+          const { cachedInjectScript } = bundleCtrl.getState();
           if (!isSwarmIframe) return cachedInjectScript;
           const inheritedMode = resolveParentThemeMode(target.id, endpoint.channel);
           const preamble = inheritedMode ? `window.__ag_host_theme_mode = ${JSON.stringify(inheritedMode)};\n` : '';
@@ -865,21 +807,6 @@ export function createCdpManager({
 
         const verifyHostTarget = async () => {
           if (isSwarmIframe) return { isHost: true, timedOut: false };
-          if (isSidecarSubtarget) {
-            const urlStr = String(currentTargetUrl || '');
-            if (urlStr.startsWith('plugin://')) {
-              return { isHost: true, timedOut: false };
-            }
-            if (target.type === 'webview' || urlStr.startsWith('vscode-webview://')) {
-              const parentHost = findConfirmedHostAncestor(target.id);
-              return { isHost: Boolean(parentHost), timedOut: false };
-            }
-            if (target.type === 'iframe' && isLoopbackHttpUrl(urlStr)) {
-              const matched = await verifyLoopbackSidecarIframe({ id: target.id, url: urlStr });
-              return { isHost: matched, timedOut: false };
-            }
-            return { isHost: false, timedOut: false };
-          }
           const probe = await send('Runtime.evaluate', {
             expression: `(() => {
               const loc = window.location;
@@ -902,7 +829,7 @@ export function createCdpManager({
         const updateNewDocScript = async () => {
           if (!hostConfirmed) return;
           const { activeConfig } = bundleCtrl.getState();
-          const needBinding = !isSubtarget && activeConfig.enabled && Boolean(extensionHost?.hasExtensions?.());
+          const needBinding = !isSwarmIframe && activeConfig.enabled && Boolean(extensionHost?.hasExtensions?.());
           if (needBinding !== extensionBound) {
             const res = await send(needBinding ? 'Runtime.addBinding' : 'Runtime.removeBinding', { name: '__agExtCall' });
             if (res?.result) {
@@ -915,10 +842,7 @@ export function createCdpManager({
             await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: evalScriptId });
             evalScriptId = null;
           }
-          const shouldRegister = isSidecarSubtarget
-            ? Boolean(activeConfig.enabled && activeConfig.modules?.i18n)
-            : Boolean(activeConfig.enabled);
-          if (shouldRegister) {
+          if (activeConfig.enabled) {
             const script = buildEffectiveScript();
             if (script) {
               const addRes = await send('Page.addScriptToEvaluateOnNewDocument', { source: script });
@@ -949,7 +873,7 @@ export function createCdpManager({
             );
             return false;
           }
-          const kindLabel = isSidecarSubtarget ? 'sidecar subtarget (i18n)' : isSwarmIframe ? 'swarm iframe' : 'target';
+          const kindLabel = isSwarmIframe ? 'swarm iframe' : 'target';
           if (isSwarmIframe) {
             const swarmOriginKey = getTargetOriginKey(currentTargetUrl) || 'plugin://swarm';
             if (loggedSwarmInjectVersions.get(swarmOriginKey) !== cachedPatchVersion) {
@@ -972,7 +896,7 @@ export function createCdpManager({
         };
 
         const syncMetricsForSession = async (force = false, { forceQuota = false } = {}) => {
-          if (isSubtarget || !hostConfirmed) return;
+          if (isSwarmIframe || !hostConfirmed) return;
           const { activeConfig } = bundleCtrl.getState();
           if (!hasAnyTelemetrySurface(activeConfig)) return;
 
@@ -1136,20 +1060,6 @@ export function createCdpManager({
           if (!hostConfirmed || !checkLockOwnership()) return;
           try {
             const { activeConfig, cachedPatchVersion } = bundleCtrl.getState();
-            if (isSidecarSubtarget) {
-              const expectedVer =
-                activeConfig.enabled && activeConfig.modules?.i18n
-                  ? cachedPatchVersion
-                  : `${cachedPatchVersion}-off`;
-              const checkRes = await send('Runtime.evaluate', {
-                expression: `window.__ag_i18n_patch_version === ${JSON.stringify(expectedVer)}`,
-                returnByValue: true
-              });
-              if (checkRes?.result?.result?.value !== true) {
-                await inject();
-              }
-              return;
-            }
             const checkRes = await send('Runtime.evaluate', {
               expression:
                 '((window.__ag_last_daemon_hb = Date.now()), window.__ag_refresh_wait_ui && window.__ag_refresh_wait_ui(), window.__ag_patch_version === ' +
@@ -1202,11 +1112,11 @@ export function createCdpManager({
           if (entryRef) entryRef.hostConfirmed = true;
           hadAttachedTarget = true;
           fastWatchUntilMs = 0;
-          if (!isSubtarget && typeof cdpRelaunchCtrl.markCdpAttached === 'function') {
+          if (!isSwarmIframe && typeof cdpRelaunchCtrl.markCdpAttached === 'function') {
             cdpRelaunchCtrl.markCdpAttached(endpoint.channel);
           }
 
-          const kindLabel = isSidecarSubtarget ? 'sidecar subtarget' : isSwarmIframe ? 'swarm iframe' : 'target';
+          const kindLabel = isSwarmIframe ? 'swarm iframe' : 'target';
           if (isSwarmIframe) {
             const swarmOriginKey = getTargetOriginKey(currentTargetUrl) || 'plugin://swarm';
             if (!loggedSwarmAttachedOrigins.has(swarmOriginKey)) {
@@ -1221,7 +1131,7 @@ export function createCdpManager({
             );
           }
           // Privileged bindings are ONLY registered on confirmed top-level host pages, never on subtargets/iframes.
-          if (!isSubtarget) {
+          if (!isSwarmIframe) {
             await send('Target.setDiscoverTargets', { discover: true }).catch(() => {});
             await send('Runtime.addBinding', { name: '__agRequestMetrics' });
             await send('Runtime.addBinding', { name: '__agRequestQuotaRefresh' });
@@ -1236,7 +1146,7 @@ export function createCdpManager({
           }
           await updateNewDocScript();
           const ok = await inject();
-          if (!isSubtarget) {
+          if (!isSwarmIframe) {
             const modeRes = await send('Runtime.evaluate', {
               expression: `document.documentElement ? (document.documentElement.getAttribute('data-ag-theme-mode') || '') : ''`,
               returnByValue: true
@@ -1288,7 +1198,7 @@ export function createCdpManager({
             if (msg.method === 'Runtime.bindingCalled') {
               const callerCtxId = msg.params?.executionContextId;
               if (
-                isSubtarget ||
+                isSwarmIframe ||
                 !hostConfirmed ||
                 typeof callerCtxId !== 'number' ||
                 (mainFrameContextIds.size > 0 && !mainFrameContextIds.has(callerCtxId))
@@ -1334,7 +1244,7 @@ export function createCdpManager({
               return;
             }
             if (msg.method === 'Runtime.bindingCalled' && msg.params?.name === '__agRequestPromptSuggestion') {
-              if (isSubtarget || !hostConfirmed) return;
+              if (isSwarmIframe || !hostConfirmed) return;
               let req = {};
               try {
                 req = msg.params.payload ? JSON.parse(String(msg.params.payload)) : {};
@@ -1433,7 +1343,7 @@ export function createCdpManager({
               return;
             }
             if (msg.method === 'Runtime.bindingCalled' && msg.params?.name === '__agRequestUsageAnalytics') {
-              if (isSubtarget || !hostConfirmed || ws.readyState !== WebSocket.OPEN) return;
+              if (isSwarmIframe || !hostConfirmed || ws.readyState !== WebSocket.OPEN) return;
               let req;
               try {
                 req = JSON.parse(msg.params.payload);
@@ -1491,7 +1401,7 @@ export function createCdpManager({
               return;
             }
             if (msg.method === 'Runtime.bindingCalled' && msg.params?.name === '__agOpenExternalUrl') {
-              if (isSubtarget || !hostConfirmed) return;
+              if (isSwarmIframe || !hostConfirmed) return;
               let req = {};
               try {
                 req = msg.params.payload ? JSON.parse(String(msg.params.payload)) : {};
@@ -1501,7 +1411,7 @@ export function createCdpManager({
               return;
             }
             if (msg.method === 'Runtime.bindingCalled' && msg.params?.name === '__agGetProjectOrganizerData') {
-              if (isSubtarget || !hostConfirmed) return;
+              if (isSwarmIframe || !hostConfirmed) return;
               let req = {};
               try {
                 req = msg.params.payload ? JSON.parse(String(msg.params.payload)) : {};
@@ -1559,7 +1469,7 @@ export function createCdpManager({
               return;
             }
             if (msg.method === 'Runtime.bindingCalled' && msg.params?.name === '__agSaveProjectOrganizerConfig') {
-              if (isSubtarget || !hostConfirmed) return;
+              if (isSwarmIframe || !hostConfirmed) return;
               let req = {};
               try {
                 req = msg.params.payload ? JSON.parse(String(msg.params.payload)) : {};
@@ -1608,7 +1518,7 @@ export function createCdpManager({
               return;
             }
             if (msg.method === 'Runtime.bindingCalled' && msg.params?.name === '__agGetSettingsState') {
-              if (isSubtarget || !hostConfirmed) return;
+              if (isSwarmIframe || !hostConfirmed) return;
               let req = {};
               try {
                 req = msg.params.payload ? JSON.parse(String(msg.params.payload)) : {};
@@ -1676,7 +1586,7 @@ export function createCdpManager({
               return;
             }
             if (msg.method === 'Runtime.bindingCalled' && msg.params?.name === '__agUpdateSettings') {
-              if (isSubtarget || !hostConfirmed) return;
+              if (isSwarmIframe || !hostConfirmed) return;
               let req = {};
               try {
                 req = msg.params.payload ? JSON.parse(String(msg.params.payload)) : {};
@@ -1736,7 +1646,7 @@ export function createCdpManager({
               return;
             }
             if (!initialAttachDone) return;
-            if (!isSubtarget && hostConfirmed) {
+            if (!isSwarmIframe && hostConfirmed) {
               const { activeConfig } = bundleCtrl.getState();
               if (
                 shouldTriggerImmediateTargetDiscovery(msg, attachedTargets, {
@@ -1806,7 +1716,6 @@ export function createCdpManager({
           syncMetricsForSession,
           endpoint,
           isSwarmIframe,
-          isSidecarSubtarget,
           parentId: target.parentId || null,
           hostConfirmed,
           updateTargetUrl: (u) => {
@@ -1832,7 +1741,7 @@ export function createCdpManager({
     try {
       if (syncTickCount % 24 === 1) trimDaemonLogsIfNeeded(runOnce);
       const bundleChanged = bundleCtrl.rebuildBundleIfNeeded();
-      if ([...attachedTargets.values()].some(entry => entry.hostConfirmed && !entry.isSwarmIframe && !entry.isSidecarSubtarget))
+      if ([...attachedTargets.values()].some(entry => entry.hostConfirmed && !entry.isSwarmIframe))
         void syncOrganizers();
       if (promptSuggester && typeof promptSuggester.syncState === 'function') {
         promptSuggester.syncState();
@@ -1943,10 +1852,6 @@ export function createCdpManager({
           if (isSkippedTargetCoolingDown(skippedNonHostTargets.get(t.id), getTargetOriginKey(t.url), nowMs)) {
             continue;
           }
-          // Non-Swarm sidecar subtargets only need attachment when i18n is enabled or an already-attached subtarget needs cleanup.
-          if (kind === 'sidecar-subtarget' && !attachedTargets.has(t.id) && !(activeConfig.enabled && activeConfig.modules?.i18n)) {
-            continue;
-          }
           activeTargetIds.add(t.id);
           if (kind === 'page') {
             pendingPages.push({ page: t, endpoint, kind });
@@ -1980,7 +1885,7 @@ export function createCdpManager({
         }
       };
 
-      // Attach confirmed host pages first so child sidecar/webview parent checks resolve on the same tick.
+      // Attach confirmed host pages first so Swarm frames inherit the host mode.
       await syncTargetBatch(pendingPages);
       await syncTargetBatch(pendingSubtargets);
 

@@ -67,8 +67,8 @@ test('normalizeProjectOrganizerConfig validates fields, drops orphan categories,
 test('sanitizeConfigPatch supports modules.projectOrganizer and projectOrganizer payload without clobbering sibling keys', () => {
   const base = {
     enabled: true,
-    preset: 'codex-pure-white',
-    modules: { theme: true, i18n: true, projectOrganizer: true }
+    channel: 'stable',
+    modules: { metrics: true, projectOrganizer: true }
   };
   const next = sanitizeConfigPatch(base, {
     modules: { projectOrganizer: false },
@@ -79,8 +79,8 @@ test('sanitizeConfigPatch supports modules.projectOrganizer and projectOrganizer
       hibernatedProjectIds: ['p2']
     }
   });
-  assert.equal(next.preset, 'codex-pure-white');
-  assert.equal(next.modules.theme, true);
+  assert.equal(next.channel, 'stable');
+  assert.equal(next.modules.metrics, true);
   assert.equal(next.modules.projectOrganizer, false);
   assert.equal(next.projectOrganizer.categories.length, 1);
   assert.deepEqual(next.projectOrganizer.hibernatedProjectIds, ['p2']);
@@ -167,7 +167,7 @@ test('parseConversationListResponse and createQuotaClient.listConversations pagi
 
 test('Project organizer runtime bundle executes cleanly in isolated VM without ReferenceError and cleans up on disable', () => {
   const runtimeDir = path.join(ROOT_DIR, 'core', 'runtime');
-  const script = ['00-head.js', '68-project-organizer.js', '90-tail.js']
+  const script = ['00-head.js', '20-theme-sync.js', '68-project-organizer.js', '90-tail.js']
     .map((f) => fs.readFileSync(path.join(runtimeDir, f), 'utf8'))
     .join('\n');
 
@@ -184,7 +184,7 @@ test('Project organizer runtime bundle executes cleanly in isolated VM without R
       innerHTML: '',
       scrollTop: 0,
       style: { removeProperty() {}, setProperty() {} },
-      classList: { toggle() {}, add() {}, remove() {} },
+      classList: { contains() { return false; }, toggle() {}, add() {}, remove() {} },
       setAttribute(k, v) {
         attrs.set(k, String(v));
         if (k === 'id') {
@@ -308,7 +308,7 @@ test('Project organizer runtime bundle executes cleanly in isolated VM without R
   const bootPayload = {
     version: '1.4.1-test',
     enabled: true,
-    modules: { theme: false, i18n: false, metrics: false, projectOrganizer: true },
+    modules: { metrics: false, projectOrganizer: true },
     projectOrganizer: {
       viewMode: 'categories',
       categories: [{ id: 'cat_dev', name: '开发工具', collapsed: false }],
@@ -352,7 +352,7 @@ test('Project organizer runtime bundle executes cleanly in isolated VM without R
 
 test('Project organizer renders running/completed breathing states across category/project/conv and syncs immediately via live probe', async () => {
   const runtimeDir = path.join(ROOT_DIR, 'core', 'runtime');
-  const script = ['00-head.js', '68-project-organizer.js', '90-tail.js']
+  const script = ['00-head.js', '20-theme-sync.js', '68-project-organizer.js', '90-tail.js']
     .map((f) => fs.readFileSync(path.join(runtimeDir, f), 'utf8'))
     .join('\n');
 
@@ -369,7 +369,7 @@ test('Project organizer renders running/completed breathing states across catego
       innerHTML: '',
       scrollTop: 0,
       style: { removeProperty() {}, setProperty() {} },
-      classList: { toggle() {}, add() {}, remove() {} },
+      classList: { contains() { return false; }, toggle() {}, add() {}, remove() {} },
       setAttribute(k, v) {
         attrs.set(k, String(v));
         if (k === 'id') {
@@ -503,7 +503,7 @@ test('Project organizer renders running/completed breathing states across catego
   const bootPayload = {
     version: '1.4.1-test',
     enabled: true,
-    modules: { theme: false, i18n: false, metrics: false, projectOrganizer: true },
+    modules: { metrics: false, projectOrganizer: true },
     projectOrganizer: {
       viewMode: 'categories',
       categories: [
@@ -569,7 +569,7 @@ test('Project organizer renders running/completed breathing states across catego
 
 test('Project organizer project menu wires native Project Settings, Reveal in Finder, capability guards, and fallbacks', () => {
   const runtimeDir = path.join(ROOT_DIR, 'core', 'runtime');
-  const script = ['00-head.js', '68-project-organizer.js', '90-tail.js']
+  const script = ['00-head.js', '20-theme-sync.js', '68-project-organizer.js', '90-tail.js']
     .map((f) => fs.readFileSync(path.join(runtimeDir, f), 'utf8'))
     .join('\n');
 
@@ -589,7 +589,7 @@ test('Project organizer project menu wires native Project Settings, Reveal in Fi
       offsetWidth: 200,
       offsetHeight: 180,
       style: { removeProperty() {}, setProperty() {} },
-      classList: { toggle() {}, add() {}, remove() {} },
+      classList: { contains() { return false; }, toggle() {}, add() {}, remove() {} },
       getBoundingClientRect() {
         return { left: 20, right: 220, top: 40, bottom: 68, width: 200, height: 28 };
       },
@@ -851,7 +851,7 @@ test('Project organizer project menu wires native Project Settings, Reveal in Fi
   const bootPayload = {
     version: '1.4.1-test',
     enabled: true,
-    modules: { theme: false, i18n: false, metrics: false, projectOrganizer: true },
+    modules: { metrics: false, projectOrganizer: true },
     projectOrganizer: {
       viewMode: 'categories',
       categories: [{ id: 'cat_dev', name: '开发', collapsed: false }],
@@ -992,7 +992,7 @@ test('Project organizer project menu wires native Project Settings, Reveal in Fi
 
 test('Project organizer renders mixed running/completed category badge, acknowledges completed conv on click, and respects hidden-tab hold', async () => {
   const runtimeDir = path.join(ROOT_DIR, 'core', 'runtime');
-  const script = ['00-head.js', '68-project-organizer.js', '90-tail.js']
+  const script = ['00-head.js', '20-theme-sync.js', '68-project-organizer.js', '90-tail.js']
     .map((f) => fs.readFileSync(path.join(runtimeDir, f), 'utf8'))
     .join('\n');
 
@@ -1011,7 +1011,7 @@ test('Project organizer renders mixed running/completed category badge, acknowle
       innerHTML: '',
       scrollTop: 0,
       style: { removeProperty() {}, setProperty() {} },
-      classList: { toggle() {}, add() {}, remove() {} },
+      classList: { contains() { return false; }, toggle() {}, add() {}, remove() {} },
       setAttribute(k, v) {
         attrs.set(k, String(v));
         if (k === 'id') {
@@ -1133,7 +1133,7 @@ test('Project organizer renders mixed running/completed category badge, acknowle
   const bootPayload = {
     version: '1.4.1-test',
     enabled: true,
-    modules: { theme: false, i18n: false, metrics: false, projectOrganizer: true },
+    modules: { metrics: false, projectOrganizer: true },
     projectOrganizer: {
       viewMode: 'categories',
       categories: [{ id: 'cat_mix', name: '混合分类', collapsed: false }],
@@ -1233,7 +1233,7 @@ test('Project organizer renders mixed running/completed category badge, acknowle
 
 async function createOrganizerMenuFixture(config = {}, { cloudProjectOrganizer, localStorage, storageReady = true, pmsReady = true, mounted = true } = {}) {
   const runtimeDir = path.join(ROOT_DIR, 'core', 'runtime');
-  const script = ['00-head.js', '68-project-organizer.js', '90-tail.js']
+  const script = ['00-head.js', '20-theme-sync.js', '68-project-organizer.js', '90-tail.js']
     .map((f) => fs.readFileSync(path.join(runtimeDir, f), 'utf8'))
     .join('\n');
 
@@ -1255,7 +1255,7 @@ async function createOrganizerMenuFixture(config = {}, { cloudProjectOrganizer, 
       offsetWidth: 200,
       offsetHeight: 220,
       style: { removeProperty() {}, setProperty() {} },
-      classList: { toggle() {}, add() {}, remove() {} },
+      classList: { contains() { return false; }, toggle() {}, add() {}, remove() {} },
       getBoundingClientRect() {
         return { left: 20, right: 220, top: 40, bottom: 68, width: 200, height: 28 };
       },
@@ -1565,7 +1565,7 @@ async function createOrganizerMenuFixture(config = {}, { cloudProjectOrganizer, 
     cloudProjectOrganizer,
     version: '1.4.1-test',
     enabled: true,
-    modules: { theme: false, i18n: false, metrics: false, projectOrganizer: true },
+    modules: { metrics: false, projectOrganizer: true },
     projectOrganizer: {
       viewMode: 'categories',
       categories: [{ id: 'cat_dev', name: '研发', collapsed: false }],
@@ -2149,7 +2149,7 @@ test('Project organizer conversation rows support native right-click menu, verti
 
 test('Side question (/btw) tracks running & completed states across aux tabs, header pill, aux toggle, sidebar rows, and native completion toast', async () => {
   const runtimeDir = path.join(ROOT_DIR, 'core', 'runtime');
-  const script = ['00-head.js', '68-project-organizer.js', '90-tail.js']
+  const script = ['00-head.js', '20-theme-sync.js', '68-project-organizer.js', '90-tail.js']
     .map((f) => fs.readFileSync(path.join(runtimeDir, f), 'utf8'))
     .join('\n');
 
@@ -2168,7 +2168,7 @@ test('Side question (/btw) tracks running & completed states across aux tabs, he
       innerHTML: '',
       scrollTop: 0,
       style: { removeProperty() {}, setProperty() {} },
-      classList: { toggle() {}, add() {}, remove() {} },
+      classList: { contains() { return false; }, toggle() {}, add() {}, remove() {} },
       setAttribute(k, v) {
         attrs.set(k, String(v));
         if (k === 'id') {
@@ -2440,7 +2440,7 @@ test('Side question (/btw) tracks running & completed states across aux tabs, he
   const bootPayload = {
     enabled: true,
     version: '1.4.1-test',
-    modules: { projectOrganizer: true, theme: false, i18n: false, metrics: false, promptSuggestions: false },
+    modules: { projectOrganizer: true, metrics: false, promptSuggestions: false },
     projectOrganizer: {
       viewMode: 'categories',
       categories: [{ id: 'cat-net', name: '运维', collapsed: false }],
@@ -2539,7 +2539,7 @@ test('Side question (/btw) tracks running & completed states across aux tabs, he
 
 test('Project organizer keeps project order fixed while running and supports long-press drag reorder for projects and categories', async () => {
   const runtimeDir = path.join(ROOT_DIR, 'core', 'runtime');
-  const script = ['00-head.js', '68-project-organizer.js', '90-tail.js']
+  const script = ['00-head.js', '20-theme-sync.js', '68-project-organizer.js', '90-tail.js']
     .map((f) => fs.readFileSync(path.join(runtimeDir, f), 'utf8'))
     .join('\n');
 
@@ -2571,7 +2571,7 @@ test('Project organizer keeps project order fixed while running and supports lon
         removeProperty() {},
         setProperty() {}
       },
-      classList: { toggle() {}, add() {}, remove() {} },
+      classList: { contains() { return false; }, toggle() {}, add() {}, remove() {} },
       _rect: { left: 0, top: 0, right: 260, bottom: 500, width: 260, height: 500 },
       getBoundingClientRect() {
         return this._rect;
@@ -2752,7 +2752,7 @@ test('Project organizer keeps project order fixed while running and supports lon
   const bootPayload = {
     version: '1.4.1-test',
     enabled: true,
-    modules: { theme: false, i18n: false, metrics: false, projectOrganizer: true },
+    modules: { metrics: false, projectOrganizer: true },
     projectOrganizer: {
       viewMode: 'categories',
       categories: [
@@ -3021,7 +3021,7 @@ test('Project organizer keeps project order fixed while running and supports lon
 
 test('Project organizer keeps conversations running during background tasks/subagents and avoids premature 已完成 badges', async () => {
   const runtimeDir = path.join(ROOT_DIR, 'core', 'runtime');
-  const script = ['00-head.js', '68-project-organizer.js', '90-tail.js']
+  const script = ['00-head.js', '20-theme-sync.js', '68-project-organizer.js', '90-tail.js']
     .map((f) => fs.readFileSync(path.join(runtimeDir, f), 'utf8'))
     .join('\n');
 
@@ -3198,7 +3198,7 @@ test('Project organizer keeps conversations running during background tasks/suba
   const bootPayload = {
     enabled: true,
     version: '1.5.1-test',
-    modules: { projectOrganizer: true, theme: false, i18n: false, metrics: false, promptSuggestions: false },
+    modules: { projectOrganizer: true, metrics: false, promptSuggestions: false },
     projectOrganizer: {
       viewMode: 'categories',
       categories: [{ id: 'cat-1', name: '业务', collapsed: false }],
@@ -3307,7 +3307,7 @@ test('Project organizer keeps conversations running during background tasks/suba
 
 test('Main conversation titlebar renders side-question-style status pill (running elapsed, completed hold, split panes, native view, and cleanup)', async () => {
   const runtimeDir = path.join(ROOT_DIR, 'core', 'runtime');
-  const script = ['00-head.js', '68-project-organizer.js', '90-tail.js']
+  const script = ['00-head.js', '20-theme-sync.js', '68-project-organizer.js', '90-tail.js']
     .map((f) => fs.readFileSync(path.join(runtimeDir, f), 'utf8'))
     .join('\n');
 
@@ -3570,7 +3570,7 @@ test('Main conversation titlebar renders side-question-style status pill (runnin
   const bootPayload = {
     enabled: true,
     version: '1.5.1-test',
-    modules: { projectOrganizer: true, theme: false, i18n: false, metrics: false, promptSuggestions: false },
+    modules: { projectOrganizer: true, metrics: false, promptSuggestions: false },
     projectOrganizer: {
       viewMode: 'categories',
       categories: [{ id: 'cat-1', name: '项目', collapsed: false }],
@@ -3765,7 +3765,7 @@ test('Main conversation titlebar renders side-question-style status pill (runnin
   const nativeBoot = {
     enabled: true,
     version: '1.5.1-test',
-    modules: { projectOrganizer: true, theme: false, i18n: false, metrics: false, promptSuggestions: false },
+    modules: { projectOrganizer: true, metrics: false, promptSuggestions: false },
     projectOrganizer: { viewMode: 'native', categories: [], projectCategory: {}, expandedProjectIds: [], hibernatedProjectIds: [], projectNames: {} }
   };
   vm.runInNewContext(script.replace('})(__AG_BOOT_PAYLOAD__);', `})(${JSON.stringify(nativeBoot)});`), nativeSandbox);

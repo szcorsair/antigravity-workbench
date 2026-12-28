@@ -16,48 +16,17 @@ export const BASE_SPARSE_PATHS = Object.freeze([
   '/core/daemon/paths.mjs',
   '/core/daemon/cdp-bridge.mjs',
   '/core/daemon/cdp-relaunch.mjs',
+  '/core/styles/00-base.css',
   '/core/styles/42-project-organizer.css',
   '/core/styles/45-settings-ui.css',
   '/core/runtime/00-head.js',
+  '/core/runtime/20-theme-sync.js',
   '/core/runtime/68-project-organizer.js',
   '/core/runtime/75-settings-ui.js',
   '/core/runtime/90-tail.js'
 ]);
 
 export const FEATURE_GROUPS = Object.freeze({
-  theme: {
-    id: 'theme',
-    label: 'Codex 风格昼夜主题 (codex-pure-white / codex-dark)',
-    configKeys: ['theme'],
-    sparsePaths: [
-      '/core/styles/00-base.css',
-      '/core/styles/10-light-codex.css',
-      '/core/styles/20-dark-codex.css',
-      '/core/runtime/20-theme-sync.js'
-    ],
-    coreRelPaths: [
-      'styles/00-base.css',
-      'styles/10-light-codex.css',
-      'styles/20-dark-codex.css',
-      'runtime/20-theme-sync.js'
-    ],
-    aliases: ['theme', 'codex', 'style', 'styles', 'css', 'dark', 'light']
-  },
-  i18n: {
-    id: 'i18n',
-    label: '全面中文界面汉化 (5,400+ 词条与动态规则引擎)',
-    configKeys: ['i18n'],
-    sparsePaths: [
-      '/core/i18n.json',
-      '/core/runtime/60-i18n-engine.js',
-      '/user/i18n.override.json'
-    ],
-    coreRelPaths: [
-      'i18n.json',
-      'runtime/60-i18n-engine.js'
-    ],
-    aliases: ['i18n', 'zh', 'cn', 'chinese', 'locale', 'l10n', 'translate']
-  },
   metrics: {
     id: 'metrics',
     label: '统一遥测（顶栏三胶囊、融合底栏四详卡、实时额度与每轮尾标）',
@@ -151,7 +120,7 @@ function parseFeatureTokenList(raw) {
     .map((s) => s.trim().toLowerCase())
     .filter(Boolean);
   if (tokens.length === 0) {
-    throw new Error('Empty feature list. Expected one or more of: theme, i18n, metrics, fixes, suggest, analytics, all');
+    throw new Error('Empty feature list. Expected one or more of: metrics, fixes, suggest, analytics, all');
   }
   const ids = [];
   for (const tok of tokens) {
@@ -160,7 +129,7 @@ function parseFeatureTokenList(raw) {
     }
     const resolved = ALIAS_TO_FEATURE.get(tok);
     if (!resolved) {
-      throw new Error(`Unknown feature "${tok}". Valid options: theme, i18n, metrics, fixes, suggest, analytics, all`);
+      throw new Error(`Unknown feature "${tok}". Valid options: metrics, fixes, suggest, analytics, all`);
     }
     if (!ids.includes(resolved)) ids.push(resolved);
   }
@@ -203,7 +172,7 @@ export function parseFeatureSelection({ onlyArg = null, withoutArg = null } = {}
 }
 
 export function getSparseCheckoutPaths(
-  selected = { theme: true, i18n: true, metrics: true, fixes: true, suggest: false, analytics: true }
+  selected = { metrics: true, fixes: true, suggest: false, analytics: true }
 ) {
   const out = [...BASE_SPARSE_PATHS];
   for (const [id, meta] of Object.entries(FEATURE_GROUPS)) {

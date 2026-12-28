@@ -5,6 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
+import { Readable } from 'node:stream';
 import os from 'node:os';
 import path from 'node:path';
 import {
@@ -132,7 +133,7 @@ test('shouldTriggerImmediateTargetDiscovery matches Swarm iframes, new host page
     false
   );
 
-  // Non-Swarm plugin:// sidecar iframes ALSO trigger immediate discovery (avoid 12.5s poll delay)
+  // Non-Swarm frames need no injection or discovery.
   assert.equal(
     shouldTriggerImmediateTargetDiscovery(
       {
@@ -147,7 +148,7 @@ test('shouldTriggerImmediateTargetDiscovery matches Swarm iframes, new host page
       },
       attachedSet
     ),
-    true
+    false
   );
 
   // Non-plugin iframes are rejected on Target.*
@@ -331,7 +332,6 @@ test('shouldTriggerImmediateTargetDiscovery matches Swarm iframes, new host page
     false
   );
 
-  // 3. Page.frameNavigated: child plugin:// frames (Swarm & sidecar) trigger immediate discovery
   assert.equal(
     shouldTriggerImmediateTargetDiscovery(
       {
@@ -346,7 +346,7 @@ test('shouldTriggerImmediateTargetDiscovery matches Swarm iframes, new host page
       },
       attachedSet
     ),
-    true
+    false
   );
   assert.equal(
     shouldTriggerImmediateTargetDiscovery(
@@ -466,36 +466,26 @@ test('shouldTriggerImmediateTargetDiscovery matches Swarm iframes, new host page
   assert.equal(shouldTriggerImmediateTargetDiscovery(null, attachedSet), false);
 });
 
-test('createCdpManager enables Target.setDiscoverTargets on host pages and attaches Swarm iframes immediately on CDP events', async () => {
+test('createCdpManager enables Target.setDiscoverTargets on host pages and attaches Swarm iframes immediately on CDP events', async (t) => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-cdp-event-test-'));
   const portFile = path.join(tmpDir, 'DevToolsActivePort');
   let targetList = [];
   let listFetchCount = 0;
   let holdNextListResponse = null;
 
-  const server = http.createServer((req, res) => {
-    if (req.url === '/json/list') {
-      listFetchCount += 1;
-      const bodySnapshot = JSON.stringify(targetList);
-      const sendList = () => {
-        res.writeHead(200, { 'content-type': 'application/json' });
-        res.end(bodySnapshot);
-      };
-      if (holdNextListResponse) {
-        const releaseHook = holdNextListResponse;
-        holdNextListResponse = null;
-        releaseHook(sendList);
-      } else {
-        sendList();
-      }
-      return;
-    }
-    res.writeHead(404);
-    res.end();
+  const port = 12345;
+  t.mock.method(http, 'get', (options, respond) => {
+    assert.equal(options.host, '127.0.0.1');
+    assert.equal(options.port, port);
+    assert.equal(options.path, '/json/list');
+    const stream = Readable.from([JSON.stringify(targetList)]);
+    listFetchCount++;
+    const hold = holdNextListResponse;
+    holdNextListResponse = null;
+    if (hold) hold(() => respond(stream));
+    else respond(stream);
+    return stream;
   });
-
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const { port } = server.address();
   fs.writeFileSync(portFile, `${port}\n/devtools/browser/test\n`, 'utf8');
 
   const socketsByUrl = new Map();
@@ -711,7 +701,6 @@ test('createCdpManager enables Target.setDiscoverTargets on host pages and attac
   } finally {
     if (manager) manager.closeAll();
     globalThis.WebSocket = OrigWebSocket;
-    server.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

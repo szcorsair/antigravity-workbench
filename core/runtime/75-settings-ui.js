@@ -1,6 +1,6 @@
 /**
  * Part 75: Embedded Native Codex Settings Panel (inside Antigravity Settings Modal)
- * Mounts a native-style "Codex 主题" tab into [data-testid="settings-sidebar"],
+ * Mounts a native-style "工作台增强" tab into [data-testid="settings-sidebar"],
  * persists changes to user/config.json via CDP bindings with ~200ms hot-reload,
  * and provides a 2-level popover cascading model picker populated from `agy models`.
  */
@@ -181,26 +181,22 @@
       }
 
       function isZhUi() {
-        return Boolean(uiState.config.modules.i18n);
+        return isOfficialChineseUi();
       }
 
       function getStrings() {
         if (isZhUi()) {
           return {
-            navTitle: 'Codex 主题',
-            pageTitle: 'Codex 主题',
-            manualRefreshLabel: '手动刷新主题与配置',
+            navTitle: '工作台增强',
+            pageTitle: '工作台增强',
+            manualRefreshLabel: '重新加载配置',
             savedBadge: '已同步',
             refreshedBadge: '已刷新',
             githubLabel: 'GitHub',
             feedbackLabel: '反馈',
-            subtitlePrefix: '管理主题配色、中文界面、会话统计与可选增强模块，修改实时同步至 ',
+            subtitlePrefix: '管理会话统计、项目整理、用量分析与可选增强功能，修改实时同步至 ',
             subtitleSuffix: '。',
             secCore: '核心模块',
-            modTheme: 'Codex 昼夜主题',
-            modThemeDesc: '浅色纯白与中性炭灰深色配色，随 IDE 外观自动切换',
-            modI18n: '中文界面汉化',
-            modI18nDesc: '内置 5,400+ 界面词条与动态规则，原地更新不影响交互，关闭即恢复英文',
             modMetrics: '遥测与额度监控总开关',
             modMetricsDesc: '统一驱动顶栏三胶囊、底栏融合状态栏与每轮尾标，关闭后隐藏全部遥测展示',
             modProjectOrganizer: '侧边栏项目分类与休眠',
@@ -281,20 +277,16 @@
           };
         }
         return {
-          navTitle: 'Codex Theme',
-          pageTitle: 'Codex Theme',
-          manualRefreshLabel: 'Reload theme & config',
+          navTitle: 'Workbench Enhancements',
+          pageTitle: 'Workbench Enhancements',
+          manualRefreshLabel: 'Reload configuration',
           savedBadge: 'Synced',
           refreshedBadge: 'Refreshed',
           githubLabel: 'GitHub',
           feedbackLabel: 'Feedback',
-          subtitlePrefix: 'Manage theme colors, localization, live telemetry, and opt-in modules. Changes sync directly to ',
+          subtitlePrefix: 'Manage telemetry, project organization, usage analytics, and optional enhancements. Changes sync directly to ',
           subtitleSuffix: '.',
           secCore: 'Core Modules',
-          modTheme: 'Codex Light & Dark Theme',
-          modThemeDesc: 'Pure white light and charcoal dark palettes that follow IDE appearance automatically',
-          modI18n: 'Chinese UI Localization',
-          modI18nDesc: '5,400+ built-in UI entries with dynamic rules applied in place; disable to restore English',
           modMetrics: 'Unified Telemetry & Quota Master Switch',
           modMetricsDesc: 'Drives topbar 3 capsules, fused composer status bar, and per-turn trailing badges from one snapshot',
           modProjectOrganizer: 'Sidebar Project Categories & Hibernation',
@@ -1145,30 +1137,6 @@
           escHtml(s.secCore) +
           '</span></div>' +
           '<div class="ag-s-card">' +
-          '<div class="ag-s-row"><div class="ag-s-row-main">' +
-          '<div class="ag-s-row-info"><label class="ag-s-row-label" for="ag-s-sw-theme">' +
-          escHtml(s.modTheme) +
-          '</label><div class="ag-s-row-desc">' +
-          escHtml(s.modThemeDesc) +
-          '</div></div>' +
-          '<input id="ag-s-sw-theme" type="checkbox" switch role="switch" class="ag-s-switch" data-bind-mod="theme" aria-label="' +
-          escHtml(s.modTheme) +
-          '" ' +
-          (mods.theme !== false ? 'checked' : '') +
-          ' />' +
-          '</div></div>' +
-          '<div class="ag-s-row"><div class="ag-s-row-main">' +
-          '<div class="ag-s-row-info"><label class="ag-s-row-label" for="ag-s-sw-i18n">' +
-          escHtml(s.modI18n) +
-          '</label><div class="ag-s-row-desc">' +
-          escHtml(s.modI18nDesc) +
-          '</div></div>' +
-          '<input id="ag-s-sw-i18n" type="checkbox" switch role="switch" class="ag-s-switch" data-bind-mod="i18n" aria-label="' +
-          escHtml(s.modI18n) +
-          '" ' +
-          (mods.i18n !== false ? 'checked' : '') +
-          ' />' +
-          '</div></div>' +
           '<div class="ag-s-row"><div class="ag-s-row-main">' +
           '<div class="ag-s-row-info"><label class="ag-s-row-label" for="ag-s-sw-metrics">' +
           escHtml(s.modMetrics) +

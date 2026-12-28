@@ -28,8 +28,6 @@ export const DEFAULT_TELEMETRY_PREFS = Object.freeze({
 });
 
 export const EDITABLE_MODULE_KEYS = Object.freeze([
-  'theme',
-  'i18n',
   'metrics',
   'topbarCapsules',
   'bottomStatusBar',

@@ -1,9 +1,9 @@
 /* ============================================================================
  * core/styles/45-settings-ui.css — Embedded Native Codex Settings Panel &
- * 2-Level Cascading Model Picker (Light & Dark Codex Tokens)
+ * 2-Level Cascading Model Picker (Native tokens)
  * ============================================================================ */
 
-/* Default: inherit native Antigravity theme tokens cleanly when Codex Theme is OFF */
+/* Default: inherit native Antigravity theme tokens cleanly */
 #ag-settings-nav-wrap,
 #ag-settings-pane,
 #ag-settings-model-menu,
@@ -35,62 +35,9 @@
   --ag-s-mono: var(--font-mono, "SF Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace);
 }
 
-:is(html.dark body, body.dark, body.theme-dark, body[data-agy-theme].dark) :is(#ag-settings-nav-wrap, #ag-settings-pane, #ag-settings-model-menu, #ag-settings-effort-menu) {
+:is(html[data-ag-theme-mode="dark"] body, html.dark body, body.dark, body.theme-dark, body[data-agy-theme].dark) :is(#ag-settings-nav-wrap, #ag-settings-pane, #ag-settings-model-menu, #ag-settings-effort-menu) {
   --ag-s-switch-off: rgba(255, 255, 255, 0.22);
   --ag-s-seg-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
-  --ag-s-dropdown-shadow: 0 20px 44px -6px rgba(0, 0, 0, 0.72), 0 4px 12px rgba(0, 0, 0, 0.42);
-}
-
-/* Codex Light palette — applied ONLY when Codex Theme module is enabled (html[data-ag-preset]) */
-html[data-ag-preset]:not([data-ag-theme-mode="dark"]):not(:has(> body.dark)) :is(#ag-settings-nav-wrap, #ag-settings-pane, #ag-settings-model-menu, #ag-settings-effort-menu) {
-  --ag-s-bg: var(--background, #FFFFFF);
-  --ag-s-sidebar: var(--sidebar, #F9F9F9);
-  --ag-s-selected: var(--sidebar-secondary, #EFEFEF);
-  --ag-s-hover: rgba(0, 0, 0, 0.045);
-  --ag-s-card: var(--card, #FFFFFF);
-  --ag-s-surface: #F6F7F9;
-  --ag-s-border: rgba(0, 0, 0, 0.08);
-  --ag-s-hairline: rgba(0, 0, 0, 0.06);
-  --ag-s-fg: #0D0D0D;
-  --ag-s-fg-2: #525252;
-  --ag-s-fg-3: #858585;
-  --ag-s-primary: #2B7FFF;
-  --ag-s-focus: #2B7FFF;
-  --ag-s-switch-off: #D1D5DB;
-  --ag-s-ok: #10B981;
-  --ag-s-warn: #D97706;
-  --ag-s-err: #DC2626;
-  --ag-s-seg-bg: #F3F4F6;
-  --ag-s-seg-active: #FFFFFF;
-  --ag-s-seg-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
-  --ag-s-chip-bg: #F3F4F6;
-  --ag-s-badge-bg: #F3F4F6;
-}
-
-/* Codex Dark palette — applied ONLY when Codex Theme module is enabled */
-:is(html[data-ag-preset][data-ag-theme-mode="dark"] body, html[data-ag-preset].dark body, html[data-ag-preset] body.dark, html[data-ag-preset] body.theme-dark, html[data-ag-preset] body[data-agy-theme].dark) :is(#ag-settings-nav-wrap, #ag-settings-pane, #ag-settings-model-menu, #ag-settings-effort-menu) {
-  --ag-s-bg: var(--background, #181818);
-  --ag-s-sidebar: var(--sidebar, #232323);
-  --ag-s-selected: var(--sidebar-secondary, #353535);
-  --ag-s-hover: rgba(255, 255, 255, 0.06);
-  --ag-s-card: var(--card, #212121);
-  --ag-s-surface: #2B2B2B;
-  --ag-s-border: rgba(255, 255, 255, 0.09);
-  --ag-s-hairline: rgba(255, 255, 255, 0.07);
-  --ag-s-fg: #F5F5F5;
-  --ag-s-fg-2: #B8B8B8;
-  --ag-s-fg-3: #8E8E8E;
-  --ag-s-primary: #2C67C5;
-  --ag-s-focus: #60A5FA;
-  --ag-s-switch-off: #444444;
-  --ag-s-ok: #34D399;
-  --ag-s-warn: #FBBF24;
-  --ag-s-err: #F87171;
-  --ag-s-seg-bg: #2A2A2A;
-  --ag-s-seg-active: #3A3A3A;
-  --ag-s-seg-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
-  --ag-s-chip-bg: #2E2E2E;
-  --ag-s-badge-bg: #303030;
   --ag-s-dropdown-shadow: 0 20px 44px -6px rgba(0, 0, 0, 0.72), 0 4px 12px rgba(0, 0, 0, 0.42);
 }
 

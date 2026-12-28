@@ -547,9 +547,9 @@ function buildComposerDom({
   };
 }
 
-function mountTelemetryBundle(dom, bootOverrides = {}) {
+function mountTelemetryBundle(dom, { lang = 'en', ...bootOverrides } = {}) {
   const runtimeDir = path.join(ROOT_DIR, 'core', 'runtime');
-  const parts = ['00-head.js', '30-antigravity-probe.js', '40-status-machine.js', '50-telemetry-ui.js', '90-tail.js'];
+  const parts = ['00-head.js', '20-theme-sync.js', '30-antigravity-probe.js', '40-status-machine.js', '50-telemetry-ui.js', '90-tail.js'];
   const head = new FakeElement('HEAD');
   head._isRoot = true;
 
@@ -615,6 +615,7 @@ function mountTelemetryBundle(dom, bootOverrides = {}) {
     }
   };
 
+  fakeDocument.documentElement.lang = lang;
   const roCallbacks = [];
   let rafQueue = [];
   const settingsPatches = [];
@@ -623,8 +624,6 @@ function mountTelemetryBundle(dom, bootOverrides = {}) {
     {
       version: 'test',
       modules: {
-        theme: false,
-        i18n: false,
         metrics: true,
         topbarCapsules: true,
         bottomStatusBar: true,
@@ -632,13 +631,10 @@ function mountTelemetryBundle(dom, bootOverrides = {}) {
         promptSuggestions: false,
         deadlockHealer: false
       },
-      themeMode: 'auto',
-      i18nLocale: 'zh-CN',
       telemetryLayout: 'compact',
       telemetrySpeedView: 'waveform',
       telemetryQuotaDisplay: 'both',
       css: '',
-      i18n: { exact: {}, prefix: [], substring: [] }
     },
     bootOverrides
   );
@@ -1089,11 +1085,10 @@ test('Wide desktop composer (768px/754px) keeps 4-segment bar centered inline vi
   // Exact live Antigravity desktop geometry (2048px window -> 768px composer, 754px footer, left=202px, right=217px -> 327px freeWidth)
   const domZh = buildComposerDom({ withExplicitFooter: true, boxWidth: 768, footerWidth: 754, modelWidth: 174, rightWidth: 217 });
   const envZh = mountTelemetryBundle(domZh, {
+    lang: 'zh-CN',
     telemetryLayout: 'compact',
     telemetryQuotaDisplay: 'both',
     modules: {
-      theme: false,
-      i18n: true,
       metrics: true,
       topbarCapsules: true,
       bottomStatusBar: true,
@@ -1111,7 +1106,7 @@ test('Wide desktop composer (768px/754px) keeps 4-segment bar centered inline vi
   const pillZh = envZh.doc.getElementById('ag-live-metrics-pill');
   const textZh = pillZh.querySelector('.ag-live-metrics-text');
 
-  // 1) Chinese i18n active -> must render "上下文 15%" (never mixed "Ctx 15%") and "周 87%"
+  // 1) Official Chinese active -> must render "上下文 15%" (never mixed "Ctx 15%") and "周 87%"
   assert.match(textZh.innerHTML, />上下文<\/span><strong>15%<\/strong>/, 'Chinese mode must show 上下文 15%');
   assert.doesNotMatch(textZh.innerHTML, />Ctx<\/span>/, 'Chinese mode must not leak English Ctx abbreviation');
   assert.match(textZh.innerHTML, /周 87%/, 'Chinese mode must show 周 for weekly quota');
@@ -1148,14 +1143,12 @@ test('Wide desktop composer (768px/754px) keeps 4-segment bar centered inline vi
   assert.equal(pillZh.getAttribute('data-ag-inline-density'), 'snug');
   assert.equal(pillZh.parentElement, domZh.leftGroup);
 
-  // 5) English mode (modules.i18n === false) falls back cleanly to Ctx & Wk
+  // 5) English mode falls back cleanly to Ctx & Wk
   const domEn = buildComposerDom({ withExplicitFooter: true, boxWidth: 768, footerWidth: 754, modelWidth: 174, rightWidth: 217 });
   const envEn = mountTelemetryBundle(domEn, {
     telemetryLayout: 'compact',
     telemetryQuotaDisplay: 'both',
     modules: {
-      theme: false,
-      i18n: false,
       metrics: true,
       topbarCapsules: true,
       bottomStatusBar: true,
@@ -1166,8 +1159,8 @@ test('Wide desktop composer (768px/754px) keeps 4-segment bar centered inline vi
   });
   envEn.win.__ag_render_metrics(snap);
   const textEn = envEn.doc.getElementById('ag-live-metrics-pill').querySelector('.ag-live-metrics-text');
-  assert.match(textEn.innerHTML, />Ctx<\/span><strong>15%<\/strong>/, 'English mode (i18n: false) must fall back to Ctx');
-  assert.match(textEn.innerHTML, /Wk 87%/, 'English mode (i18n: false) must use Wk for weekly quota');
+  assert.match(textEn.innerHTML, />Ctx<\/span><strong>15%<\/strong>/, 'English mode must fall back to Ctx');
+  assert.match(textEn.innerHTML, /Wk 87%/, 'English mode must use Wk for weekly quota');
 });
 
 test('Topbar mounts strictly 3 capsules (Gemini / Claude / Speed) before right-side native controls with anti-occlusion collapse', () => {
@@ -1226,7 +1219,7 @@ test('Topbar mounts strictly 3 capsules (Gemini / Claude / Speed) before right-s
   // When topbarCapsules module is disabled, topbar does not mount
   const domOff = buildComposerDom({ withTitlebar: true });
   const envOff = mountTelemetryBundle(domOff, {
-    modules: { theme: false, i18n: false, metrics: true, topbarCapsules: false, bottomStatusBar: true, turnMetrics: true }
+    modules: { metrics: true, topbarCapsules: false, bottomStatusBar: true, turnMetrics: true }
   });
   envOff.win.__ag_render_metrics(makeUnifiedSnapshot(domOff.cid));
   assert.equal(envOff.doc.getElementById('ag-topbar-capsules'), null);
@@ -1573,7 +1566,7 @@ test('Cross-session cid isolation prevents leaking data to new/side panes, picks
   assert.match(mainText.innerHTML, /5h 34%/, 'bottom bar must retain fresher quota over stale cached cidA quota');
 });
 
-test('Telemetry & settings CSS support Codex light/dark palettes and contain zero legacy Antigravity-Token-Context or telemetryCacheMode references', () => {
+test('Telemetry & settings CSS support official appearance and contain zero legacy Antigravity-Token-Context or telemetryCacheMode references', () => {
   const telemetryCss = fs.readFileSync(path.join(ROOT_DIR, 'core', 'styles', '30-telemetry.css'), 'utf8');
   const settingsCss = fs.readFileSync(path.join(ROOT_DIR, 'core', 'styles', '45-settings-ui.css'), 'utf8');
   const telemetryJs = fs.readFileSync(path.join(ROOT_DIR, 'core', 'runtime', '50-telemetry-ui.js'), 'utf8');
@@ -1602,41 +1595,16 @@ test('Telemetry & settings CSS support Codex light/dark palettes and contain zer
   assert.match(settingsCss, /is-muted-group/);
 
   const baseCss = fs.readFileSync(path.join(ROOT_DIR, 'core', 'styles', '00-base.css'), 'utf8');
-  const darkCss = fs.readFileSync(path.join(ROOT_DIR, 'core', 'styles', '20-dark-codex.css'), 'utf8');
-  const native = ':where([data-testid="chat-composer-split-send"], .agy-split-send, [data-testid="suggested-input-tab-badge"])';
-  for (const css of [baseCss, darkCss]) {
-    const rules = css.split('\n').filter(line => line.includes('agentSidePanelInputBox') && line.includes('voice-start-button'));
-    assert.equal(rules.length, 2);
-    for (const rule of rules) assert.ok(rule.includes(':not(' + native + ', ' + native + ' *)'));
+  for (const label of ['Search', '搜索']) {
+    assert.ok(baseCss.includes('input[placeholder*="' + label + '"]:is(:focus, :focus-visible)'));
   }
-  const split = ':is([data-testid="chat-composer-split-send"], .agy-split-send)';
-  const declarations = selector => {
-    const start = baseCss.indexOf(selector + ' {');
-    assert.ok(start >= 0, selector);
-    return baseCss.slice(start, baseCss.indexOf('}', start));
-  };
-  assert.match(declarations(split), /background-color: var\(--ag-send-btn-bg/);
-  assert.match(declarations(split), /border: 1px solid var\(--ag-send-btn-border/);
-  assert.match(declarations(split), /box-shadow: var\(--ag-send-btn-shadow/);
-  assert.match(declarations(split), /color: #FFFFFF/);
-  assert.match(declarations(split + ' > button'), /background-color: transparent !important/);
-  assert.match(declarations(split + ' > button'), /border: 0 !important/);
-  assert.match(declarations(split + ' > button'), /box-shadow: none !important/);
-  assert.match(declarations(split + ' > button:not(:disabled):not([aria-disabled="true"]):hover'), /rgba\(255, 255, 255, 0.14\)/);
-  assert.match(declarations(split + ' > button :is(span, svg)'), /color: #FFFFFF/);
-  assert.match(declarations(split + ' > span[aria-hidden="true"]'), /rgba\(255, 255, 255, 0.25\)/);
-  assert.match(baseCss, /data-has-drawer-browser-hole="true"/);
-  assert.match(baseCss, /var\(--body-background,\s*var\(--background\)\)/);
-  assert.match(baseCss, /\.bg-sidebar:not\(\[data-has-browser-hole="true"\]\):not\(\.agy-titlebar\)/);
-  assert.match(baseCss, /:not\(\.agy-floating-composer-pill\)/);
-  assert.match(baseCss, /\.agy-floating-composer-expanded \.surface-composer/);
-  assert.match(darkCss, /:not\(\.agy-floating-composer-pill\)/);
-  assert.match(darkCss, /\.agy-floating-composer-expanded \.surface-composer/);
+  assert.doesNotMatch(baseCss, /font|background|(?:^|\s)color:|#[\da-f]{3,8}|backdrop-filter|composer|voice-live-pill/i);
+  assert.doesNotMatch(settingsCss, /data-ag-preset/);
 });
 
 test('v2.36.0 Swarm iframe skips telemetry timers/listeners and guards; Orchestrator/Hydrogen/Argon resolve to gemini pool', () => {
   const runtimeDir = path.join(ROOT_DIR, 'core', 'runtime');
-  const parts = ['00-head.js', '10-guards.js', '30-antigravity-probe.js', '40-status-machine.js', '50-telemetry-ui.js', '90-tail.js'];
+  const parts = ['00-head.js', '10-guards.js', '20-theme-sync.js', '30-antigravity-probe.js', '40-status-machine.js', '50-telemetry-ui.js', '90-tail.js'];
   const src = parts.map((f) => fs.readFileSync(path.join(runtimeDir, f), 'utf8')).join('\n');
 
   let intervalCalls = 0;
@@ -1678,7 +1646,7 @@ test('v2.36.0 Swarm iframe skips telemetry timers/listeners and guards; Orchestr
   sandbox.__AG_BOOT_PAYLOAD__ = {
     version: '1.4.0-swarm-guard',
     enabled: true,
-    modules: { theme: true, i18n: false, metrics: true, topbarCapsules: true, bottomStatusBar: true, turnMetrics: true, deadlockHealer: true }
+    modules: { metrics: true, topbarCapsules: true, bottomStatusBar: true, turnMetrics: true, deadlockHealer: true }
   };
   vm.createContext(sandbox);
   vm.runInContext(src, sandbox);
