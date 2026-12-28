@@ -39,7 +39,8 @@
       const SUBAGENT_CONV_SELECTOR = '[data-testid="subagent-tab-conversation"]';
       const CONV_VIEW_SELECTOR = '[data-testid="conversation-view"]';
       const USER_MSG_SELECTOR = '[data-testid="user-message-content"], .agy-user-bubble';
-      const COMPACT_CMD_RE = /^\/compact(?:\s|$)/i;
+      const SLASH_CMD_PILL_SELECTOR = '[data-uri^="slashCommand:"], [data-uri^="slashCommand;"]';
+      const COMPACT_CMD_RE = /^(?:\/compact(?:\s|$)|\[\/?compact\]\(slashCommand[;:][^)]*\))/i;
       const MAX_DISMISSED_CACHE = 64;
       const MAX_SCOPE_SUGGESTION_CACHE = 32;
       const ASSISTANT_MAX_CHARS = 3200;
@@ -52,6 +53,7 @@
         /^(?:conversation|new|draft|empty|none|null|undefined|unknown|placeholder|default|pending)$/i;
       const CASCADE_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
       const CASCADE_ID_RE = /^[0-9a-zA-Z_-]{8,128}$/;
+      const RC_CASCADE_ID_RE = /^rc~[a-zA-Z0-9._:-]+~[a-zA-Z0-9._~:-]+$/;
 
       let disposed = false;
       const MODEL_ALERT_ID = 'ag-prompt-model-alert';
@@ -136,8 +138,63 @@
 
       function isValidCascadeId(raw) {
         const s = String(raw || '').trim();
-        if (!s || CASCADE_PLACEHOLDER_RE.test(s)) return false;
-        return CASCADE_UUID_RE.test(s) || CASCADE_ID_RE.test(s) || /^rc~[\w.:-]+~[\w.:~-]+$/.test(s);
+        if (!s || s.length > 200 || s.includes('..') || CASCADE_PLACEHOLDER_RE.test(s)) return false;
+        return CASCADE_UUID_RE.test(s) || CASCADE_ID_RE.test(s) || RC_CASCADE_ID_RE.test(s);
+      }
+
+      function extractNativeRemoteCascadeId(cid) {
+        const s = String(cid || '').trim();
+        if (!s.startsWith('rc~')) return '';
+        const idx = s.indexOf('~', 3);
+        if (idx <= 3) return '';
+        const rest = s.slice(idx + 1);
+        return rest && !rest.startsWith('rc~') ? rest : '';
+      }
+
+      function isSameCascadeId(expectedCid, candidateCid) {
+        const a = String(expectedCid || '').trim();
+        const b = String(candidateCid || '').trim();
+        if (!a || !b) return true;
+        if (a === b || a.toLowerCase() === b.toLowerCase()) return true;
+        const natA = extractNativeRemoteCascadeId(a);
+        const natB = extractNativeRemoteCascadeId(b);
+        if (natA && (natA === b || natA.toLowerCase() === b.toLowerCase())) return true;
+        if (natB && (natB === a || natB.toLowerCase() === a.toLowerCase())) return true;
+        return false;
+      }
+
+      function isSamePaneScopeKey(scopeA, scopeB) {
+        if (!scopeA || !scopeB) return false;
+        if (scopeA === scopeB) return true;
+        const mA = String(scopeA).match(/^([a-z]+)\|cid:(.+)$/);
+        const mB = String(scopeB).match(/^([a-z]+)\|cid:(.+)$/);
+        if (!mA || !mB || mA[1] !== mB[1]) return false;
+        return isSameCascadeId(mA[2], mB[2]);
+      }
+
+      function preferQualifiedScopeKey(scopeA, scopeB) {
+        if (!scopeA) return scopeB || '';
+        if (!scopeB) return scopeA;
+        if (!isSamePaneScopeKey(scopeA, scopeB)) return scopeB;
+        if (String(scopeA).includes('|cid:rc~') && !String(scopeB).includes('|cid:rc~')) return scopeA;
+        return scopeB;
+      }
+
+      function upgradeRemoteCascadeId(kind, editor, cascadeId, routeCid = '') {
+        let cid = String(cascadeId || '').trim();
+        if (!cid || cid.startsWith('rc~')) return cid;
+        if (routeCid && routeCid.startsWith('rc~') && isSameCascadeId(cid, routeCid)) {
+          return routeCid;
+        }
+        const prevSt = editor ? paneStates.get(editor) : null;
+        const prefix = `${kind}|cid:`;
+        if (prevSt && prevSt.scopeKey && prevSt.scopeKey.startsWith(prefix + 'rc~')) {
+          const prevCid = prevSt.scopeKey.slice(prefix.length);
+          if (isValidCascadeId(prevCid) && isSameCascadeId(cid, prevCid)) {
+            return prevCid;
+          }
+        }
+        return cid;
       }
 
       function markDismissed(fp) {
@@ -366,6 +423,58 @@
         if (!el) return '';
         const raw = el.innerText !== undefined && el.innerText !== null ? el.innerText : el.textContent || '';
         return String(raw).trim();
+      }
+
+      function isRedundantOuterUserBubble(el) {
+        if (!el || !el.querySelector) return false;
+        if (el.getAttribute && el.getAttribute('data-testid') === 'user-message-content') return false;
+        return Boolean(el.querySelector('[data-testid="user-message-content"]'));
+      }
+
+      function extractLeadingSlashPillName(el, rawText) {
+        if (!el || !el.querySelector) return '';
+        const text = rawText !== undefined ? rawText : getNodeText(el);
+        if (!text) return '';
+        const pill = el.querySelector(SLASH_CMD_PILL_SELECTOR);
+        if (pill && pill.getAttribute) {
+          const uri = String(pill.getAttribute('data-uri') || '').trim();
+          const m = uri.match(/^slashCommand[:;]([^?#&\s]+)/i);
+          if (m && m[1]) {
+            let cmd = m[1];
+            try {
+              cmd = decodeURIComponent(cmd);
+            } catch {}
+            const lowerText = text.toLowerCase();
+            const lowerCmd = cmd.toLowerCase();
+            if (lowerText.startsWith('/' + lowerCmd) || lowerText.startsWith('@' + lowerCmd)) {
+              const nextCh = text.charAt(lowerCmd.length + 1);
+              if (!nextCh || /\s/.test(nextCh)) return cmd;
+            }
+            if (lowerText.startsWith(lowerCmd)) {
+              const nextCh = text.charAt(lowerCmd.length);
+              if (!nextCh || /\s/.test(nextCh)) return cmd;
+            }
+          }
+        }
+        if (/^compact(?:\s|$)/i.test(text) && el.querySelector('svg[data-symbol-name="collapse_all"]')) {
+          return 'compact';
+        }
+        return '';
+      }
+
+      function getUserMessageText(el) {
+        const text = getNodeText(el);
+        if (!text) return '';
+        const pillCmd = extractLeadingSlashPillName(el, text);
+        if (pillCmd && !text.startsWith('/') && !text.startsWith('@')) {
+          return '/' + text;
+        }
+        return text;
+      }
+
+      function isCompactUserMessage(el, normalizedText) {
+        const text = normalizedText !== undefined ? normalizedText : getUserMessageText(el);
+        return Boolean(text && COMPACT_CMD_RE.test(text));
       }
 
       function hashText(str) {
@@ -620,17 +729,19 @@
         }
 
         const allowRouteFallback = mainEntries.length === 1;
+        const routeCascadeId = allowRouteFallback ? extractRouteCascadeId() : '';
         const panes = [];
 
         for (let i = 0; i < mainEntries.length; i++) {
           const entry = mainEntries[i];
           const container = entry.container || (mainEntries.length === 1 ? document : null);
-          const cascadeId = extractMainPaneCascadeId(
+          const rawCascadeId = extractMainPaneCascadeId(
             entry.editor,
             entry.convView,
             entry.cidHolder,
             allowRouteFallback
           );
+          const cascadeId = upgradeRemoteCascadeId('main', entry.editor, rawCascadeId, routeCascadeId);
           const scopeKey = buildPaneScopeKey('main', cascadeId, i);
           panes.push({
             kind: 'main',
@@ -647,7 +758,8 @@
 
         for (let i = 0; i < sideEntries.length; i++) {
           const entry = sideEntries[i];
-          const cascadeId = extractSidePaneCascadeId(entry.sideContent, entry.editor);
+          const rawCascadeId = extractSidePaneCascadeId(entry.sideContent, entry.editor);
+          const cascadeId = upgradeRemoteCascadeId('side', entry.editor, rawCascadeId);
           const scopeKey = buildPaneScopeKey('side', cascadeId, i);
           panes.push({
             kind: 'side',
@@ -664,7 +776,8 @@
 
         for (let i = 0; i < subagentEntries.length; i++) {
           const entry = subagentEntries[i];
-          const cascadeId = extractSubagentPaneCascadeId(entry.subpane, entry.editor);
+          const rawCascadeId = extractSubagentPaneCascadeId(entry.subpane, entry.editor);
+          const cascadeId = upgradeRemoteCascadeId('subagent', entry.editor, rawCascadeId);
           const scopeKey = buildPaneScopeKey('subagent', cascadeId, i);
           panes.push({
             kind: 'subagent',
@@ -804,6 +917,7 @@
         const result = { active: false, bgOnly: false };
         if (!pane) return result;
         const expectedCid = String(pane.cascadeId || '').trim();
+        const nativeExpectedCid = extractNativeRemoteCascadeId(expectedCid);
         let aspState = null;
         let reduxStore = null;
         let registry = null;
@@ -823,7 +937,7 @@
               if (asp && typeof asp.getState === 'function') {
                 const s = asp.getState();
                 const provCid = s && s.conversationId ? String(s.conversationId).trim() : '';
-                if (!expectedCid || !provCid || provCid === expectedCid) {
+                if (!expectedCid || !provCid || isSameCascadeId(expectedCid, provCid)) {
                   aspState = s;
                 }
               }
@@ -838,32 +952,70 @@
           }
         } catch {}
 
+        if (!reduxStore && typeof window !== 'undefined' && window.__ag_redux_store && typeof window.__ag_redux_store.getState === 'function') {
+          reduxStore = window.__ag_redux_store;
+        }
+        if (!registry && typeof window !== 'undefined' && window.__ag_trajectories_registry && typeof window.__ag_trajectories_registry.peek === 'function') {
+          registry = window.__ag_trajectories_registry;
+        }
+
         if (!aspState && registry && expectedCid) {
           try {
-            const pair = registry.peek(expectedCid);
-            if (pair) {
-              const opt =
-                pair.optimisticState && typeof pair.optimisticState.getState === 'function'
-                  ? pair.optimisticState.getState()
+            let entry = registry.peek(expectedCid);
+            if (!entry && nativeExpectedCid) {
+              entry = registry.peek(nativeExpectedCid);
+            }
+            if (!entry && typeof registry.getAgentStates === 'function') {
+              const states = registry.getAgentStates();
+              const list =
+                states && typeof states.entries === 'function'
+                  ? Array.from(states.entries())
+                  : states && typeof states === 'object'
+                  ? Object.entries(states)
+                  : [];
+              for (let i = 0; i < list.length; i++) {
+                const [k, v] = list[i];
+                if (!v) continue;
+                if (k && isSameCascadeId(expectedCid, k)) {
+                  entry = v;
+                  break;
+                }
+              }
+            }
+            if (entry) {
+              const directProvider =
+                typeof entry.getState === 'function'
+                  ? entry
+                  : entry.provider && typeof entry.provider.getState === 'function'
+                  ? entry.provider
                   : null;
-              const tru =
-                pair.trueState && typeof pair.trueState.getState === 'function'
-                  ? pair.trueState.getState()
-                  : null;
-              const optAg = opt && opt.agentState;
-              const truAg = tru && tru.agentState;
-              const isBusyAg = (ag) => {
-                if (!ag || typeof ag !== 'object') return false;
-                const st = Number(ag.status || 0);
-                const loop = Number(ag.executorLoopStatus || 0);
-                if (st === 2 || st === 3 || st === 4 || loop === 2 || loop === 3 || loop === 4) return true;
-                if (countNonDaemonBgTasks(ag) > 0) return true;
-                if (countActivePendingMsgs(ag) > 0) return true;
-                return false;
-              };
-              if (isBusyAg(truAg)) aspState = truAg;
-              else if (isBusyAg(optAg)) aspState = optAg;
-              else aspState = truAg || optAg || null;
+              if (directProvider) {
+                const rawSt = directProvider.getState();
+                aspState = rawSt && rawSt.agentState && typeof rawSt.agentState === 'object' ? rawSt.agentState : rawSt;
+              } else {
+                const opt =
+                  entry.optimisticState && typeof entry.optimisticState.getState === 'function'
+                    ? entry.optimisticState.getState()
+                    : null;
+                const tru =
+                  entry.trueState && typeof entry.trueState.getState === 'function'
+                    ? entry.trueState.getState()
+                    : null;
+                const optAg = opt && opt.agentState;
+                const truAg = tru && tru.agentState;
+                const isBusyAg = (ag) => {
+                  if (!ag || typeof ag !== 'object') return false;
+                  const st = Number(ag.status || 0);
+                  const loop = Number(ag.executorLoopStatus || 0);
+                  if (st === 2 || st === 3 || st === 4 || loop === 2 || loop === 3 || loop === 4) return true;
+                  if (countNonDaemonBgTasks(ag) > 0) return true;
+                  if (countActivePendingMsgs(ag) > 0) return true;
+                  return false;
+                };
+                if (isBusyAg(truAg)) aspState = truAg;
+                else if (isBusyAg(optAg)) aspState = optAg;
+                else aspState = truAg || optAg || null;
+              }
             }
           } catch {}
         }
@@ -893,7 +1045,16 @@
           try {
             const rs = reduxStore.getState();
             const ts = rs && rs.trajectorySummaries;
-            const sum = ts && ts.summaries && ts.summaries[expectedCid];
+            const provCid = aspState && aspState.conversationId ? String(aspState.conversationId).trim() : '';
+            const candidateCids = [expectedCid, nativeExpectedCid, provCid].filter(Boolean);
+            let sum = null;
+            for (let i = 0; i < candidateCids.length; i++) {
+              const hit = ts && ts.summaries && ts.summaries[candidateCids[i]];
+              if (hit) {
+                sum = hit;
+                break;
+              }
+            }
             if (sum && !sum.killed) {
               const st = Number(sum.status || 0);
               if (st === 2 || st === 3 || st === 4) {
@@ -911,12 +1072,16 @@
                 return result;
               }
             }
-            const activeSubs =
-              ts && ts.indexes && ts.indexes.activeSubagentsByParent && ts.indexes.activeSubagentsByParent[expectedCid];
-            if (activeSubs && typeof activeSubs === 'object' && Object.keys(activeSubs).length > 0) {
-              result.active = true;
-              result.bgOnly = true;
-              return result;
+            const subMap = ts && ts.indexes && ts.indexes.activeSubagentsByParent;
+            if (subMap && typeof subMap === 'object') {
+              for (let i = 0; i < candidateCids.length; i++) {
+                const activeSubs = subMap[candidateCids[i]];
+                if (activeSubs && typeof activeSubs === 'object' && Object.keys(activeSubs).length > 0) {
+                  result.active = true;
+                  result.bgOnly = true;
+                  return result;
+                }
+              }
             }
           } catch {}
         }
@@ -1007,9 +1172,10 @@
         const items = [];
         for (let i = 0; i < rawUserNodes.length; i++) {
           const el = rawUserNodes[i];
+          if (isRedundantOuterUserBubble(el)) continue;
           if (!belongsToPane(el, pane) || isElementHidden(el)) continue;
-          const text = getNodeText(el);
-          if (!text || COMPACT_CMD_RE.test(text)) continue;
+          const text = getUserMessageText(el);
+          if (!text || isCompactUserMessage(el, text)) continue;
           items.push({ role: 'user', el, text });
         }
         for (let i = 0; i < rawAssistantNodes.length; i++) {
@@ -1101,18 +1267,53 @@
             break;
           }
         }
-        if (!lastAssistantEl || !lastAssistant) return null;
 
         const rawUserNodes = pane.container.querySelectorAll(USER_MSG_SELECTOR);
+        const userNodes = [];
+        for (let i = 0; i < rawUserNodes.length; i++) {
+          const el = rawUserNodes[i];
+          if (isRedundantOuterUserBubble(el)) continue;
+          if (!belongsToPane(el, pane)) continue;
+          userNodes.push(el);
+        }
+
         let lastUserEl = null;
         let lastUserIdx = -1;
-        for (let i = rawUserNodes.length - 1; i >= 0; i--) {
-          const el = rawUserNodes[i];
-          if (!belongsToPane(el, pane)) continue;
+        for (let i = userNodes.length - 1; i >= 0; i--) {
+          const el = userNodes[i];
           if (!isVisibleNode(el)) continue;
           lastUserEl = el;
           lastUserIdx = i;
           break;
+        }
+
+        if (!lastAssistantEl || !lastAssistant) {
+          if (!pane.cascadeId || hasVisibleHomeGreeting() || !lastUserEl) return null;
+          const trailingOnlyUserText = getUserMessageText(lastUserEl);
+          if (!isCompactUserMessage(lastUserEl, trailingOnlyUserText)) return null;
+          let prevUserEl = null;
+          for (let i = lastUserIdx - 1; i >= 0; i--) {
+            const el = userNodes[i];
+            if (isElementHidden(el)) continue;
+            const prevText = getUserMessageText(el);
+            if (!prevText || isCompactUserMessage(el, prevText)) continue;
+            prevUserEl = el;
+            break;
+          }
+          const prevUserText = prevUserEl ? getUserMessageText(prevUserEl) : '';
+          const compactSig = `|compact:${userNodes.length}:${hashText(trailingOnlyUserText)}`;
+          const fingerprint = `${hashText(pane.scopeKey)}_${hashText(prevUserText + '||' + compactSig)}`;
+          return {
+            fingerprint,
+            conversationId: pane.conversationId,
+            paneSlot: pane.paneSlot || `${pane.kind || 'main'}:0`,
+            scopeKey: pane.scopeKey,
+            lastUser: truncateHeadTailText(prevUserText, 1500, 500, 950),
+            lastAssistant: '',
+            justCompacted: true,
+            lastUserEl: prevUserEl,
+            lastAssistantEl: null
+          };
         }
 
         const FOLLOWING_BIT = (typeof Node !== 'undefined' && Node.DOCUMENT_POSITION_FOLLOWING) || 4;
@@ -1123,24 +1324,24 @@
           typeof lastAssistantEl.compareDocumentPosition === 'function' &&
           (lastAssistantEl.compareDocumentPosition(lastUserEl) & FOLLOWING_BIT)
         ) {
-          const trailingUserText = getNodeText(lastUserEl);
-          if (!COMPACT_CMD_RE.test(trailingUserText)) {
+          const trailingUserText = getUserMessageText(lastUserEl);
+          if (!isCompactUserMessage(lastUserEl, trailingUserText)) {
             return null;
           }
           justCompacted = true;
-          compactSig = `|compact:${rawUserNodes.length}:${hashText(trailingUserText)}`;
+          compactSig = `|compact:${userNodes.length}:${hashText(trailingUserText)}`;
           lastUserEl = null;
           for (let i = lastUserIdx - 1; i >= 0; i--) {
-            const el = rawUserNodes[i];
-            if (!belongsToPane(el, pane) || isElementHidden(el)) continue;
-            const prevText = getNodeText(el);
-            if (!prevText || COMPACT_CMD_RE.test(prevText)) continue;
+            const el = userNodes[i];
+            if (isElementHidden(el)) continue;
+            const prevText = getUserMessageText(el);
+            if (!prevText || isCompactUserMessage(el, prevText)) continue;
             lastUserEl = el;
             break;
           }
         }
 
-        const lastUser = lastUserEl ? getNodeText(lastUserEl) : '';
+        const lastUser = lastUserEl ? getUserMessageText(lastUserEl) : '';
         const fingerprint = `${hashText(pane.scopeKey)}_${hashText(lastUser + '||' + lastAssistant + compactSig)}`;
         return {
           fingerprint,
@@ -1162,8 +1363,10 @@
       }
 
       function reconcilePaneState(pane, state) {
-        const scopeChanged = Boolean(state.scopeKey && pane.scopeKey && state.scopeKey !== pane.scopeKey);
-        state.scopeKey = pane.scopeKey;
+        const scopeChanged = Boolean(
+          state.scopeKey && pane.scopeKey && !isSamePaneScopeKey(state.scopeKey, pane.scopeKey)
+        );
+        state.scopeKey = scopeChanged ? pane.scopeKey : preferQualifiedScopeKey(state.scopeKey, pane.scopeKey);
 
         if (scopeChanged) {
           clearPaneState(state, { clearInflight: true });
@@ -1171,6 +1374,7 @@
 
         if (pane.generating) {
           state.wasGenerating = true;
+          if (pane.scopeKey) forgetScopeSuggestion(pane.scopeKey);
           clearPaneState(state, { clearInflight: true });
           return;
         }
@@ -1258,14 +1462,14 @@
           matchedPane.generating ||
           !expectedFp ||
           !isMatchingTurnFingerprint(matchedPane, expectedFp) ||
-          (matchedState.scopeKey && matchedState.scopeKey !== matchedPane.scopeKey)
+          (matchedState.scopeKey && !isSamePaneScopeKey(matchedState.scopeKey, matchedPane.scopeKey))
         ) {
           reconcilePaneState(matchedPane, matchedState);
           syncOverlays(panes);
           return;
         }
 
-        matchedState.scopeKey = matchedPane.scopeKey;
+        matchedState.scopeKey = preferQualifiedScopeKey(matchedState.scopeKey, matchedPane.scopeKey);
         if (payload && payload.modelInvalid) {
           matchedState.currentFingerprint = '';
           matchedState.currentSuggestion = '';
@@ -1767,7 +1971,7 @@
           const pane = panes[i];
           const state = paneStates.get(pane.editor);
           if (!paneNeedsFastReconcile(state)) continue;
-          if (state.scopeKey && pane.scopeKey && state.scopeKey !== pane.scopeKey) {
+          if (state.scopeKey && pane.scopeKey && !isSamePaneScopeKey(state.scopeKey, pane.scopeKey)) {
             state.scopeKey = pane.scopeKey;
             clearPaneState(state, { clearInflight: true });
             continue;
@@ -1841,7 +2045,7 @@
         if (
           pane.generating ||
           !isMatchingTurnFingerprint(pane, state.currentFingerprint) ||
-          (state.scopeKey && state.scopeKey !== pane.scopeKey)
+          (state.scopeKey && !isSamePaneScopeKey(state.scopeKey, pane.scopeKey))
         ) {
           reconcilePaneState(pane, state);
           syncOverlays(panes);

@@ -25,7 +25,7 @@ const CACHE_LIMIT = 200;
 const CJK_CHAR_RE = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af]/;
 const SAFE_CONVERSATION_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const VALID_DB_CONVERSATION_ID_RE = /^[a-zA-Z0-9_-]{8,128}$/;
-const COMPACT_CMD_RE = /^\/compact(?:\s|$)/i;
+const COMPACT_CMD_RE = /^(?:\/compact(?:\s|$)|\[\/?compact\]\(slashCommand[;:][^)]*\))/i;
 const SYSTEM_INJECTED_USER_RE = /^(?:<identity\b|<context_summary\b|<system[_-])/i;
 
 export const PROMPT_SUGGEST_AGY_SETTINGS = Object.freeze({
@@ -519,6 +519,7 @@ export function extractConversationContextFromDb(
     const turns = [];
     let currentTurn = null;
     let latestCheckpoint = null;
+    let latestCompactUserIdx = -1;
     let latestNonCompactUserIdx = -1;
     let latestNonCompactUserText = '';
 
@@ -529,6 +530,7 @@ export function extractConversationContextFromDb(
         const text = extractDbUserText(row.step_payload);
         if (!text || SYSTEM_INJECTED_USER_RE.test(text)) continue;
         if (COMPACT_CMD_RE.test(text)) {
+          latestCompactUserIdx = row.idx;
           currentTurn = null;
           continue;
         }
@@ -595,6 +597,12 @@ export function extractConversationContextFromDb(
     } catch {
       hasActiveSteps = false;
     }
+    if (
+      latestCompactUserIdx > lastCompletedEndIdx &&
+      (!latestCheckpoint || latestCompactUserIdx > latestCheckpoint.idx)
+    ) {
+      hasActiveSteps = true;
+    }
     const hasPendingUserTurn =
       latestNonCompactUserIdx > lastCompletedEndIdx &&
       (!latestCheckpoint || latestNonCompactUserIdx > latestCheckpoint.idx);
@@ -653,6 +661,176 @@ export function extractConversationContextFromDb(
       } catch {}
     }
   }
+}
+
+export function extractConversationContextFromLsPayload(lsPayload) {
+  if (!lsPayload || typeof lsPayload !== 'object' || !Array.isArray(lsPayload.steps) || lsPayload.steps.length === 0) {
+    return null;
+  }
+  const normStepType = (t) => {
+    if (t === 14 || t === 15 || t === 23 || t === 17 || t === 101) return t;
+    const s = String(t || '').replace(/^CORTEX_STEP_TYPE_/, '');
+    if (s === '14' || s === 'USER_INPUT') return 14;
+    if (s === '15' || s === 'PLANNER_RESPONSE') return 15;
+    if (s === '23' || s === 'CHECKPOINT') return 23;
+    if (s === '17' || s === 'ERROR_MESSAGE') return 17;
+    if (s === '101') return 101;
+    return 0;
+  };
+  const isDoneStatus = (st) => {
+    if (st === 3) return true;
+    const s = String(st || '').replace(/^CORTEX_STEP_STATUS_/, '');
+    return s === '3' || s === 'DONE';
+  };
+  const isActiveStatus = (st) => {
+    if (st === 1 || st === 2 || st === 8 || st === 9 || st === 11) return true;
+    const s = String(st || '').replace(/^CORTEX_STEP_STATUS_/, '');
+    return ['1', '2', '8', '9', '11', 'PENDING', 'RUNNING', 'WAITING', 'GENERATING', 'QUEUED'].includes(s);
+  };
+
+  const turns = [];
+  let currentTurn = null;
+  let latestCheckpoint = null;
+  let latestCompactUserIdx = -1;
+  let latestNonCompactUserIdx = -1;
+  let latestNonCompactUserText = '';
+
+  for (let i = 0; i < lsPayload.steps.length; i++) {
+    const step = lsPayload.steps[i];
+    if (!step || typeof step !== 'object') continue;
+    const idx = Number.isInteger(step.idx) ? step.idx : i;
+    const stType = normStepType(step.type);
+    if (stType === 14) {
+      const text = String(step.userText || '').trim();
+      if (!text || SYSTEM_INJECTED_USER_RE.test(text)) continue;
+      if (COMPACT_CMD_RE.test(text)) {
+        latestCompactUserIdx = idx;
+        currentTurn = null;
+        continue;
+      }
+      latestNonCompactUserIdx = idx;
+      latestNonCompactUserText = text;
+      currentTurn = {
+        userIdx: idx,
+        user: text,
+        assistantIdx: -1,
+        assistantParts: []
+      };
+      turns.push(currentTurn);
+    } else if (stType === 15) {
+      const text = String(step.assistantText || '').trim();
+      if (!text) continue;
+      if (!currentTurn) {
+        currentTurn = {
+          userIdx: -1,
+          user: '',
+          assistantIdx: idx,
+          assistantParts: [text]
+        };
+        turns.push(currentTurn);
+      } else {
+        currentTurn.assistantIdx = idx;
+        currentTurn.assistantParts.push(text);
+      }
+    } else if (stType === 23 && isDoneStatus(step.status) && !step.intentOnly) {
+      const summaryText = String(step.checkpointSummary || '').trim();
+      if (summaryText) {
+        latestCheckpoint = { idx, summaryText };
+        currentTurn = null;
+      }
+    }
+  }
+
+  const completedTurns = turns
+    .filter((t) => t.assistantParts.length > 0)
+    .map((t) => ({
+      userIdx: t.userIdx,
+      assistantIdx: t.assistantIdx,
+      user: t.user,
+      assistant: selectSubstantiveAssistantReply(t.assistantParts)
+    }));
+
+  const lastCompleted = completedTurns.length > 0 ? completedTurns[completedTurns.length - 1] : null;
+  const lastCompletedEndIdx = lastCompleted
+    ? Math.max(lastCompleted.userIdx, lastCompleted.assistantIdx)
+    : -1;
+  const currentTurnFloorIdx = Math.max(latestNonCompactUserIdx, latestCheckpoint ? latestCheckpoint.idx : -1);
+
+  let hasActiveSteps = lsPayload.runStatus === 'CASCADE_RUN_STATUS_RUNNING';
+  if (!hasActiveSteps && lsPayload.fullyIdle !== true) {
+    hasActiveSteps = lsPayload.steps.some((step, i) => {
+      if (!step || !isActiveStatus(step.status)) return false;
+      const idx = Number.isInteger(step.idx) ? step.idx : i;
+      const stType = normStepType(step.type);
+      if (stType === 14) return false;
+      if (stType === 23) return true;
+      if (lastCompletedEndIdx < 0 || idx > lastCompletedEndIdx) return true;
+      const isToolLike = stType !== 15 && stType !== 17 && stType !== 23 && stType !== 101;
+      return Boolean(isToolLike && (currentTurnFloorIdx < 0 || idx > currentTurnFloorIdx));
+    });
+  }
+  if (
+    latestCompactUserIdx > lastCompletedEndIdx &&
+    (!latestCheckpoint || latestCompactUserIdx > latestCheckpoint.idx)
+  ) {
+    hasActiveSteps = true;
+  }
+
+  const hasPendingUserTurn =
+    latestNonCompactUserIdx > lastCompletedEndIdx &&
+    (!latestCheckpoint || latestNonCompactUserIdx > latestCheckpoint.idx);
+  const justCompacted = Boolean(
+    latestCheckpoint &&
+      latestCheckpoint.idx > lastCompletedEndIdx &&
+      latestNonCompactUserIdx < latestCheckpoint.idx
+  );
+
+  if (!lastCompleted && !latestCheckpoint && !latestNonCompactUserText) {
+    return null;
+  }
+
+  const compactionSummary = latestCheckpoint
+    ? summarizeCompactionCheckpoint(latestCheckpoint.summaryText, justCompacted ? 3400 : 2400)
+    : '';
+  const history = completedTurns.slice(-9, -1).filter((t) => !latestCheckpoint || t.assistantIdx > latestCheckpoint.idx);
+  const recentHistory = formatHistory(history);
+  let initialGoal = '';
+  if (!latestCheckpoint) {
+    if (lsPayload.firstUserText && !SYSTEM_INJECTED_USER_RE.test(lsPayload.firstUserText) && !COMPACT_CMD_RE.test(lsPayload.firstUserText)) {
+      initialGoal = safeSliceHead(lsPayload.firstUserText, 480);
+    } else if (completedTurns.length > 9) {
+      initialGoal = safeSliceHead(completedTurns[0].user, 480);
+    }
+  }
+  const latestUserText = truncateHeadTail(latestNonCompactUserText, 1500, 500, 950);
+  const lastUser = lastCompleted ? truncateHeadTail(lastCompleted.user, 1500, 500, 950) : latestUserText;
+  const lastAssistant = truncateHeadTail(lastCompleted?.assistant, 3200, 1000, 2150);
+
+  const dbRevision = [
+    'ls2',
+    Number(lsPayload.totalSteps || 0),
+    lastCompleted ? lastCompleted.userIdx : -1,
+    lastCompleted ? lastCompleted.assistantIdx : -1,
+    latestCheckpoint ? latestCheckpoint.idx : -1,
+    latestNonCompactUserIdx,
+    completedTurns.length,
+    turnHash(lastCompleted?.user ?? latestNonCompactUserText, lastCompleted?.assistant ?? '')
+  ].join(':');
+
+  return {
+    source: 'ls',
+    projectName: '',
+    dbRevision,
+    initialGoal,
+    compactionSummary,
+    recentHistory,
+    lastUser,
+    lastAssistant,
+    justCompacted,
+    hasPendingUserTurn,
+    hasActiveSteps,
+    latestUserText
+  };
 }
 
 export function buildPromptSuggestionPrompt({
@@ -999,6 +1177,7 @@ export function cleanAgyConversation(
 export function createPromptSuggestionEngine({
   getConfig,
   getDatabaseSync = null,
+  fetchRemoteContext = null,
   runOnce = false,
   platform = process.platform,
   tmpDir = os.tmpdir(),
@@ -1772,7 +1951,8 @@ export function createPromptSuggestionEngine({
     force = false,
     manual = false,
     lastUser = '',
-    lastAssistant = ''
+    lastAssistant = '',
+    fetchRemoteContext: callFetchRemoteContext = null
   } = {}) {
     if (!isEnabled()) {
       return { completed: false, suggestion: '' };
@@ -1793,20 +1973,33 @@ export function createPromptSuggestionEngine({
     }
 
     const startedAt = now();
+    const rawCidStr = String(conversationId || '').trim();
+    const rcTailIdx = rawCidStr.startsWith('rc~') ? rawCidStr.indexOf('~', 3) : -1;
     const shortCid =
-      String(conversationId || '')
-        .replace(/[^a-zA-Z0-9._:/-]/g, '')
-        .slice(0, 8) || 'none';
+      rcTailIdx > 3
+        ? `rc:${rawCidStr.slice(rcTailIdx + 1).replace(/[^a-zA-Z0-9._:/-]/g, '').slice(0, 8) || 'peer'}`
+        : rawCidStr.replace(/[^a-zA-Z0-9._:/-]/g, '').slice(0, 8) || 'none';
 
     const domLastUser = String(lastUser || '').trim();
     const domLastAssistant = String(lastAssistant || '').trim();
     const domInitialGoal = String(initialGoal || '').trim();
     const domRecentHistory = Array.isArray(recentHistory) ? recentHistory : [];
     const DatabaseSyncImpl = typeof getDatabaseSync === 'function' ? getDatabaseSync() : null;
-    const dbCtx =
+    let dbCtx =
       conversationId && conversationsDir && DatabaseSyncImpl
         ? extractConversationContextFromDb(conversationId, conversationsDir, { DatabaseSyncImpl })
         : null;
+    const effectiveFetchRemote = callFetchRemoteContext || fetchRemoteContext;
+    if (!dbCtx && conversationId && typeof effectiveFetchRemote === 'function') {
+      try {
+        const lsPayload = await effectiveFetchRemote(conversationId);
+        if (lsPayload) {
+          dbCtx = extractConversationContextFromLsPayload(lsPayload);
+        }
+      } catch {
+        dbCtx = null;
+      }
+    }
 
     let effectiveInitialGoal = domInitialGoal;
     let effectiveCompactionSummary = '';
@@ -1818,14 +2011,15 @@ export function createPromptSuggestionEngine({
     let ctxSource = 'dom';
 
     if (dbCtx) {
-      if (!manual && dbCtx.hasActiveSteps) {
+      if (!manual && (dbCtx.hasActiveSteps || (justCompacted && !dbCtx.justCompacted))) {
         return { completed: false, suggestion: '' };
       }
       const dbLagsBehindDom = Boolean(
         domLastAssistant &&
           (dbCtx.hasPendingUserTurn || (!dbCtx.lastAssistant && !dbCtx.justCompacted))
       );
-      ctxSource = dbLagsBehindDom ? 'db+dom' : 'db';
+      const baseSrc = dbCtx.source === 'ls' ? 'ls' : 'db';
+      ctxSource = dbLagsBehindDom ? `${baseSrc}+dom` : baseSrc;
       effectiveInitialGoal = dbCtx.initialGoal || domInitialGoal;
       effectiveCompactionSummary = dbCtx.compactionSummary || '';
       if (dbLagsBehindDom) {

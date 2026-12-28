@@ -1325,6 +1325,10 @@ export function createQuotaClient({
   const hostMetricsFailedAt = new Map();
   const hostMetricsPending = new Map();
 
+  const hostPromptCtxCache = new Map();
+  const hostPromptCtxFailedAt = new Map();
+  const hostPromptCtxPending = new Map();
+
   // 远程会话缓存：最多 12 条，活跃 2 秒、空闲 3.5 秒、失败退避 8 秒。
   function setHostMetricsEntry(map, cid, value) {
     map.delete(cid);
@@ -1825,6 +1829,193 @@ export function createQuotaClient({
     return task;
   }
 
+  async function fetchHostConversationPromptContext(conversationId, { force = false } = {}) {
+    const cid = normalizeConversationId(conversationId);
+    if (!cid) return null;
+    const now = nowFn();
+    const cached = hostPromptCtxCache.get(cid);
+    if (cached) setHostMetricsEntry(hostPromptCtxCache, cid, cached);
+    if (!force && cached && now - cached.at < 1500) return cached.value;
+    if (hostPromptCtxPending.has(cid)) return hostPromptCtxPending.get(cid);
+    if (!force && !cached && hostPromptCtxFailedAt.has(cid) && now - hostPromptCtxFailedAt.get(cid) < 3000) return null;
+
+    const extractLsUserText = (ui) => {
+      if (!ui || typeof ui !== 'object') return '';
+      if (typeof ui.userResponse === 'string' && ui.userResponse.trim()) return ui.userResponse.trim();
+      if (!Array.isArray(ui.items)) return '';
+      const parts = [];
+      for (const it of ui.items) {
+        if (!it || typeof it !== 'object') continue;
+        if (typeof it.text === 'string') {
+          parts.push(it.text);
+        } else if (it.item?.slashCommand?.info?.name) {
+          const isSkill = String(it.item.slashCommand.info.type || '').includes('SKILL');
+          parts.push(`${isSkill ? '@' : '/'}${it.item.slashCommand.info.name}`);
+        }
+      }
+      return parts.join('').trim();
+    };
+
+    const slimPromptStep = (step, idx) => {
+      if (!step || typeof step !== 'object') return null;
+      const out = { idx, type: step.type ?? 0, status: step.status ?? 0 };
+      if (step.userInput) {
+        const ut = extractLsUserText(step.userInput);
+        if (ut) out.userText = ut;
+      }
+      if (step.plannerResponse) {
+        const at = String(step.plannerResponse.modifiedResponse || step.plannerResponse.response || '').trim();
+        if (at) out.assistantText = at;
+      }
+      if (step.checkpoint) {
+        out.intentOnly = Boolean(step.checkpoint.intentOnly);
+        const sum = String(
+          step.checkpoint.sessionSummary || step.checkpoint.modelSummary || step.checkpoint.summary || ''
+        ).trim();
+        if (sum) out.checkpointSummary = sum;
+        const firstCap = Array.isArray(step.checkpoint.capturedUserRequests)
+          ? step.checkpoint.capturedUserRequests.find((r) => typeof r?.text === 'string' && r.text.trim())?.text
+          : '';
+        if (firstCap) out.firstCapturedUser = firstCap.trim().slice(0, 600);
+      }
+      return out;
+    };
+
+    const task = (async () => {
+      let server = await discover(false);
+      if (!server) return cached?.value ?? null;
+      const probe = (disableRehydration = true) =>
+        streamFrameFn(
+          server,
+          'StreamAgentStateUpdates',
+          {
+            conversationId: cid,
+            initialStepsPageBounds: { startIndex: -12 },
+            trajectoryVerbosity: 1,
+            disableRehydration
+          },
+          { timeoutMs: 5000, waitForContextMs: cid.startsWith('rc~') ? 350 : 0 }
+        );
+      let frame;
+      try {
+        frame = await probe(true);
+      } catch (err) {
+        if (!invalidateIfEndpointLost(server, err)) throw err;
+        server = await discover(true);
+        if (!server) return cached?.value ?? null;
+        frame = await probe(true);
+      }
+
+      const readSummary = (rawFrame) => {
+        const upd = rawFrame?.update ?? rawFrame;
+        const sUpd = upd?.mainTrajectoryUpdate?.stepsUpdate;
+        const pCtx = parseHostContextUsage(rawFrame);
+        const sLen = safeTokenCount(sUpd?.totalLength);
+        const sCountFromCtx = pCtx?.lastStepIndex != null ? pCtx.lastStepIndex + 1 : null;
+        const total = Math.max(sLen ?? 0, sCountFromCtx ?? 0);
+        const hasAny = Boolean(pCtx || total > 0 || (Array.isArray(sUpd?.steps) && sUpd.steps.length > 0));
+        return { upd, total, hasAny };
+      };
+
+      let summary = readSummary(frame);
+      if (!summary.hasAny && (force || cid.startsWith('rc~'))) {
+        const rehydrated = await probe(false).catch(() => null);
+        if (rehydrated) {
+          const nextSum = readSummary(rehydrated);
+          if (nextSum.hasAny) {
+            frame = rehydrated;
+            summary = nextSum;
+          }
+        }
+      }
+
+      const totalSteps = summary.total;
+      const runStatus = summary.upd?.status || '';
+      const fullyIdle = summary.upd?.fullyIdle === true;
+      if (totalSteps <= 0) return null;
+
+      const TAIL_WINDOW = 80;
+      const startOffset = Math.max(0, totalSteps - TAIL_WINDOW);
+      const slimSteps = [];
+      let offset = startOffset;
+      for (let page = 0; page < 5 && offset < totalSteps; page++) {
+        try {
+          const res = await rpcFn(server, 'GetCascadeTrajectorySteps', { cascadeId: cid, stepOffset: offset }, { timeoutMs: 6000 });
+          const batch = res?.steps;
+          if (!Array.isArray(batch) || batch.length === 0) break;
+          const limit = Math.min(batch.length, totalSteps - offset);
+          for (let i = 0; i < limit; i++) {
+            const slim = slimPromptStep(batch[i], offset + i);
+            if (slim) slimSteps.push(slim);
+          }
+          offset += limit;
+        } catch (err) {
+          invalidateIfEndpointLost(server, err);
+          break;
+        }
+      }
+
+      if (slimSteps.length === 0) {
+        try {
+          const fullRes = await rpcFn(server, 'GetCascadeTrajectory', { cascadeId: cid }, { timeoutMs: 8000 });
+          const allSteps = fullRes?.trajectory?.steps;
+          if (Array.isArray(allSteps) && allSteps.length > 0) {
+            const sliceStart = Math.max(0, allSteps.length - TAIL_WINDOW);
+            for (let i = sliceStart; i < allSteps.length; i++) {
+              const slim = slimPromptStep(allSteps[i], i);
+              if (slim) slimSteps.push(slim);
+            }
+          }
+        } catch (err) {
+          invalidateIfEndpointLost(server, err);
+        }
+      }
+
+      if (slimSteps.length === 0) return null;
+
+      let firstUserText = '';
+      const hasCheckpointInTail = slimSteps.some((s) => Boolean(s.checkpointSummary && !s.intentOnly));
+      if (startOffset > 0 && !hasCheckpointInTail) {
+        const cap = slimSteps.find((s) => s.firstCapturedUser)?.firstCapturedUser || '';
+        if (cap) {
+          firstUserText = cap;
+        } else {
+          try {
+            const headRes = await rpcFn(server, 'GetCascadeTrajectorySteps', { cascadeId: cid, stepOffset: 0 }, { timeoutMs: 4000 });
+            const headBatch = Array.isArray(headRes?.steps) ? headRes.steps.slice(0, 12) : [];
+            for (const hs of headBatch) {
+              const ut = hs?.userInput ? extractLsUserText(hs.userInput) : '';
+              if (ut) {
+                firstUserText = ut.slice(0, 600);
+                break;
+              }
+            }
+          } catch {}
+        }
+      }
+
+      const value = { cid, runStatus, fullyIdle, totalSteps, startOffset, firstUserText, steps: slimSteps };
+      if (hostPromptCtxPending.get(cid) === task) {
+        setHostMetricsEntry(hostPromptCtxCache, cid, { value, at: nowFn() });
+        hostPromptCtxFailedAt.delete(cid);
+      }
+      return value;
+    })()
+      .catch(() => cached?.value ?? null)
+      .then((val) => {
+        if (hostPromptCtxPending.get(cid) === task && !val) {
+          setHostMetricsEntry(hostPromptCtxFailedAt, cid, nowFn());
+        }
+        return val;
+      })
+      .finally(() => {
+        if (hostPromptCtxPending.get(cid) === task) hostPromptCtxPending.delete(cid);
+      });
+
+    setHostMetricsEntry(hostPromptCtxPending, cid, task);
+    return task;
+  }
+
   async function callConversationService(method, body, { force = false, timeoutMs } = {}) {
     if (typeof method !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(method)) {
       throw new Error('Invalid ConversationService method');
@@ -1942,6 +2133,9 @@ export function createQuotaClient({
     hostMetricsCache.clear();
     hostMetricsFailedAt.clear();
     hostMetricsPending.clear();
+    hostPromptCtxCache.clear();
+    hostPromptCtxFailedAt.clear();
+    hostPromptCtxPending.clear();
     cachedConversations = null;
     conversationsFetchedAt = 0;
     conversationsPending = null;
@@ -1955,6 +2149,7 @@ export function createQuotaClient({
     getCachedQuota,
     fetchHostContextComposition,
     fetchHostConversationMetrics,
+    fetchHostConversationPromptContext,
     getCachedHostContext,
     callConversationService,
     listConversations,

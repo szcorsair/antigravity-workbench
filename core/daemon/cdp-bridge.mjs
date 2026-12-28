@@ -1379,7 +1379,7 @@ export function createCdpManager({
                 return;
               }
               const fingerprint = String(req?.fingerprint || '').trim();
-              const conversationId = String(req?.conversationId || '').trim().slice(0, 128);
+              const conversationId = String(req?.conversationId || '').trim().slice(0, 200);
               const paneSlotRaw = typeof req?.paneSlot === 'string' ? req.paneSlot.trim().toLowerCase() : '';
               const paneSlot = /^[a-z]+:\d+$/.test(paneSlotRaw) ? paneSlotRaw : '';
               const targetKey = target && target.id ? `target:${target.id}` : 'target:default';
@@ -1401,6 +1401,10 @@ export function createCdpManager({
               const force = Boolean(req?.force);
               const manual = Boolean(req?.manual);
               const conversationsDir = endpoint.conversationsDir || '';
+              const fetchRemoteContext =
+                quotaClient && typeof quotaClient.fetchHostConversationPromptContext === 'function'
+                  ? (cid) => quotaClient.fetchHostConversationPromptContext(cid)
+                  : null;
               void (async () => {
                 let out;
                 try {
@@ -1416,7 +1420,8 @@ export function createCdpManager({
                       force,
                       manual,
                       lastUser,
-                      lastAssistant
+                      lastAssistant,
+                      fetchRemoteContext
                     });
                     out = {
                       ok: true,

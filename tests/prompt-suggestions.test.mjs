@@ -18,9 +18,11 @@ import {
   cleanPromptSuggestionText,
   createPromptSuggestionEngine,
   extractConversationContextFromDb,
+  extractConversationContextFromLsPayload,
   selectSubstantiveAssistantReply,
   summarizeCompactionCheckpoint
 } from '../core/daemon/prompt-suggest.mjs';
+import { createQuotaClient } from '../core/daemon/quota-client.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
@@ -3120,4 +3122,380 @@ test('DOM fallback keeps the body and short closing without the progress message
   h.flushTimers({ maxDelay: 1000 });
   assert.equal(h.requests[0].lastAssistant, body + '\n\n要看明细吗？');
   for (const fn of h.window.__ag_cleanup_fns) fn();
+});
+
+test('frontend: slashCommand:compact pill without leading slash triggers justCompacted (including folded empty assistant DOM), restores slash prefix for other slash pills, and ignores plain text "compact"', () => {
+  const h = createPromptSuggestionsHarness();
+  const pane = h.makePane({
+    cascadeId: 'conv-slash-pill-compact',
+    userText: '帮我采集竞品标题',
+    assistantText: '已完成首批 20 条标题采集。'
+  });
+  h.body.appendChild(pane.view);
+
+  h.flushTimers();
+  assert.equal(h.requests.length, 1);
+  h.window.__ag_on_prompt_suggestion(h.requests[0].reqId, {
+    ok: true,
+    completed: true,
+    suggestion: '继续校验第二批'
+  });
+  assert.equal(h.getVisibleOverlayText(pane.host), '继续校验第二批');
+
+  // 1) Official slashCommand:compact pill wrapped inside .agy-user-bubble > [data-testid="user-message-content"] with text "compact " (no "/")
+  const outerBubble = h.document.createElement('DIV');
+  outerBubble.className = 'agy-user-bubble';
+  const compactContent = h.document.createElement('DIV');
+  compactContent.setAttribute('data-testid', 'user-message-content');
+  compactContent.textContent = 'compact ';
+  const compactPill = h.document.createElement('SPAN');
+  compactPill.setAttribute('data-uri', 'slashCommand:compact');
+  compactPill.textContent = 'compact';
+  compactContent.appendChild(compactPill);
+  outerBubble.appendChild(compactContent);
+
+  pane.view.removeChild(pane.composer);
+  pane.view.appendChild(outerBubble);
+  pane.view.appendChild(pane.composer);
+
+  h.observers[0].trigger([{ type: 'childList', target: pane.view, addedNodes: [outerBubble], removedNodes: [] }]);
+  h.flushTimers();
+  assert.equal(h.requests.length, 2, 'slashCommand:compact pill without "/" must trigger automatic prediction');
+  assert.equal(h.requests[1].justCompacted, true);
+  assert.equal(h.requests[1].lastUser, '帮我采集竞品标题', 'must preserve pre-compact user text across nested bubble');
+
+  h.window.__ag_on_prompt_suggestion(h.requests[1].reqId, {
+    ok: true,
+    completed: true,
+    suggestion: '按压缩摘要推进导出'
+  });
+  assert.equal(h.getVisibleOverlayText(pane.host), '按压缩摘要推进导出');
+
+  // 2) Pre-compact assistant reply gets folded/unmounted by virtualized view -> still triggers justCompacted using cascadeId!
+  pane.view.removeChild(pane.assistantEl);
+  h.observers[0].trigger([{ type: 'childList', target: pane.view, addedNodes: [], removedNodes: [pane.assistantEl] }]);
+  h.flushTimers();
+  assert.equal(h.requests.length, 3, 'folded pre-compact assistant DOM must still auto-trigger DB-backed compact prediction');
+  assert.equal(h.requests[2].justCompacted, true);
+  assert.equal(h.requests[2].lastAssistant, '');
+  assert.equal(h.requests[2].lastUser, '帮我采集竞品标题');
+
+  h.window.__ag_on_prompt_suggestion(h.requests[2].reqId, {
+    ok: true,
+    completed: true,
+    suggestion: '从折叠压缩态继续导出'
+  });
+  assert.equal(h.getVisibleOverlayText(pane.host), '从折叠压缩态继续导出');
+
+  // 3) Plain user message typing literal word "compact" (NO slashCommand pill, NO "/") must NOT be treated as /compact
+  const plainWordEl = h.document.createElement('DIV');
+  plainWordEl.setAttribute('data-testid', 'user-message-content');
+  plainWordEl.textContent = 'compact';
+  pane.view.removeChild(pane.composer);
+  pane.view.appendChild(plainWordEl);
+  pane.view.appendChild(pane.composer);
+  h.observers[0].trigger([{ type: 'childList', target: pane.view, addedNodes: [plainWordEl], removedNodes: [] }]);
+  h.flushRafs();
+  h.flushTimers();
+  assert.equal(h.getVisibleOverlayText(pane.host), '', 'plain text "compact" without slash or pill must pause prediction');
+  assert.equal(h.requests.length, 3);
+
+  // 4) Other slash command pills (e.g. encoded /三方会诊 or /plan) wait for assistant reply, then restore leading "/" in DOM context
+  const skillUserEl = h.document.createElement('DIV');
+  skillUserEl.setAttribute('data-testid', 'user-message-content');
+  skillUserEl.textContent = '三方会诊 评估导出阈值';
+  const skillPill = h.document.createElement('SPAN');
+  skillPill.setAttribute('data-uri', 'slashCommand:' + encodeURIComponent('三方会诊'));
+  skillPill.textContent = '三方会诊';
+  skillUserEl.appendChild(skillPill);
+
+  pane.view.removeChild(pane.composer);
+  pane.view.appendChild(skillUserEl);
+  pane.view.appendChild(pane.composer);
+  h.observers[0].trigger([{ type: 'childList', target: pane.view, addedNodes: [skillUserEl], removedNodes: [] }]);
+  h.flushTimers();
+  assert.equal(h.requests.length, 3, 'non-compact slash command must wait until assistant replies');
+
+  const skillReplyEl = h.document.createElement('DIV');
+  skillReplyEl.setAttribute('data-markdown-root', '');
+  skillReplyEl.textContent = '三方结论一致，阈值定为 60 字。';
+  pane.view.removeChild(pane.composer);
+  pane.view.appendChild(skillReplyEl);
+  pane.view.appendChild(pane.composer);
+  h.observers[0].trigger([{ type: 'childList', target: pane.view, addedNodes: [skillReplyEl], removedNodes: [] }]);
+  h.flushTimers();
+  assert.equal(h.requests.length, 4);
+  assert.equal(h.requests[3].justCompacted, false);
+  assert.equal(h.requests[3].lastUser, '/三方会诊 评估导出阈值', 'slash pill must restore leading "/" in extracted user text');
+
+  for (const fn of h.window.__ag_cleanup_fns) fn();
+});
+
+test('backend: guards against pre-checkpoint race so T0 /compact never hits pre-compact cache before step_type 23 lands', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-ps-compact-race-'));
+  const spawned = [];
+  const engine = createPromptSuggestionEngine({
+    maxTurnsPerWorker: 8,
+    getConfig: () => ({ enabled: true, modules: { promptSuggestions: true } }),
+    getDatabaseSync: () => DatabaseSync,
+    resolveBin: () => '/usr/local/bin/agy',
+    spawnImpl: (bin, args) => {
+      const c = createMockChild(bin, args);
+      spawned.push(c);
+      return c;
+    }
+  });
+
+  try {
+    const cid = '55555555-5555-4555-8555-555555555555';
+    createTempConversationDb(tmpDir, cid, [
+      { idx: 0, step_type: 14, status: 3, step_payload: makeUserStepPayload('核对第一批结果') },
+      { idx: 1, step_type: 15, status: 3, step_payload: makeModelStepPayload({ response: '第一批结果已核对无误。' }) }
+    ]);
+
+    engine.syncState();
+    const w = spawned[0];
+    w.emitStdout({ event: 'init' });
+
+    // Pre-compact turn gets cached
+    const pPre = engine.suggestWithMeta({
+      fingerprint: 'fp-pre',
+      conversationId: cid,
+      conversationsDir: tmpDir,
+      justCompacted: false
+    });
+    w.emitStdout({ event: 'result', result: { response: '压缩前旧建议' } });
+    assert.deepEqual(await pPre, { completed: true, suggestion: '压缩前旧建议' });
+
+    // Race 1: DOM already saw /compact pill (justCompacted: true), but DB hasn't even written /compact step yet
+    const r1 = await engine.suggestWithMeta({
+      fingerprint: 'fp-compact',
+      conversationId: cid,
+      conversationsDir: tmpDir,
+      justCompacted: true
+    });
+    assert.deepEqual(r1, { completed: false, suggestion: '' }, 'must not return stale pre-compact cache before DB checkpoint lands');
+
+    // Race 2: DB wrote /compact user step (idx=2), but checkpoint step_type 23 hasn't completed yet
+    fs.rmSync(path.join(tmpDir, `${cid}.db`), { force: true });
+    createTempConversationDb(tmpDir, cid, [
+      { idx: 0, step_type: 14, status: 3, step_payload: makeUserStepPayload('核对第一批结果') },
+      { idx: 1, step_type: 15, status: 3, step_payload: makeModelStepPayload({ response: '第一批结果已核对无误。' }) },
+      { idx: 2, step_type: 14, status: 3, step_payload: makeUserStepPayload('/compact') }
+    ]);
+    const r2 = await engine.suggestWithMeta({
+      fingerprint: 'fp-compact',
+      conversationId: cid,
+      conversationsDir: tmpDir,
+      justCompacted: true
+    });
+    assert.deepEqual(r2, { completed: false, suggestion: '' }, 'pending /compact without completed checkpoint must defer prediction');
+
+    // Checkpoint step_type 23 finally lands -> generates fresh post-compact suggestion!
+    fs.rmSync(path.join(tmpDir, `${cid}.db`), { force: true });
+    createTempConversationDb(tmpDir, cid, [
+      { idx: 0, step_type: 14, status: 3, step_payload: makeUserStepPayload('核对第一批结果') },
+      { idx: 1, step_type: 15, status: 3, step_payload: makeModelStepPayload({ response: '第一批结果已核对无误。' }) },
+      { idx: 2, step_type: 14, status: 3, step_payload: makeUserStepPayload('/compact') },
+      { idx: 3, step_type: 23, status: 3, step_payload: makeCheckpointStepPayload('## 1. Task Overview\n核对结果\n## 6. Next Steps\n开始第二批入库') }
+    ]);
+    const pPost = engine.suggestWithMeta({
+      fingerprint: 'fp-compact',
+      conversationId: cid,
+      conversationsDir: tmpDir,
+      justCompacted: true
+    });
+    assert.equal(w.written.length, 2);
+    assert.ok(w.written[1].includes('会话刚完成 /compact 上下文压缩'));
+    assert.ok(w.written[1].includes('开始第二批入库'));
+    w.emitStdout({ event: 'result', result: { response: '开始第二批入库吧' } });
+    assert.deepEqual(await pPost, { completed: true, suggestion: '开始第二批入库吧' });
+
+    engine.stop();
+    w.finishExit(0, 'SIGTERM');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('frontend: remote device (rc~...) matches native agentStateProvider ID (ignoring daemon bg tasks) and survives fiber native-ID jitter without dropping inflight requests', () => {
+  const rcCid = 'rc~0c8d3117-ee44-464a-9ad7-7c25a0d0dfe4~11111111-2222-3333-4444-555555555555';
+  const nativeCid = '11111111-2222-3333-4444-555555555555';
+  const h = createPromptSuggestionsHarness();
+  h.window.history.pushState({}, '', '/c/' + encodeURIComponent(rcCid));
+  const pane = h.makePane({
+    cascadeId: rcCid,
+    userText: '启动远端采集服务并查看状态',
+    assistantText: '远端常驻守护服务已就绪，监听端口正常。'
+  });
+  h.body.appendChild(pane.view);
+
+  // Remote agentStateProvider carries unprefixed nativeCid and an isDaemon=true background server,
+  // while Redux summary reports notFullyIdle=true & backgroundTaskCount=1 under rcCid.
+  const liveAsp = {
+    conversationId: nativeCid,
+    status: 1,
+    executorLoopStatus: 1,
+    fullyIdle: false,
+    backgroundTasks: [{ taskSnapshot: { taskId: `${nativeCid}/daemon-1`, stepIndex: 12, isDaemon: true } }]
+  };
+  const reduxState = {
+    trajectorySummaries: {
+      summaries: {
+        [rcCid]: { status: 1, notFullyIdle: true, backgroundTaskCount: 1, hasRunningSubagents: false }
+      },
+      indexes: { activeSubagentsByParent: {} }
+    }
+  };
+  pane.editor.__reactFiber$test = {
+    memoizedProps: {
+      value: {
+        agentStateProvider: { getState: () => liveAsp },
+        store: { getState: () => reduxState }
+      }
+    },
+    return: null
+  };
+
+  // 1) Must NOT get stuck in false-positive generating due to rc~ vs native ID mismatch
+  h.flushTimers({ maxDelay: 1000 });
+  assert.equal(h.requests.length, 1, 'remote device session with only daemon bg task must auto-trigger prediction');
+  const req = h.requests[0];
+  assert.equal(req.conversationId, rcCid);
+
+  // 2) Simulate mid-flight DOM re-render temporarily dropping data-cascade-id so Fiber returns bare nativeCid
+  pane.view.removeAttribute('data-cascade-id');
+  h.observers[0].trigger([{ type: 'attributes', target: pane.view, addedNodes: [], removedNodes: [] }]);
+  h.flushRafs();
+  h.flushTimers({ maxDelay: 1000 });
+
+  // Inflight request must NOT be cancelled; reply arrives and renders cleanly!
+  h.window.__ag_on_prompt_suggestion(req.reqId, {
+    ok: true,
+    completed: true,
+    suggestion: '下发第一批远端采集任务'
+  });
+  assert.equal(h.getVisibleOverlayText(pane.host), '下发第一批远端采集任务');
+
+  for (const fn of h.window.__ag_cleanup_fns) fn();
+});
+
+test('backend: remote device (rc~...) without local SQLite fetches multi-turn history & /compact summary via host LanguageServer and caches stably', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-ps-remote-ls-'));
+  const rcCid = 'rc~Office-Mac~99999999-8888-7777-6666-555555555555';
+  let lsCalls = 0;
+  const remoteSteps = [
+    {
+      type: 'CORTEX_STEP_TYPE_USER_INPUT',
+      status: 'CORTEX_STEP_STATUS_DONE',
+      userInput: { userResponse: '检查远端磁盘与采集队列' }
+    },
+    {
+      type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+      status: 'CORTEX_STEP_STATUS_DONE',
+      plannerResponse: { response: '远端磁盘剩余 180GB，队列为空。' }
+    },
+    {
+      type: 'CORTEX_STEP_TYPE_USER_INPUT',
+      status: 'CORTEX_STEP_STATUS_DONE',
+      userInput: {
+        items: [{ item: { slashCommand: { info: { name: 'compact', type: 'SLASH_COMMAND_TYPE_SYSTEM' } } } }]
+      }
+    },
+    {
+      type: 'CORTEX_STEP_TYPE_CHECKPOINT',
+      status: 'CORTEX_STEP_STATUS_DONE',
+      checkpoint: {
+        intentOnly: false,
+        sessionSummary: '<summary>\n## 1. Task Overview\n远端机器巡检与派单\n## 6. Next Steps\n启动远端首轮 20 单真机验证\n</summary>'
+      }
+    }
+  ];
+
+  const quotaClient = createQuotaClient({
+    discoverProcessesFn: async () => [{ pid: 77, ports: [23456] }],
+    resolveCredentialFn: async () => ({ pid: 77, port: 23456, csrf: 'tok', source: 'ls-daemon-json' }),
+    streamFrameFn: async (_srv, method, body) => {
+      lsCalls += 1;
+      assert.equal(method, 'StreamAgentStateUpdates');
+      assert.equal(body.conversationId, rcCid);
+      // Simulate cold remote trajectory requiring disableRehydration=false on first probe
+      if (body.disableRehydration) {
+        return { update: { status: 'CASCADE_RUN_STATUS_IDLE', fullyIdle: true } };
+      }
+      return {
+        update: {
+          status: 'CASCADE_RUN_STATUS_IDLE',
+          fullyIdle: true,
+          mainTrajectoryUpdate: { stepsUpdate: { totalLength: remoteSteps.length } }
+        }
+      };
+    },
+    rpcFn: async (_srv, method, body) => {
+      lsCalls += 1;
+      assert.equal(method, 'GetCascadeTrajectorySteps');
+      assert.equal(body.cascadeId, rcCid);
+      return { steps: remoteSteps.slice(body.stepOffset) };
+    }
+  });
+
+  const spawned = [];
+  const engine = createPromptSuggestionEngine({
+    maxTurnsPerWorker: 8,
+    getConfig: () => ({ enabled: true, modules: { promptSuggestions: true } }),
+    getDatabaseSync: () => DatabaseSync,
+    fetchRemoteContext: (id) => quotaClient.fetchHostConversationPromptContext(id),
+    resolveBin: () => '/usr/local/bin/agy',
+    spawnImpl: (bin, args) => {
+      const c = createMockChild(bin, args);
+      spawned.push(c);
+      return c;
+    }
+  });
+
+  try {
+    engine.syncState();
+    const w = spawned[0];
+    w.emitStdout({ event: 'init' });
+
+    // Folded empty DOM on remote device after /compact -> pulls full summary & pre-compact turn from LS!
+    const p1 = engine.suggestWithMeta({
+      fingerprint: 'fp-rc-1',
+      conversationId: rcCid,
+      conversationsDir: tmpDir,
+      justCompacted: true,
+      lastUser: '',
+      lastAssistant: ''
+    });
+    await wait(15);
+    assert.equal(w.written.length, 1);
+    assert.ok(w.written[0].includes('启动远端首轮 20 单真机验证'), 'must include remote LS compaction summary');
+    assert.ok(w.written[0].includes('检查远端磁盘与采集队列'), 'must include remote LS pre-compact user prompt');
+    assert.ok(w.written[0].includes('会话刚完成 /compact 上下文压缩'));
+    w.emitStdout({ event: 'result', result: { response: '开始首轮 20 单真机验证' } });
+    assert.deepEqual(await p1, { completed: true, suggestion: '开始首轮 20 单真机验证' });
+
+    // Subsequent call with drifted DOM fingerprint hits stable ls2 cache without re-invoking worker
+    const p2 = await engine.suggestWithMeta({
+      fingerprint: 'fp-rc-drifted',
+      conversationId: rcCid,
+      conversationsDir: tmpDir,
+      justCompacted: true
+    });
+    assert.deepEqual(p2, { completed: true, suggestion: '开始首轮 20 单真机验证' });
+    assert.equal(w.written.length, 1);
+    assert.ok(lsCalls >= 3);
+
+    const parsedDirect = extractConversationContextFromLsPayload(
+      await quotaClient.fetchHostConversationPromptContext(rcCid)
+    );
+    assert.equal(parsedDirect.source, 'ls');
+    assert.equal(parsedDirect.justCompacted, true);
+
+    quotaClient.stop();
+    engine.stop();
+    w.finishExit(0, 'SIGTERM');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
