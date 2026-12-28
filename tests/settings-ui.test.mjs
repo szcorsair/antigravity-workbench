@@ -13,7 +13,12 @@ import {
   deriveEffortFromModelId,
   parseAgyModelsOutput
 } from '../core/daemon/prompt-suggest.mjs';
-import { sanitizeConfigPatch } from '../core/daemon/paths.mjs';
+import {
+  DEFAULT_PROMPT_SUGGESTION_MODEL,
+  PROMPT_SUGGESTION_MODEL_MIGRATION_ID,
+  migratePromptSuggestionModelConfig,
+  sanitizeConfigPatch
+} from '../core/daemon/paths.mjs';
 import {
   ALLOWED_EXTERNAL_LINKS,
   openAllowlistedExternalLink
@@ -566,4 +571,33 @@ test('v2.43.0 fallback model families include Gemini Helium with four efforts', 
     assert.equal(families[index - 1].key, 'gemini-4-hydrogen');
     assert.equal(families[index + 1].key, 'gemini-4-neon');
   }
+});
+
+test('migratePromptSuggestionModelConfig forces legacy devices to gemini-4-carbon-low once and respects later user overrides', () => {
+  const legacyCfg = {
+    enabled: true,
+    promptSuggestionModel: 'gemini-helium-medium',
+    modules: { promptSuggestions: true },
+    projectOrganizer: { updatedAtMs: 123456, viewMode: 'categories' }
+  };
+
+  const first = migratePromptSuggestionModelConfig(legacyCfg);
+  assert.equal(first.changed, true);
+  assert.equal(first.config.promptSuggestionModel, DEFAULT_PROMPT_SUGGESTION_MODEL);
+  assert.equal(first.config.promptSuggestionModel, 'gemini-4-carbon-low');
+  assert.equal(first.config.promptSuggestionModelMigration, PROMPT_SUGGESTION_MODEL_MIGRATION_ID);
+  assert.deepEqual(first.config.projectOrganizer, legacyCfg.projectOrganizer);
+  assert.equal(first.config.modules.promptSuggestions, true);
+
+  // Already migrated -> idempotent no-op
+  const second = migratePromptSuggestionModelConfig(first.config);
+  assert.equal(second.changed, false);
+
+  // User later switches manually via Settings -> preserved across future startups
+  const userOverride = sanitizeConfigPatch(first.config, { promptSuggestionModel: 'gemini-4-neon-low' });
+  assert.equal(userOverride.promptSuggestionModel, 'gemini-4-neon-low');
+  assert.equal(userOverride.promptSuggestionModelMigration, PROMPT_SUGGESTION_MODEL_MIGRATION_ID);
+  const afterOverride = migratePromptSuggestionModelConfig(userOverride);
+  assert.equal(afterOverride.changed, false);
+  assert.equal(afterOverride.config.promptSuggestionModel, 'gemini-4-neon-low');
 });

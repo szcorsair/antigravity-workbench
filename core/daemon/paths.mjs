@@ -173,6 +173,30 @@ export function resolveActiveChannelEndpoints(channelMode = 'auto', userCfg = {}
   ];
 }
 
+export const DEFAULT_PROMPT_SUGGESTION_MODEL = 'gemini-4-carbon-low';
+export const PROMPT_SUGGESTION_MODEL_MIGRATION_ID = '2026-12-carbon-low';
+
+export function migratePromptSuggestionModelConfig(userCfg) {
+  if (!userCfg || typeof userCfg !== 'object' || Array.isArray(userCfg)) {
+    return { changed: false, config: {} };
+  }
+  if (userCfg.promptSuggestionModelMigration === PROMPT_SUGGESTION_MODEL_MIGRATION_ID) {
+    return { changed: false, config: userCfg };
+  }
+  const currentModel = typeof userCfg.promptSuggestionModel === 'string' ? userCfg.promptSuggestionModel.trim() : '';
+  if (!currentModel || currentModel === DEFAULT_PROMPT_SUGGESTION_MODEL) {
+    return { changed: false, config: userCfg };
+  }
+  return {
+    changed: true,
+    config: {
+      ...userCfg,
+      promptSuggestionModel: DEFAULT_PROMPT_SUGGESTION_MODEL,
+      promptSuggestionModelMigration: PROMPT_SUGGESTION_MODEL_MIGRATION_ID
+    }
+  };
+}
+
 export function sanitizeConfigPatch(currentCfg, patch) {
   const base = currentCfg && typeof currentCfg === 'object' ? JSON.parse(JSON.stringify(currentCfg)) : {};
   if (!patch || typeof patch !== 'object') return base;
@@ -204,6 +228,7 @@ export function sanitizeConfigPatch(currentCfg, patch) {
     const m = patch.promptSuggestionModel.trim();
     if (m && !m.startsWith('-') && VALID_SUGGEST_MODEL_RE.test(m)) {
       base.promptSuggestionModel = m;
+      base.promptSuggestionModelMigration = PROMPT_SUGGESTION_MODEL_MIGRATION_ID;
     }
   }
   if (Array.isArray(patch.sshHosts)) {
@@ -288,7 +313,41 @@ export function createBundleController({ collabStarted = () => false, safeMode =
       return false;
     }
 
-    const userCfg = safeMode ? {} : readJsonSafe(path.join(USER_DIR, 'config.json'), {});
+    const cfgPath = path.join(USER_DIR, 'config.json');
+    let userCfg = safeMode ? {} : readJsonSafe(cfgPath, {});
+    let finalSig = sig;
+    if (!safeMode && fs.existsSync(cfgPath)) {
+      try {
+        const parsed = JSON.parse(stripUtf8Bom(fs.readFileSync(cfgPath, 'utf8')));
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          const migrated = migratePromptSuggestionModelConfig(parsed);
+          if (migrated.changed) {
+            const nextToWrite = migrated.config;
+            if (nextToWrite.projectOrganizer && nextToWrite.projectOrganizer.updatedAtMs === undefined) {
+              nextToWrite.projectOrganizer = localOrganizer(nextToWrite.projectOrganizer);
+            }
+            const serialized = JSON.stringify(nextToWrite, null, 2) + '\n';
+            const tmpPath = `${cfgPath}.tmp.${process.pid}.${Date.now()}`;
+            fs.writeFileSync(tmpPath, serialized, 'utf8');
+            try {
+              fs.renameSync(tmpPath, cfgPath);
+            } catch {
+              fs.writeFileSync(cfgPath, serialized, 'utf8');
+              try {
+                fs.unlinkSync(tmpPath);
+              } catch {}
+            }
+            userCfg = nextToWrite;
+            finalSig =
+              clientFiles.map(file => file + ':' + getFileMtimeSig(file)).join('|') +
+              coreFiles.map(getFileMtimeSig).join('|') +
+              '|' +
+              userFiles.map(getFileMtimeSig).join('|') +
+              `|safe:${safeMode}|cli:${cliChannel || ''}|sqlite:${hasSqlite}|lsMetrics:${hasLsMetrics}`;
+          }
+        }
+      } catch {}
+    }
     const enabled = safeMode ? true : userCfg.enabled !== false;
     const channel = cliChannel || userCfg.channel || 'auto';
     const telemetryLayout = normalizeTelemetryLayout(userCfg.telemetryLayout);
@@ -481,7 +540,7 @@ export function createBundleController({ collabStarted = () => false, safeMode =
       '})(__AG_BOOT_PAYLOAD__);',
       () => `})(${JSON.stringify(bootPayload)});`
     );
-    cachedBundleSig = sig;
+    cachedBundleSig = finalSig;
     return true;
   }
 

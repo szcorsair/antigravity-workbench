@@ -89,8 +89,8 @@
       "bytes": 2123
     },
     "daemon/paths.mjs": {
-      "sha256": "fe1f87f6a3919ec56b63f7d92c5eeadec130a4c9035cf6559fd5866a461e3069",
-      "bytes": 24216
+      "sha256": "5b202f57d57e067d7539054d85e2ea11e6fab88f0d3ad91ab813539be5eef410",
+      "bytes": 26752
     },
     "daemon/prompt-suggest.mjs": {
       "sha256": "1ec9b1ad8e06b32ee2ef5ab91a365f74cf1c040c5cc9de889de44eb360cca271",
