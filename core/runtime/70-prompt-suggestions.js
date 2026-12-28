@@ -770,12 +770,32 @@
         for (let i = 0; i < aspState.backgroundTasks.length; i++) {
           const item = aspState.backgroundTasks[i];
           if (!item || typeof item !== 'object') continue;
+          if ([3, 6, 7].includes(Number(item.step?.status || 0))) continue;
+          if (item.taskDetails && item.taskDetails.isDaemon === true) continue;
           const snap = item.taskSnapshot;
           if (snap && typeof snap === 'object') {
             if (snap.isDaemon !== true) n++;
           } else if (item.isDaemon !== true) {
             n++;
           }
+        }
+        return n;
+      }
+
+      function countActivePendingMsgs(aspState) {
+        if (!aspState || aspState.fullyIdle === true || !Array.isArray(aspState.pendingAgentMessages)) {
+          return 0;
+        }
+        let n = 0;
+        for (let i = 0; i < aspState.pendingAgentMessages.length; i++) {
+          const m = aspState.pendingAgentMessages[i];
+          if (!m || typeof m !== 'object') continue;
+          const prio = m.priority;
+          if (prio === 1 || prio === 'LOW' || prio === 'MESSAGE_PRIORITY_LOW') continue;
+          const delivery = m.deliveryStrategy;
+          if (delivery === 1 || delivery === 'NEXT_INVOCATION' || delivery === 'MESSAGE_DELIVERY_STRATEGY_NEXT_INVOCATION') continue;
+          if (m.hideFromUser === true && (prio === undefined || prio === 0 || prio === 'UNSPECIFIED' || prio === 'MESSAGE_PRIORITY_UNSPECIFIED')) continue;
+          n++;
         }
         return n;
       }
@@ -838,7 +858,7 @@
                 const loop = Number(ag.executorLoopStatus || 0);
                 if (st === 2 || st === 3 || st === 4 || loop === 2 || loop === 3 || loop === 4) return true;
                 if (countNonDaemonBgTasks(ag) > 0) return true;
-                if (Array.isArray(ag.pendingAgentMessages) && ag.pendingAgentMessages.length > 0) return true;
+                if (countActivePendingMsgs(ag) > 0) return true;
                 return false;
               };
               if (isBusyAg(truAg)) aspState = truAg;
@@ -861,7 +881,7 @@
             return result;
           }
           const bgCount = countNonDaemonBgTasks(aspState);
-          const pendingMsgs = Array.isArray(aspState.pendingAgentMessages) ? aspState.pendingAgentMessages.length : 0;
+          const pendingMsgs = countActivePendingMsgs(aspState);
           if (bgCount > 0 || pendingMsgs > 0) {
             result.active = true;
             result.bgOnly = true;

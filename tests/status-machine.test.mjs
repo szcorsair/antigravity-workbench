@@ -19,7 +19,7 @@ function loadPureRuntimeHelpers(ctx = {}) {
     part30 +
       '\n' +
       part40 +
-      '\nthis.__exports = { cleanModelLabel, getSelectedModelLabel, normalizeModelMatchKey, isSupersededStepError, selectBestLoadingText, countActiveNonDaemonBackgroundTasks, findProbeReduxStore, readLiveCascadeRuntimeState, WAIT_DEFAULTS, fmtWaitDuration, isUserCancelError, escapeStatusHtml, computeStatusSnapshot };',
+      '\nthis.__exports = { cleanModelLabel, getSelectedModelLabel, normalizeModelMatchKey, isSupersededStepError, selectBestLoadingText, countActiveNonDaemonBackgroundTasks, countActivePendingAgentMessages, findProbeReduxStore, readLiveCascadeRuntimeState, WAIT_DEFAULTS, fmtWaitDuration, isUserCancelError, escapeStatusHtml, computeStatusSnapshot };',
     ctx
   );
   return ctx.__exports;
@@ -32,6 +32,7 @@ const {
   isSupersededStepError,
   selectBestLoadingText,
   countActiveNonDaemonBackgroundTasks,
+  countActivePendingAgentMessages,
   fmtWaitDuration,
   isUserCancelError,
   computeStatusSnapshot
@@ -509,4 +510,87 @@ test('Redux store discovery falls back to shallow root Fiber and degrades withou
   });
   assert.equal(findProbeReduxStore(null), store);
   assert.equal(loadPureRuntimeHelpers().findProbeReduxStore(null), null);
+});
+
+test('Low-priority/passive pendingAgentMessages and terminal backgroundTasks do not trigger false running state', () => {
+  assert.equal(
+    countActivePendingAgentMessages({
+      fullyIdle: true,
+      pendingAgentMessages: [{ priority: 3, content: 'even high priority ignored when fullyIdle=true' }]
+    }),
+    0
+  );
+  assert.equal(
+    countActivePendingAgentMessages({
+      fullyIdle: false,
+      pendingAgentMessages: [
+        { priority: 1, hideFromUser: true, content: 'canceled task notice (enum LOW)' },
+        { priority: 'MESSAGE_PRIORITY_LOW', hideFromUser: true },
+        { priority: 2, deliveryStrategy: 1 },
+        { priority: 0, hideFromUser: true }
+      ]
+    }),
+    0
+  );
+  assert.equal(
+    countActivePendingAgentMessages({
+      fullyIdle: false,
+      pendingAgentMessages: [
+        { priority: 1, hideFromUser: true },
+        { priority: 3, content: 'high priority wakeup' }
+      ]
+    }),
+    1
+  );
+  assert.equal(
+    countActiveNonDaemonBackgroundTasks({
+      backgroundTasks: [
+        { taskSnapshot: { taskId: 'c/task-done', isDaemon: false }, step: { status: 3 } },
+        { taskSnapshot: { taskId: 'c/task-canceled', isDaemon: false }, step: { status: 6 } },
+        { taskSnapshot: { taskId: 'c/task-error', isDaemon: false }, step: { status: 7 } },
+        { taskDetails: { isDaemon: true }, step: { status: 2 } },
+        { taskSnapshot: { taskId: 'c/task-active', isDaemon: false }, step: { status: 2 } }
+      ]
+    }),
+    1
+  );
+
+  // Real regression: completed conversation with leftover canceled-task low-priority pendingAgentMessage
+  const asp = {
+    conversationId: 'cid-done',
+    status: 1,
+    executorLoopStatus: 1,
+    fullyIdle: true,
+    trajectorySlice: {},
+    backgroundTasks: [],
+    pendingAgentMessages: [
+      {
+        id: 'msg-1',
+        priority: 1,
+        hideFromUser: true,
+        content: 'Task id "cid-done/task-91" was canceled'
+      }
+    ]
+  };
+  const box = {
+    querySelector: () => null,
+    __reactFiber$test: {
+      memoizedProps: { value: { agentStateProvider: { getState: () => asp } } }
+    }
+  };
+  const { readLiveCascadeRuntimeState } = loadPureRuntimeHelpers({
+    window: {},
+    document: { getElementById: () => box, querySelector: () => null, querySelectorAll: () => [] },
+    SELECTORS: { inputBoxId: 'input' }
+  });
+  const idleLive = readLiveCascadeRuntimeState('cid-done');
+  assert.equal(idleLive.hasActiveBackgroundTasks, false);
+  assert.equal(idleLive.hasBackgroundWork, false);
+
+  // When genuinely waking up on a high-priority message (fullyIdle=false), keep active
+  asp.fullyIdle = false;
+  asp.pendingAgentMessages = [{ id: 'msg-2', priority: 3, content: 'Subagent finished' }];
+  const wakingLive = readLiveCascadeRuntimeState('cid-done');
+  assert.equal(wakingLive.hasActiveBackgroundTasks, true);
+  assert.equal(wakingLive.hasBackgroundWork, true);
 });

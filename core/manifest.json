@@ -173,8 +173,8 @@
       "bytes": 1697
     },
     "runtime/30-antigravity-probe.js": {
-      "sha256": "07389e5f5b9ef3c1ca8732f565f3d7ca65e6218860b7751a097ed808e2e6d28e",
-      "bytes": 14854
+      "sha256": "cf80826d273ac06459a2373d46c8224030c0c1a61648af00aef67e3fb7df0be3",
+      "bytes": 15833
     },
     "runtime/40-status-machine.js": {
       "sha256": "8e004a79844939b26fabf9b86b03265a975e450d00980c1d8d1dabf50f7c4f6e",
@@ -185,16 +185,16 @@
       "bytes": 156753
     },
     "runtime/68-project-organizer.js": {
-      "sha256": "3a60066cc69badfb9d6a9450938d23a4cc452e46239194e5208ced1217bbf494",
-      "bytes": 292163
+      "sha256": "223cb9c1ba230d5a21faa930966437667e053e6ca5014f036cfe4d16cf43213a",
+      "bytes": 292991
     },
     "runtime/69-usage-analytics.js": {
       "sha256": "3fdc64b36cc53c4c5a6e5594702dd4e238549cae7dd952490ed548b7665ed2a1",
       "bytes": 125032
     },
     "runtime/70-prompt-suggestions.js": {
-      "sha256": "6f09c38f1e89c94a34a4f8a18d0721f6c3d82e5f856bf9953f8d065857b77eb2",
-      "bytes": 78161
+      "sha256": "dc1267b60e47af5717e5dcf6eaccf729f0eb31d4be4ec1972b04b0136a522494",
+      "bytes": 79113
     },
     "runtime/75-settings-ui.js": {
       "sha256": "d8214acda54fcef6c68ecf4987c76afb38131b8f8ffde392e8b7d802e6cc9b9a",

@@ -2474,6 +2474,8 @@
           for (let i = 0; i < agentState.backgroundTasks.length; i++) {
             const bt = agentState.backgroundTasks[i];
             if (!bt || typeof bt !== 'object') continue;
+            if ([3, 6, 7].includes(Number(bt.step?.status || 0))) continue;
+            if (bt.taskDetails && bt.taskDetails.isDaemon === true) continue;
             const snap = bt.taskSnapshot;
             if (snap && typeof snap === 'object') {
               if (snap.isDaemon !== true) return true;
@@ -2484,11 +2486,20 @@
         }
         if (Array.isArray(agentState.backgroundCommands) && agentState.backgroundCommands.some(item =>
           item && typeof item === 'object' && item.isDaemon !== true && item.isRunning !== false &&
-          !['done', 'completed', 'exited', 'failed', 'cancelled'].includes(String(item.status).toLowerCase()))) {
+          !['done', 'completed', 'exited', 'failed', 'cancelled', 'canceled'].includes(String(item.status).toLowerCase()))) {
           return true;
         }
-        if (Array.isArray(agentState.pendingAgentMessages) && agentState.pendingAgentMessages.length > 0) {
-          return true;
+        if (agentState.fullyIdle !== true && Array.isArray(agentState.pendingAgentMessages)) {
+          for (let i = 0; i < agentState.pendingAgentMessages.length; i++) {
+            const m = agentState.pendingAgentMessages[i];
+            if (!m || typeof m !== 'object') continue;
+            const prio = m.priority;
+            if (prio === 1 || prio === 'LOW' || prio === 'MESSAGE_PRIORITY_LOW') continue;
+            const delivery = m.deliveryStrategy;
+            if (delivery === 1 || delivery === 'NEXT_INVOCATION' || delivery === 'MESSAGE_DELIVERY_STRATEGY_NEXT_INVOCATION') continue;
+            if (m.hideFromUser === true && (prio === undefined || prio === 0 || prio === 'UNSPECIFIED' || prio === 'MESSAGE_PRIORITY_UNSPECIFIED')) continue;
+            return true;
+          }
         }
         return false;
       }

@@ -66,10 +66,39 @@
     const tasks = Array.isArray(aspState?.backgroundTasks) ? aspState.backgroundTasks : [];
     const commands = Array.isArray(aspState?.backgroundCommands) ? aspState.backgroundCommands : [];
     return tasks.filter(item => item && typeof item === 'object' &&
-      item.isDaemon !== true && item.taskSnapshot?.isDaemon !== true).length +
+      item.isDaemon !== true && item.taskSnapshot?.isDaemon !== true && item.taskDetails?.isDaemon !== true &&
+      ![3, 6, 7].includes(Number(item.step?.status || 0))).length +
       commands.filter(item => item && typeof item === 'object' &&
         item.isDaemon !== true && item.isRunning !== false &&
-        !['done', 'completed', 'exited', 'failed', 'cancelled'].includes(String(item.status).toLowerCase())).length;
+        !['done', 'completed', 'exited', 'failed', 'cancelled', 'canceled'].includes(String(item.status).toLowerCase())).length;
+  }
+
+  function countActivePendingAgentMessages(aspState) {
+    if (!aspState || aspState.fullyIdle === true) return 0;
+    const msgs = Array.isArray(aspState.pendingAgentMessages) ? aspState.pendingAgentMessages : [];
+    let count = 0;
+    for (let i = 0; i < msgs.length; i++) {
+      const m = msgs[i];
+      if (!m || typeof m !== 'object') continue;
+      const prio = m.priority;
+      if (prio === 1 || prio === 'LOW' || prio === 'MESSAGE_PRIORITY_LOW') continue;
+      const delivery = m.deliveryStrategy;
+      if (
+        delivery === 1 ||
+        delivery === 'NEXT_INVOCATION' ||
+        delivery === 'MESSAGE_DELIVERY_STRATEGY_NEXT_INVOCATION'
+      ) {
+        continue;
+      }
+      if (
+        m.hideFromUser === true &&
+        (prio === undefined || prio === 0 || prio === 'UNSPECIFIED' || prio === 'MESSAGE_PRIORITY_UNSPECIFIED')
+      ) {
+        continue;
+      }
+      count++;
+    }
+    return count;
   }
 
   function findProbeReduxStore(seedEl) {
@@ -284,9 +313,7 @@
       const aspBgCount = countActiveNonDaemonBackgroundTasks(aspState);
       let reduxBgCount = 0;
       let reduxNotFullyIdle = false;
-      const pendingAgentMessageCount = Array.isArray(aspState.pendingAgentMessages)
-        ? aspState.pendingAgentMessages.length
-        : 0;
+      const pendingAgentMessageCount = countActivePendingAgentMessages(aspState);
       let hasRunningSubagents = false;
       if (reduxStore && typeof reduxStore.getState === 'function' && providerCid) {
         try {
