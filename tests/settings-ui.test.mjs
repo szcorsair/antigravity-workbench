@@ -84,8 +84,9 @@ test('parseAgyModelsOutput parses Antigravity 2.36.0 single-Tab agy models outpu
 
   const families = parseAgyModelsOutput(tabRaw);
   assert.equal(families.length, 4, 'Header and Orchestrator should be skipped, leaving 4 families');
-  assert.equal(families[0].name, 'Gemini 4 Hydrogen');
+  assert.equal(families[0].name, 'Gemini 4 Carbon');
   assert.equal(families[0].recommended, true);
+  assert.equal(families[0].defaultEffort, 'Low');
   const hydrogen = families.find((f) => f.name === 'Gemini 4 Hydrogen');
   assert.ok(hydrogen, 'Gemini 4 Hydrogen should be parsed from single-tab output');
   assert.deepEqual(
@@ -560,7 +561,9 @@ test('v2.43.0 fallback model families include Gemini Helium with four efforts', 
   for (const families of [DEFAULT_MODEL_FAMILIES, JSON.parse(JSON.stringify(vm.runInNewContext(fallback)))]) {
     const index = families.findIndex(f => f.key === expected.key);
     assert.deepEqual(families[index], expected);
-    assert.equal(families[index - 1].key, 'gemini-4-carbon');
+    assert.equal(families[0].key, 'gemini-4-carbon');
+    assert.equal(families[0].recommended, true);
+    assert.equal(families[index - 1].key, 'gemini-4-hydrogen');
     assert.equal(families[index + 1].key, 'gemini-4-neon');
   }
 });

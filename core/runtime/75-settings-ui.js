@@ -6,26 +6,26 @@
  */
   const AG_SETTINGS_FALLBACK_FAMILIES = [
     {
+      key: 'gemini-4-carbon',
+      name: 'Gemini 4 Carbon',
+      recommended: true,
+      defaultEffort: 'Low',
+      efforts: [
+        { label: 'Low', id: 'gemini-4-carbon-low' },
+        { label: 'Medium', id: 'gemini-4-carbon-medium' },
+        { label: 'High', id: 'gemini-4-carbon-high' }
+      ]
+    },
+    {
       key: 'gemini-4-hydrogen',
       name: 'Gemini 4 Hydrogen',
-      recommended: true,
+      recommended: false,
       defaultEffort: 'Low',
       efforts: [
         { label: 'Low', id: 'gemini-4-hydrogen-low' },
         { label: 'Medium', id: 'gemini-4-hydrogen-medium' },
         { label: 'High', id: 'gemini-4-hydrogen-high' },
         { label: 'Extra High', id: 'gemini-4-hydrogen-xhigh' }
-      ]
-    },
-    {
-      key: 'gemini-4-carbon',
-      name: 'Gemini 4 Carbon',
-      recommended: false,
-      defaultEffort: 'Low',
-      efforts: [
-        { label: 'Low', id: 'gemini-4-carbon-low' },
-        { label: 'Medium', id: 'gemini-4-carbon-medium' },
-        { label: 'High', id: 'gemini-4-carbon-high' }
       ]
     },
     {
@@ -142,7 +142,7 @@
           telemetryLayout: bootUserCfg.telemetryLayout || boot.telemetryLayout || 'compact',
           telemetrySpeedView: bootUserCfg.telemetrySpeedView || boot.telemetrySpeedView || 'waveform',
           telemetryQuotaDisplay: bootUserCfg.telemetryQuotaDisplay || boot.telemetryQuotaDisplay || 'both',
-          promptSuggestionModel: bootUserCfg.promptSuggestionModel || 'gemini-4-hydrogen-low',
+          promptSuggestionModel: bootUserCfg.promptSuggestionModel || 'gemini-4-carbon-low',
           sshHosts: Array.isArray(bootUserCfg.sshHosts) ? bootUserCfg.sshHosts.slice() : [],
           modules: Object.assign(
             { topbarCapsules: true, bottomStatusBar: true, turnMetrics: true },

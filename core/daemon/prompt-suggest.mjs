@@ -63,7 +63,7 @@ const EFFORT_DISPLAY = Object.freeze({
   max: 'Max'
 });
 
-export const DEFAULT_PROMPT_SUGGESTION_MODEL = 'gemini-4-hydrogen-low';
+export const DEFAULT_PROMPT_SUGGESTION_MODEL = 'gemini-4-carbon-low';
 
 export const INVALID_MODEL_ERROR_RE =
   /invalid model selection|not recognized as a known model|--effort is not supported(?:\s+for\s+model)?|unknown model|model\s+["'`]?[a-z0-9._:/-]+["'`]?\s+(?:not\s+found|is\s+not\s+(?:available|supported)|unavailable|deprecated)/i;
@@ -95,26 +95,26 @@ export function isModelPresentInFamilies(modelId, families) {
 
 export const DEFAULT_MODEL_FAMILIES = Object.freeze([
   {
+    key: 'gemini-4-carbon',
+    name: 'Gemini 4 Carbon',
+    recommended: true,
+    defaultEffort: 'Low',
+    efforts: [
+      { label: 'Low', id: 'gemini-4-carbon-low' },
+      { label: 'Medium', id: 'gemini-4-carbon-medium' },
+      { label: 'High', id: 'gemini-4-carbon-high' }
+    ]
+  },
+  {
     key: 'gemini-4-hydrogen',
     name: 'Gemini 4 Hydrogen',
-    recommended: true,
+    recommended: false,
     defaultEffort: 'Low',
     efforts: [
       { label: 'Low', id: 'gemini-4-hydrogen-low' },
       { label: 'Medium', id: 'gemini-4-hydrogen-medium' },
       { label: 'High', id: 'gemini-4-hydrogen-high' },
       { label: 'Extra High', id: 'gemini-4-hydrogen-xhigh' }
-    ]
-  },
-  {
-    key: 'gemini-4-carbon',
-    name: 'Gemini 4 Carbon',
-    recommended: false,
-    defaultEffort: 'Low',
-    efforts: [
-      { label: 'Low', id: 'gemini-4-carbon-low' },
-      { label: 'Medium', id: 'gemini-4-carbon-medium' },
-      { label: 'High', id: 'gemini-4-carbon-high' }
     ]
   },
   {
@@ -243,8 +243,8 @@ export function parseAgyModelsOutput(rawOutput, { includeOrchestrator = false } 
 
   const familyValues = Array.from(familyMap.values());
   const recFam =
-    familyValues.find((f) => /gemini\s*4\s*hydrogen/i.test(f.name) || f.key === 'gemini-4-hydrogen') ||
-    familyValues.find((f) => /gemini\s*4\s*carbon/i.test(f.name) || f.key === 'gemini-4-carbon') ||
+    familyValues.find((f) => /gemini(?:\s*4)?\s*carbon/i.test(f.name) || f.key === 'gemini-4-carbon' || f.key === 'gemini-carbon') ||
+    familyValues.find((f) => /gemini(?:\s*4)?\s*hydrogen/i.test(f.name) || f.key === 'gemini-4-hydrogen' || f.key === 'gemini-hydrogen') ||
     familyValues.find((f) => /gemini\s*3\.8\s*flash/i.test(f.name));
   if (recFam) recFam.recommended = true;
 

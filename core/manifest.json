@@ -89,12 +89,12 @@
       "bytes": 2123
     },
     "daemon/paths.mjs": {
-      "sha256": "c16833ef7a2b663d6dd9728785ad4fe61cf885335f55532cd5be0e8ebd5878f2",
-      "bytes": 24220
+      "sha256": "fe1f87f6a3919ec56b63f7d92c5eeadec130a4c9035cf6559fd5866a461e3069",
+      "bytes": 24216
     },
     "daemon/prompt-suggest.mjs": {
-      "sha256": "9e5816407b133369fb143964fb458df79dd319ef8d255a2dfa583a5dfeb063e3",
-      "bytes": 71647
+      "sha256": "1ec9b1ad8e06b32ee2ef5ab91a365f74cf1c040c5cc9de889de44eb360cca271",
+      "bytes": 71715
     },
     "daemon/protobuf.mjs": {
       "sha256": "878b9d86e612852e00f8b0fbbcacc307f4f2471d03e7a6ba94d4e3c76a4c6db9",
@@ -197,8 +197,8 @@
       "bytes": 80228
     },
     "runtime/75-settings-ui.js": {
-      "sha256": "a8d4e054a53d73c43195fdb4779139380213719b2037de48589fda51d9c640af",
-      "bytes": 82533
+      "sha256": "6a5f7bee883d96e99d365b598a7ee2b7f4b3856d7d1a62ad034994985d2fb793",
+      "bytes": 82531
     },
     "runtime/90-tail.js": {
       "sha256": "c1f3be616873115c49da6890c88232b4d909625106fef16c526cec7fe4544c9f",

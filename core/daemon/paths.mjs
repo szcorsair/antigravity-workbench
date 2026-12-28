@@ -241,7 +241,7 @@ export function createBundleController({ collabStarted = () => false, safeMode =
     contextLimit: 'auto',
     manualContextLimit: 0,
     fallbackContextLimit: 256000,
-    promptSuggestionModel: 'gemini-4-hydrogen-low',
+    promptSuggestionModel: 'gemini-4-carbon-low',
     modules: {
       metrics: Boolean(hasSqlite || hasLsMetrics),
       topbarCapsules: Boolean(hasSqlite || hasLsMetrics),
@@ -371,7 +371,7 @@ export function createBundleController({ collabStarted = () => false, safeMode =
     const promptSuggestionModel =
       rawPromptModel && !rawPromptModel.startsWith('-') && /^[a-zA-Z0-9._:/-]+$/.test(rawPromptModel)
         ? rawPromptModel
-        : 'gemini-4-hydrogen-low';
+        : 'gemini-4-carbon-low';
 
     const projectOrganizer = safeMode
       ? normalizeProjectOrganizerConfig(DEFAULT_PROJECT_ORGANIZER)

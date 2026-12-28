@@ -2164,8 +2164,8 @@ test('worker fast-crash circuit breaker captures stderr and stops busy-looping a
   }
 });
 
-test('hardening: default model is gemini-4-hydrogen-low, --settings denies tools, and English 140-char cap applies', () => {
-  assert.equal(DEFAULT_PROMPT_SUGGESTION_MODEL, 'gemini-4-hydrogen-low');
+test('hardening: default model is gemini-4-carbon-low, --settings denies tools, and English 140-char cap applies', () => {
+  assert.equal(DEFAULT_PROMPT_SUGGESTION_MODEL, 'gemini-4-carbon-low');
   assert.equal(PROMPT_SUGGEST_AGY_SETTINGS.toolPermission, 'strict');
   assert.equal(PROMPT_SUGGEST_AGY_SETTINGS.allowNonWorkspaceAccess, false);
   assert.ok(PROMPT_SUGGEST_AGY_SETTINGS.permissions.deny.includes('command(*)'));
