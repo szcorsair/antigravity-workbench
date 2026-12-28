@@ -42,9 +42,13 @@
 
     (function initProjectOrganizer() {
       const CONV_DEFAULT_LIMIT = 6;
-      const REFRESH_IDLE_MS = 12000;
-      const REFRESH_ACTIVE_MS = 1500;
-      const LIVE_PROBE_INTERVAL_MS = 350;
+      // 会话对账：空闲每 2 分钟全量，活跃每 30 秒仅取首页，原生变动最多每 20 秒同步一次（实时状态优先由 Redux 与原生侧栏秒级更新）。
+      const REFRESH_IDLE_MS = 120000;
+      const REFRESH_ACTIVE_MS = 30000;
+      const NATIVE_SYNC_INTERVAL_MS = 20000;
+      // 本地状态和路由每秒探测，窗口隐藏时跳过。
+      const ROUTE_INTERVAL_MS = 1000;
+      const LIVE_PROBE_INTERVAL_MS = 1000;
       const ACTIVE_DONE_HOLD_MS = 12000;
       const VISIBILITY_DONE_HOLD_MS = 5000;
       const SIDE_ACTIVE_DONE_HOLD_MS = 10000;
@@ -105,6 +109,8 @@
       const pendingReqs = new Map();
       let mountObserver = null;
       let mountRaf = 0;
+      let mountedBar = null;
+      let mountedBody = null;
       let nativeSidebarObserver = null;
       let nativeObservedEl = null;
       let nativeObsTimer = null;
@@ -151,7 +157,7 @@
       let lastRenderedBodyHtml = '';
       let isRefreshing = false;
       let refreshIsManual = false;
-      let queuedForceRefresh = false;
+      let queuedRefreshPages = 0;
       let queuedManualRefresh = false;
       let lsAvailable = true;
       let conversations = [];
@@ -3540,7 +3546,7 @@
         return false;
       }
 
-      function scheduleNextRefresh(overrideDelayMs = null, forceNext = null) {
+      function scheduleNextRefresh(overrideDelayMs = null, forceNext = null, maxPages = null) {
         if (disposed) return;
         if (refreshTimer) {
           clearTimeout(refreshTimer);
@@ -3554,11 +3560,13 @@
               ? REFRESH_ACTIVE_MS
               : REFRESH_IDLE_MS;
         const shouldForce = forceNext !== null ? Boolean(forceNext) : activeNeed;
+        // 操作后的短延时强刷需要全量对账，避免已删除或归档条目残留。
+        const pages = maxPages ?? (activeNeed && overrideDelayMs === null ? 1 : 4);
         refreshTimer = setTimeout(() => {
           refreshTimer = null;
           if (disposed) return;
           if (!document.hidden && viewMode !== 'native' && document.getElementById('ag-project-organizer-body')) {
-            void fetchOrganizerData(shouldForce, { silent: true });
+            void fetchOrganizerData(shouldForce, { silent: true, maxPages: pages });
           } else {
             scheduleNextRefresh();
           }
@@ -3568,9 +3576,10 @@
       async function fetchOrganizerData(force = false, opts = {}) {
         if (disposed) return;
         const silent = Boolean(opts && opts.silent);
+        const maxPages = silent && conversations.length > 0 && opts.maxPages === 1 ? 1 : 4;
         if (isRefreshing) {
           if (force && !silent) queuedManualRefresh = true;
-          else if (force) queuedForceRefresh = true;
+          else if (force) queuedRefreshPages = Math.max(queuedRefreshPages, maxPages);
           return;
         }
         const reqVer = localConfigVersion;
@@ -3583,7 +3592,8 @@
           const res = await callBinding('__agGetProjectOrganizerData', {
             force: Boolean(force),
             ...(!silent && force ? { forceSync: true } : {}),
-            ...(view?.inventory)
+            ...(view?.inventory),
+            maxPages
           }, 8000);
           if (disposed) return;
           if (res && res.ok) {
@@ -3631,11 +3641,11 @@
             renderOrganizer({ fromSilentRefresh: silent });
             if (queuedManualRefresh) {
               queuedManualRefresh = false;
-              queuedForceRefresh = false;
+              queuedRefreshPages = 0;
               void fetchOrganizerData(true);
-            } else if (queuedForceRefresh) {
-              queuedForceRefresh = false;
-              scheduleNextRefresh(120, true);
+            } else if (queuedRefreshPages) {
+              scheduleNextRefresh(120, true, queuedRefreshPages);
+              queuedRefreshPages = 0;
             } else {
               scheduleNextRefresh();
             }
@@ -3649,9 +3659,8 @@
       }
 
       function liveProbeTick(fromNativeMutation = false) {
-        if (disposed) return;
+        if (disposed || document.hidden) return;
         const sideChanged = sideQuestionTick();
-        if (document.hidden) return;
         const activeConvId = getActiveConversationId();
         let activeChanged = false;
         if (activeConvId !== lastActiveConvId) {
@@ -3712,18 +3721,17 @@
           (!view.storage && findStorageService()) ||
           (!view.pms && findProjectManagementService()) ||
           (view.pms?.projectsStateProvider?.getState?.() !== view.projectsState));
-        if (viewChanged || sig !== lastLiveSig || rec.changed || activeChanged || sideChanged) {
+        const changed = viewChanged || sig !== lastLiveSig || rec.changed || activeChanged || sideChanged;
+        if (changed) {
           lastLiveSig = sig;
           renderOrganizer({ fromSilentRefresh: true, precomputedConvs: effective });
-          if (rec.transitioned || fromNativeMutation) {
-            lastNativeSyncAt = Date.now();
-            void fetchOrganizerData(true, { silent: true });
-          } else {
-            scheduleNextRefresh();
-          }
-        } else if (fromNativeMutation && Date.now() - lastNativeSyncAt >= 1200) {
-          lastNativeSyncAt = Date.now();
-          void fetchOrganizerData(true, { silent: true });
+        }
+        const now = Date.now();
+        if (rec.transitioned || (fromNativeMutation && now - lastNativeSyncAt >= NATIVE_SYNC_INTERVAL_MS)) {
+          lastNativeSyncAt = now;
+          void fetchOrganizerData(false, { silent: true, maxPages: 1 });
+        } else if (changed && !fromNativeMutation) {
+          scheduleNextRefresh();
         }
       }
 
@@ -3746,16 +3754,14 @@
         const modeBtn = document.getElementById('ag-po-mode-btn');
         if (modeBtn) {
           const isOpen = openMenu?.type === 'mode';
-          modeBtn.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
-          if (isOpen) modeBtn.setAttribute('data-open', '1');
-          else modeBtn.removeAttribute('data-open');
+          setAttrIfChanged(modeBtn, 'aria-expanded', isOpen ? 'true' : 'false');
+          setAttrIfChanged(modeBtn, 'data-open', isOpen ? '1' : null);
         }
         const envBtn = document.getElementById('ag-po-env-btn');
         if (envBtn) {
           const isOpen = openMenu?.type === 'env';
-          envBtn.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
-          if (isOpen) envBtn.setAttribute('data-open', '1');
-          else envBtn.removeAttribute('data-open');
+          setAttrIfChanged(envBtn, 'aria-expanded', isOpen ? 'true' : 'false');
+          setAttrIfChanged(envBtn, 'data-open', isOpen ? '1' : null);
         }
       }
 
@@ -5598,8 +5604,8 @@
         const list = document.querySelector('[data-testid="conversation-list-sidebar"]');
         const host = list && list.parentElement;
         if (!host) return;
-        host.setAttribute('data-ag-po-host', '1');
-        host.setAttribute('data-ag-po-mode', viewMode);
+        setAttrIfChanged(host, 'data-ag-po-host', '1');
+        setAttrIfChanged(host, 'data-ag-po-mode', viewMode);
       }
 
       function attachListenersToBar(bar) {
@@ -6523,6 +6529,8 @@
           freshlyMounted = true;
         }
 
+        mountedBar = bar;
+        mountedBody = body;
         attachNativeSidebarObserver(list);
         applyHostMode();
         if (freshlyMounted) {
@@ -6584,7 +6592,7 @@
         sideQuestionTick();
         liveProbeTick(false);
         if (viewMode !== 'native') {
-          void fetchOrganizerData(true, { silent: true });
+          void fetchOrganizerData(false, { silent: true, maxPages: 1 });
         }
       };
 
@@ -6598,8 +6606,24 @@
       ensureMounted();
 
       if (typeof MutationObserver === 'function') {
-        mountObserver = new MutationObserver(() => {
+        const sidebarSelector = '[data-testid="conversation-list-sidebar"]';
+        mountObserver = new MutationObserver((records) => {
           if (disposed || mountRaf) return;
+          // 只检查新增子树，跳过插件自身渲染和原生列表内的行更新。
+          const missing = !mountedBar?.isConnected || !mountedBody?.isConnected;
+          if (!missing || !nativeObservedEl?.isConnected) {
+            const addedSidebar = records.some(({ target, addedNodes }) => {
+              if (target === nativeObservedEl || target.closest?.('[id^="ag-"], [class*="ag-"], ' + sidebarSelector)) {
+                return false;
+              }
+              for (const node of addedNodes) {
+                if (node.nodeType !== 1 || node.id?.startsWith('ag-')) continue;
+                if (node.matches(sidebarSelector) || node.querySelector(sidebarSelector)) return true;
+              }
+              return false;
+            });
+            if (!addedSidebar) return;
+          }
           mountRaf = requestAnimationFrame(() => {
             mountRaf = 0;
             ensureMounted();
@@ -6611,7 +6635,7 @@
       }
 
       routeTimer = setInterval(() => {
-        if (disposed) return;
+        if (disposed || document.hidden) return;
         const cur = window.location.pathname || '';
         if (cur !== lastPathname) {
           lastPathname = cur;
@@ -6625,10 +6649,10 @@
           renderOrganizer();
           syncMainHeaderStatusIndicators(curCid);
           if (viewMode !== 'native') {
-            void fetchOrganizerData(true, { silent: true });
+            void fetchOrganizerData(false, { silent: true, maxPages: 1 });
           }
         }
-      }, 400);
+      }, ROUTE_INTERVAL_MS);
 
       liveProbeTimer = setInterval(() => {
         liveProbeTick(false);

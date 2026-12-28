@@ -446,12 +446,10 @@
 
 #ag-settings-pane .ag-s-worker-pill[data-status="ready"] .ag-s-worker-dot {
   background-color: var(--ag-s-ok);
-  animation: agSettingsPulseDot 2.4s ease-in-out infinite;
 }
 
 #ag-settings-pane .ag-s-worker-pill[data-status="warming"] .ag-s-worker-dot {
   background-color: var(--ag-s-warn);
-  animation: agSettingsPulseDot 1.2s ease-in-out infinite;
 }
 
 #ag-settings-pane .ag-s-worker-pill[data-status="missing"] .ag-s-worker-dot,
@@ -479,18 +477,13 @@
   border: 1px solid color-mix(in srgb, var(--ag-s-err) 26%, transparent);
 }
 
-@keyframes agSettingsPulseDot {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.4; }
-}
-
 @keyframes agSettingsSpinOnce {
   from { transform: rotate(0deg); }
   to { transform: rotate(360deg); }
 }
 
 #ag-settings-pane .ag-s-spin {
-  animation: agSettingsSpinOnce 550ms ease infinite;
+  animation: agSettingsSpinOnce 550ms ease;
 }
 
 /* Model Picker Trigger & Refresh Button */

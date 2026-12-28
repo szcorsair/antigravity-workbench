@@ -85,7 +85,14 @@
   }
   delete window.__ag_applied_theme_vars;
 
+  function setAttrIfChanged(el, name, value) {
+    if (el.getAttribute(name) === value) return;
+    if (value === null) el.removeAttribute(name);
+    else el.setAttribute(name, value);
+  }
+
   if (!ENABLED) {
+    document.documentElement.removeAttribute('data-ag-window-hidden');
     for (const id of [
       'ag-codex-theme',
       'ag-user-custom-style',
@@ -165,6 +172,18 @@
     }
     window.__ag_patch_version = PATCH_VERSION + '-disabled';
     return;
+  }
+
+  function syncWindowVisibility() {
+    setAttrIfChanged(document.documentElement, 'data-ag-window-hidden', document.hidden ? '1' : null);
+  }
+  if (!IS_SWARM_PLUGIN_FRAME) {
+    syncWindowVisibility();
+    document.addEventListener('visibilitychange', syncWindowVisibility);
+    window.__ag_cleanup_fns.push(() => {
+      document.removeEventListener('visibilitychange', syncWindowVisibility);
+      document.documentElement.removeAttribute('data-ag-window-hidden');
+    });
   }
 
   const headTarget = document.head || document.getElementsByTagName('head')[0] || document.documentElement;

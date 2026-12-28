@@ -138,6 +138,7 @@ async function cdpFixture(t) {
   t.after(()=>{ globalThis.WebSocket = original; });
   const calls = [];
   let reads = 0;
+  const listRequests = [];
   const manager = createCdpManager({
     bundleCtrl:{...ctrl,getState(){
       const state = ctrl.getState();
@@ -150,7 +151,8 @@ async function cdpFixture(t) {
       return {ok:true,selfDeviceId:'mac',self:{config:{projectOrder:['new']},updatedAtMs:100},
         peers:[{deviceId:'peer',config:write?.config ?? {},updatedByDeviceId:'mac',updatedAtMs:write?.updatedAtMs ?? 0}]};
     }},
-    quotaClient:{async listConversations(){
+    quotaClient:{async listConversations(options){
+      listRequests.push(options);
       reads++;
       return {lsAvailable:true,conversations:[{projectId:'ls'}]};
     }},
@@ -160,10 +162,10 @@ async function cdpFixture(t) {
   await manager.sync();
   const flush = () => new Promise(resolve=>setImmediate(resolve));
   assert.equal(sockets.length,2);
-  return { ctrl, file, manager, calls, sockets, flush, readCount: () => reads };
+  return { ctrl, file, manager, calls, sockets, flush, listRequests, readCount: () => reads };
 }
 
-test('CDP 本机每 1.5 秒强刷遵守云端节流，手动同步有跨窗口 2.5 秒冷却', async t => {
+test('CDP 本机每 6 秒轻刷遵守云端节流，手动同步有跨窗口 2.5 秒冷却', async t => {
   const { calls, sockets, flush, readCount } = await cdpFixture(t);
   const start = Date.now();
   let now = start;
@@ -173,8 +175,8 @@ test('CDP 本机每 1.5 秒强刷遵守云端节流，手动同步有跨窗口 2
     sockets[window].binding('__agGetProjectOrganizerData', { force: true, ...options });
     await flush();
   }
-  for (let ms = 0; ms < 30000; ms += 1500) await refresh(ms);
-  assert.equal(readCount(), 20);
+  for (let ms = 0; ms < 30000; ms += 6000) await refresh(ms, { maxPages: 1 });
+  assert.equal(readCount(), 5);
   assert.equal(calls.length, 1);
   assert.equal(calls[0].force, false);
   await refresh(30000);
@@ -233,4 +235,14 @@ test('官方云端保存只广播给同机其他窗口，读取返回独立配�
   assert.ok(sockets[0].expressions.some(line => line.includes('cloud-read') && line.includes('"cloudConfig"') && line.includes('cloud-only')));
   assert.doesNotMatch(JSON.stringify(calls),/cloud-only/);
   assert.deepEqual(calls[0].ownProjectIds.sort(), ['a','b','ui']);
+});
+
+test('CDP 会话分页默认四页，轻刷仅一页并限制页数范围', async t => {
+  const { sockets, flush, listRequests } = await cdpFixture(t);
+  for (const maxPages of [undefined, 1, 0, 9, 1.5]) {
+    sockets[0].binding('__agGetProjectOrganizerData', { force: true, maxPages });
+    await flush();
+  }
+  assert.deepEqual(listRequests.map(req => req.maxPages), [4, 1, 1, 4, 4]);
+  assert.ok(listRequests.every(req => req.force && !req.includeArchived));
 });

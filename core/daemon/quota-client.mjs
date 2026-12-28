@@ -1125,7 +1125,7 @@ export function createQuotaClient({
   let cachedConversations = null;
   let conversationsFetchedAt = 0;
   let conversationsPending = null;
-  const CONVERSATIONS_TTL_MS = 1200;
+  const CONVERSATIONS_TTL_MS = 20000;
 
   async function verifyCachedServer(server) {
     if (!server || !pidAliveFn(server.pid)) return false;
@@ -1556,9 +1556,14 @@ export function createQuotaClient({
         fetchedAtMs: conversationsFetchedAt
       };
     }
-    if (conversationsPending && !includeArchived) return conversationsPending;
-
     const boundedPages = Math.max(1, Math.min(8, Number(maxPages) || 4));
+    if (conversationsPending && !includeArchived) {
+      if (conversationsPending.pages >= boundedPages) return conversationsPending.task;
+      // 另一窗口正在轻刷时，手动全量请求仍需在它结束后执行。
+      await conversationsPending.task;
+      return listConversations({ force: true, maxPages: boundedPages });
+    }
+
     const fetchAll = async (server) => {
       const seen = new Set();
       const all = [];
@@ -1578,6 +1583,10 @@ export function createQuotaClient({
         }
         if (!parsed.nextPageToken) break;
         pageToken = parsed.nextPageToken;
+      }
+      // 首页按最新顺序覆盖同 ID 条目，旧页只在全量对账时淘汰。
+      if (!includeArchived && boundedPages === 1 && cachedConversations?.length) {
+        return all.concat(cachedConversations.filter(c => !seen.has(c.id)));
       }
       return all;
     };
@@ -1624,10 +1633,10 @@ export function createQuotaClient({
         };
       }
     })().finally(() => {
-      if (conversationsPending === task) conversationsPending = null;
+      if (conversationsPending?.task === task) conversationsPending = null;
     });
 
-    if (!includeArchived) conversationsPending = task;
+    if (!includeArchived) conversationsPending = { task, pages: boundedPages };
     return task;
   }
 

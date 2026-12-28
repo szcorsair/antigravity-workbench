@@ -293,21 +293,18 @@
 #antigravity\.agentSidePanelInputBox :is(#ag-live-metrics-pill, .ag-live-metrics-pill) .ag-ctx-pending-dot.ag-dot-running,
 :is(#ag-live-metrics-pill, .ag-live-metrics-pill) .ag-ctx-pending-dot.ag-dot-running {
   box-shadow: 0 0 0 2px rgba(43, 127, 255, 0.25);
-  animation: ag-pulse-dot 1.4s ease-in-out infinite;
 }
 
 #antigravity\.agentSidePanelInputBox :is(#ag-live-metrics-pill, .ag-live-metrics-pill) .ag-ctx-pending-dot.ag-dot-slow,
 :is(#ag-live-metrics-pill, .ag-live-metrics-pill) .ag-ctx-pending-dot.ag-dot-slow {
   background-color: #F59E0B !important;
   box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.28);
-  animation: ag-pulse-dot 1.2s ease-in-out infinite;
 }
 
 #antigravity\.agentSidePanelInputBox :is(#ag-live-metrics-pill, .ag-live-metrics-pill) .ag-ctx-pending-dot.ag-dot-error,
 :is(#ag-live-metrics-pill, .ag-live-metrics-pill) .ag-ctx-pending-dot.ag-dot-error {
   background-color: #DC2626 !important;
   box-shadow: 0 0 0 2.5px rgba(220, 38, 38, 0.26);
-  animation: ag-pulse-dot 1s ease-in-out infinite;
 }
 
 :is(html[data-ag-theme-mode="dark"] body, html.dark body, body.dark, body.theme-dark) #antigravity\.agentSidePanelInputBox :is(#ag-live-metrics-pill, .ag-live-metrics-pill) .ag-ctx-pending-dot,
@@ -948,7 +945,7 @@
   stroke-width: 1.2;
 }
 
-.ag-trail-dot.is-live {
+:where(#ag-topbar-tooltip[data-visible="1"], #ag-live-metrics-tooltip[data-visible="1"]) .ag-trail-dot.is-live {
   animation: ag-pulse-dot 1.5s ease-in-out infinite;
 }
 
@@ -956,19 +953,29 @@
   stroke: var(--ag-c-warn);
   stroke-width: 1.2;
   stroke-linecap: round;
+}
+
+:where(#ag-topbar-tooltip[data-visible="1"], #ag-live-metrics-tooltip[data-visible="1"]) .ag-cat-streaks line {
   animation: ag-cat-streak 0.42s linear infinite;
 }
 
 .ag-cat-zzz rect {
   fill: var(--ag-c-accent);
+}
+
+:where(#ag-topbar-tooltip[data-visible="1"], #ag-live-metrics-tooltip[data-visible="1"]) .ag-cat-zzz rect {
   animation: ag-pulse-dot 2.2s ease-in-out infinite;
 }
 
-.ag-speed-trail-cat .is-frame-a {
+.ag-speed-trail-cat .is-frame-b {
+  opacity: 0;
+}
+
+:where(#ag-topbar-tooltip[data-visible="1"], #ag-live-metrics-tooltip[data-visible="1"]) .ag-speed-trail-cat .is-frame-a {
   animation: ag-cat-alt-a var(--ag-cat-stride, 0.34s) steps(1) infinite;
 }
 
-.ag-speed-trail-cat .is-frame-b {
+:where(#ag-topbar-tooltip[data-visible="1"], #ag-live-metrics-tooltip[data-visible="1"]) .ag-speed-trail-cat .is-frame-b {
   animation: ag-cat-alt-b var(--ag-cat-stride, 0.34s) steps(1) infinite;
 }
 
@@ -1143,7 +1150,7 @@
 }
 
 .ag-icon-btn.is-busy svg {
-  animation: ag-spin 0.8s linear infinite;
+  animation: ag-spin 0.8s linear;
 }
 
 @keyframes ag-spin {

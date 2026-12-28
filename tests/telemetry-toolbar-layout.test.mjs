@@ -695,6 +695,7 @@ function mountTelemetryBundle(dom, { lang = 'en', ...bootOverrides } = {}) {
   };
 
   const moCallbacks = [];
+  const intervals = new Map();
   const sandbox = {
     __AG_BOOT_PAYLOAD__: bootPayload,
     Date: FakeDate,
@@ -718,8 +719,12 @@ function mountTelemetryBundle(dom, { lang = 'en', ...bootOverrides } = {}) {
     },
     setTimeout: fakeSetTimeout,
     clearTimeout: fakeClearTimeout,
-    setInterval: () => 1,
-    clearInterval: () => {},
+    setInterval: (fn, ms) => {
+      const id = intervals.size + 1;
+      intervals.set(id, ms);
+      return id;
+    },
+    clearInterval: (id) => intervals.delete(id),
     console
   };
 
@@ -735,6 +740,8 @@ function mountTelemetryBundle(dom, { lang = 'en', ...bootOverrides } = {}) {
   return {
     win: fakeWindow,
     doc: fakeDocument,
+    intervals,
+    docListeners,
     advanceTime,
     settingsPatches,
     quotaRefreshCalls,
@@ -1193,10 +1200,25 @@ test('Topbar mounts strictly 3 capsules (Gemini / Claude / Speed) before right-s
   assert.match(capsules[1].innerHTML, /21%/);
   assert.match(capsules[2].innerHTML, /tok\/s/);
 
+  assert.equal(env.intervals.get(env.win.__ag_metrics_route_watcher), 3000);
+  assert.equal(env.intervals.get(env.win.__ag_live_probe_timer), 2000);
+  const writes = [];
+  for (const el of [host, ...capsules]) {
+    const original = el.setAttribute.bind(el);
+    el.setAttribute = (name, value) => {
+      if (['data-quota-level', 'aria-label', 'data-running', 'data-top-density'].includes(name)) writes.push(name);
+      original(name, value);
+    };
+  }
+  env.win.__ag_render_metrics(homeSnap);
+  env.triggerResize();
+  assert.deepEqual(writes, []);
+
   // Responsive anti-occlusion collapse when titlebar narrows
   dom.titlebar._width = 450; // avail = 450 - 140 - 110 - 24 = 176 -> compact
   env.triggerResize();
   assert.equal(host.getAttribute('data-top-density'), 'compact');
+  assert.deepEqual(writes, ['data-top-density']);
 
   dom.titlebar._width = 320; // avail = 320 - 140 - 110 - 24 = 46 -> hidden (prevents overlapping native controls)
   env.triggerResize();
@@ -1894,4 +1916,36 @@ test('Open final turn hides metrics during background work and displays only the
   asp.backgroundCommands = [{ status: 'running' }];
   env.win.__ag_refresh_wait_ui();
   assert.deepEqual(badges(), [false, false, false, false]);
+});
+
+test('窗口隐藏时暂停插件，恢复与卸载清除标记', () => {
+  const { win, doc, docListeners } = mountTelemetryBundle(buildComposerDom());
+  const root = doc.documentElement;
+  const mark = 'data-ag-window-hidden';
+  doc.hidden = true;
+  doc.dispatchDocEvent('visibilitychange', {});
+  assert.equal(root.getAttribute(mark), '1');
+  doc.hidden = false;
+  doc.dispatchDocEvent('visibilitychange', {});
+  assert.equal(root.getAttribute(mark), null);
+  doc.hidden = true;
+  doc.dispatchDocEvent('visibilitychange', {});
+  for (const cleanup of win.__ag_cleanup_fns.splice(0)) cleanup();
+  assert.equal(root.getAttribute(mark), null);
+  assert.equal(docListeners.get('visibilitychange').length, 0);
+});
+
+test('常驻组件使用静态状态，循环动画仅限可见的悬浮详情', () => {
+  const css = name => fs.readFileSync(path.join(ROOT_DIR, 'core/styles', name + '.css'), 'utf8');
+  const organizer = css('42-project-organizer');
+  const settings = css('45-settings-ui');
+  assert.doesNotMatch(organizer + settings + css('40-prompt-suggestions'), /infinite|@keyframes [^ {]*(?:breathe|pulse)/i);
+  assert.match(organizer, /\.ag-po-icon-btn\.is-spinning svg\s*\{\s*animation: ag-po-spin/);
+  assert.match(settings, /animation: agSettingsSpinOnce/);
+  const loops = css('30-telemetry').match(/[^{}]+\{[^{}]*animation:[^{}]*infinite[^{}]*\}/g);
+  assert.equal(loops.length, 5);
+  for (const rule of loops) {
+    assert.ok(rule.trim().startsWith(':where(#ag-topbar-tooltip[data-visible="1"], #ag-live-metrics-tooltip[data-visible="1"]) '));
+  }
+  assert.match(css('00-base'), /html\[data-ag-window-hidden="1"\][^{]*\{\s*animation-play-state: paused !important/);
 });

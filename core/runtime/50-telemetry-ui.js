@@ -1605,7 +1605,7 @@
     const updateQuotaCapsule = (key, shortLbl, fullLbl, view) => {
       const btn = host.querySelector('[data-ag-top-capsule="' + key + '"]');
       if (!btn) return;
-      btn.setAttribute('data-quota-level', view.level);
+      setAttrIfChanged(btn, 'data-quota-level', view.level);
       const pctText = view.arcPct !== null ? Math.round(view.arcPct) + '%' : '—';
       const winSuffix = view.show === 'weekly' && view.five ? (telIsZhUi() ? '周' : 'Wk') : '';
       const html =
@@ -1623,7 +1623,7 @@
         btn.setAttribute('data-ag-raw-html', html);
         btn.innerHTML = html;
       }
-      btn.setAttribute('aria-label', fullLbl + ' 池额度 ' + pctText);
+      setAttrIfChanged(btn, 'aria-label', fullLbl + ' 池额度 ' + pctText);
     };
 
     updateQuotaCapsule('gemini', 'G', 'Gemini', gemView);
@@ -1643,8 +1643,8 @@
         speedBtn.setAttribute('data-ag-raw-html', html);
         speedBtn.innerHTML = html;
       }
-      speedBtn.setAttribute('data-running', isRunning ? 'true' : 'false');
-      speedBtn.setAttribute('aria-label', '端到端速度 ' + valStr + ' tok/s');
+      setAttrIfChanged(speedBtn, 'data-running', isRunning ? 'true' : 'false');
+      setAttrIfChanged(speedBtn, 'aria-label', '端到端速度 ' + valStr + ' tok/s');
     }
 
     if (telUiState.topbarActiveCard) {
@@ -1684,7 +1684,7 @@
       host.id = 'ag-topbar-capsules';
       host.className = 'ag-topbar-capsules notranslate';
       host.setAttribute('role', 'group');
-      host.setAttribute('aria-label', '额度与速度状态胶囊');
+      setAttrIfChanged(host, 'aria-label', '额度与速度状态胶囊');
       host.setAttribute('translate', 'no');
       host.setAttribute('data-ag-i18n-ignore', '1');
       host.setAttribute('data-dock', 'flow');
@@ -1701,7 +1701,7 @@
         btn.type = 'button';
         btn.className = 'ag-top-capsule';
         btn.setAttribute('data-ag-top-capsule', capKey);
-        btn.setAttribute('aria-label', ariaLbl);
+        setAttrIfChanged(btn, 'aria-label', ariaLbl);
         btn.setAttribute('aria-expanded', 'false');
 
         btn.addEventListener('mouseenter', () => {
@@ -1787,7 +1787,7 @@
     const avail = telMeasureTopbarAvailableWidth(titlebar, host);
     const nextDensity = telComputeTopbarDensity(avail, telUiState.topbarDensity);
     telUiState.topbarDensity = nextDensity;
-    host.setAttribute('data-top-density', nextDensity);
+    setAttrIfChanged(host, 'data-top-density', nextDensity);
 
     if (telUiState.topbarObservedEl !== titlebar && typeof ResizeObserver !== 'undefined') {
       if (window.__ag_topbar_ro) {
@@ -1801,7 +1801,7 @@
         const a = telMeasureTopbarAvailableWidth(curTb, curHost);
         const d = telComputeTopbarDensity(a, telUiState.topbarDensity);
         telUiState.topbarDensity = d;
-        curHost.setAttribute('data-top-density', d);
+        setAttrIfChanged(curHost, 'data-top-density', d);
         if (telUiState.topbarActiveCard) {
           const tt = document.getElementById('ag-topbar-tooltip');
           const b = curHost.querySelector('[data-ag-top-capsule="' + telUiState.topbarActiveCard + '"]');
@@ -3767,10 +3767,10 @@
     if (!window.__ag_visible_since) window.__ag_visible_since = Date.now();
     window.__ag_metrics_route_watcher = setInterval(() => {
       if (!document.hidden) checkRouteAndMountMetrics();
-    }, 2000);
+    }, 3000);
     window.__ag_live_probe_timer = setInterval(() => {
       if (!document.hidden) applyPendingWaitVisuals();
-    }, 1000);
+    }, 2000);
   } else {
     try {
       _closeAllTelemetryCards();

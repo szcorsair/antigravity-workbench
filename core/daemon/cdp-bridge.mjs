@@ -1428,7 +1428,8 @@ export function createCdpManager({
                   typeof quotaClient.listConversations === 'function'
                 ) {
                   try {
-                    convRes = await quotaClient.listConversations({ force, maxPages: 4, includeArchived: false });
+                    const maxPages = Number.isInteger(req?.maxPages) ? Math.max(1, Math.min(4, req.maxPages)) : 4;
+                    convRes = await quotaClient.listConversations({ force, maxPages, includeArchived: false });
                   } catch (err) {
                     convRes = {
                       ok: false,

@@ -66,7 +66,6 @@
   --ag-po-run-bg-lo: rgba(249, 115, 22, 0.055);
   --ag-po-run-bg-hi: rgba(249, 115, 22, 0.14);
   --ag-po-run-bg-soft-lo: rgba(249, 115, 22, 0.035);
-  --ag-po-run-bg-soft-hi: rgba(249, 115, 22, 0.095);
   --ag-po-run-pill-bg: rgba(249, 115, 22, 0.13);
   --ag-po-run-pill-border: rgba(234, 88, 12, 0.36);
   --ag-po-run-pill-solid: #d9480f;
@@ -78,7 +77,6 @@
   --ag-po-done-bg-lo: rgba(16, 185, 129, 0.06);
   --ag-po-done-bg-hi: rgba(16, 185, 129, 0.15);
   --ag-po-done-bg-soft-lo: rgba(16, 185, 129, 0.035);
-  --ag-po-done-bg-soft-hi: rgba(16, 185, 129, 0.1);
   --ag-po-done-pill-bg: rgba(16, 185, 129, 0.12);
   --ag-po-done-pill-border: rgba(5, 150, 105, 0.34);
   --ag-po-done-pill-solid: #059669;
@@ -138,7 +136,6 @@ body.dark #ag-po-drop-line {
   --ag-po-run-bg-lo: rgba(249, 115, 22, 0.08);
   --ag-po-run-bg-hi: rgba(249, 115, 22, 0.18);
   --ag-po-run-bg-soft-lo: rgba(249, 115, 22, 0.045);
-  --ag-po-run-bg-soft-hi: rgba(249, 115, 22, 0.12);
   --ag-po-run-pill-bg: rgba(249, 115, 22, 0.2);
   --ag-po-run-pill-border: rgba(251, 146, 60, 0.48);
   --ag-po-run-pill-solid: #ea580c;
@@ -150,7 +147,6 @@ body.dark #ag-po-drop-line {
   --ag-po-done-bg-lo: rgba(16, 185, 129, 0.08);
   --ag-po-done-bg-hi: rgba(16, 185, 129, 0.18);
   --ag-po-done-bg-soft-lo: rgba(16, 185, 129, 0.045);
-  --ag-po-done-bg-soft-hi: rgba(16, 185, 129, 0.12);
   --ag-po-done-pill-bg: rgba(16, 185, 129, 0.18);
   --ag-po-done-pill-border: rgba(52, 211, 153, 0.44);
   --ag-po-done-pill-solid: #059669;
@@ -296,7 +292,7 @@ body.dark #ag-po-drop-line {
 }
 
 .ag-po-icon-btn.is-spinning svg {
-  animation: ag-po-spin 0.8s linear infinite;
+  animation: ag-po-spin 0.8s linear;
 }
 
 @keyframes ag-po-spin {
@@ -914,10 +910,9 @@ body.dark #ag-po-drop-line {
   background: var(--ag-po-run-dot);
   opacity: 1;
   box-shadow: 0 0 0 2.5px rgba(249, 115, 22, 0.28);
-  animation: ag-po-pulse 1.5s ease-in-out infinite;
 }
 
-/* Tree rows (conversation / project / category) render running as an animated warm-orange spinner ring */
+/* Tree rows (conversation / project / category) render running as a static two-tone orange ring */
 .ag-po-conv .ag-po-dot[data-state="running"],
 .ag-po-proj-meta .ag-po-dot[data-state="running"],
 .ag-po-cat-status .ag-po-dot[data-state="running"] {
@@ -928,7 +923,6 @@ body.dark #ag-po-drop-line {
   border-top-color: var(--ag-po-run-dot);
   border-right-color: var(--ag-po-run-dot);
   box-shadow: none;
-  animation: ag-po-spin 0.85s linear infinite;
 }
 
 .ag-po-conv .ag-po-dot[data-state="running"] {
@@ -946,7 +940,6 @@ body.dark #ag-po-drop-line {
   background: var(--ag-po-done-dot);
   opacity: 1;
   box-shadow: 0 0 0 2.5px rgba(16, 185, 129, 0.28);
-  animation: ag-po-pulse 2s ease-in-out infinite;
 }
 
 .ag-po-dot[data-state="pinned"] {
@@ -961,78 +954,46 @@ body.dark #ag-po-drop-line {
   opacity: 0.95;
 }
 
-@keyframes ag-po-pulse {
-  0%, 100% { opacity: 1; transform: scale(1); }
-  50% { opacity: 0.5; transform: scale(0.85); }
-}
-
-@keyframes ag-po-breathe-run {
-  0%, 100% { background-color: var(--ag-po-run-bg-lo); }
-  50% { background-color: var(--ag-po-run-bg-hi); }
-}
-
-@keyframes ag-po-breathe-run-soft {
-  0%, 100% { background-color: var(--ag-po-run-bg-soft-lo); }
-  50% { background-color: var(--ag-po-run-bg-soft-hi); }
-}
-
-@keyframes ag-po-breathe-done {
-  0%, 100% { background-color: var(--ag-po-done-bg-lo); }
-  50% { background-color: var(--ag-po-done-bg-hi); }
-}
-
-@keyframes ag-po-breathe-done-soft {
-  0%, 100% { background-color: var(--ag-po-done-bg-soft-lo); }
-  50% { background-color: var(--ag-po-done-bg-soft-hi); }
-}
-
 /* Running & completed surfaces: headers keep left bar; unselected conversation rows use subtle outline frame to stay distinct from solid blue selection */
 .ag-po-cat-head[data-run-state="running"][data-open="0"],
 .ag-po-proj-head[data-run-state="running"][data-open="0"] {
   background-color: var(--ag-po-run-bg-lo);
   box-shadow: inset 2.5px 0 0 var(--ag-po-run-bar);
-  animation: ag-po-breathe-run 2.2s ease-in-out infinite;
 }
 
 .ag-po-cat-head[data-run-state="running"][data-open="1"],
 .ag-po-proj-head[data-run-state="running"][data-open="1"] {
   background-color: var(--ag-po-run-bg-soft-lo);
   box-shadow: inset 2px 0 0 var(--ag-po-run-bar);
-  animation: ag-po-breathe-run-soft 2.2s ease-in-out infinite;
 }
 
 .ag-po-conv[data-run-state="running"] {
   background-color: var(--ag-po-run-bg-lo);
   box-shadow: inset 0 0 0 1px var(--ag-po-run-border);
-  animation: ag-po-breathe-run 2.2s ease-in-out infinite;
 }
 
 .ag-po-cat-head[data-run-state="completed"][data-open="0"],
 .ag-po-proj-head[data-run-state="completed"][data-open="0"] {
   background-color: var(--ag-po-done-bg-lo);
   box-shadow: inset 2.5px 0 0 var(--ag-po-done-bar);
-  animation: ag-po-breathe-done 2.5s ease-in-out infinite;
 }
 
 .ag-po-cat-head[data-run-state="completed"][data-open="1"],
 .ag-po-proj-head[data-run-state="completed"][data-open="1"] {
   background-color: var(--ag-po-done-bg-soft-lo);
   box-shadow: inset 2px 0 0 var(--ag-po-done-bar);
-  animation: ag-po-breathe-done-soft 2.5s ease-in-out infinite;
 }
 
 .ag-po-conv[data-run-state="completed"] {
   background-color: var(--ag-po-done-bg-lo);
   box-shadow: inset 0 0 0 1px var(--ag-po-done-border);
-  animation: ag-po-breathe-done 2.5s ease-in-out infinite;
 }
 
-/* Selected row ALWAYS keeps solid blue background; running/completed overlay via spinner/dot and solid status pill */
+/* Selected row ALWAYS keeps solid blue background; running/completed overlay via ring/dot and solid status pill */
 .ag-po-conv[data-active="1"][data-run-state="running"],
 .ag-po-conv[data-active="1"][data-run-state="completed"] {
   background-color: var(--ag-po-conv-active-bg);
   box-shadow: var(--ag-po-conv-active-shadow);
-  animation: none;
 }
 
 .ag-po-cat-head[data-run-state="running"]:hover,
@@ -1127,11 +1088,7 @@ body.dark #ag-po-drop-line {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .ag-po-cat-head[data-run-state],
-  .ag-po-proj-head[data-run-state],
-  .ag-po-conv[data-run-state],
-  .ag-po-dot[data-state="running"],
-  .ag-po-dot[data-state="completed"] {
+  .ag-po-icon-btn.is-spinning svg {
     animation: none !important;
   }
   .ag-po-conv .ag-po-dot[data-state="running"],
@@ -1456,37 +1413,15 @@ body.dark #ag-po-drop-line {
  * category-tree conversation row side-chips (Light & Dark).
  * ============================================================================ */
 
-@keyframes ag-sq-breathe-run {
-  0%, 100% { background-color: rgba(249, 115, 22, 0.08); }
-  50% { background-color: rgba(249, 115, 22, 0.2); }
-}
-
-@keyframes ag-sq-breathe-done {
-  0%, 100% { background-color: rgba(16, 185, 129, 0.11); }
-  50% { background-color: rgba(16, 185, 129, 0.25); }
-}
-
-@keyframes ag-sq-breathe-run-dark {
-  0%, 100% { background-color: rgba(249, 115, 22, 0.12); }
-  50% { background-color: rgba(249, 115, 22, 0.26); }
-}
-
-@keyframes ag-sq-breathe-done-dark {
-  0%, 100% { background-color: rgba(52, 211, 153, 0.14); }
-  50% { background-color: rgba(52, 211, 153, 0.3); }
-}
-
 /* 1) Right aux-panel side-question tab strip */
 .agy-aux-tab[data-ag-sq-state="running"] {
   background-color: rgba(249, 115, 22, 0.1) !important;
   box-shadow: inset 2.5px 0 0 rgba(234, 88, 12, 0.92) !important;
-  animation: ag-sq-breathe-run 2.2s ease-in-out infinite;
 }
 
 .agy-aux-tab[data-ag-sq-state="completed"] {
   background-color: rgba(16, 185, 129, 0.12) !important;
   box-shadow: inset 2.5px 0 0 rgba(16, 185, 129, 0.92) !important;
-  animation: ag-sq-breathe-done 2.4s ease-in-out infinite;
 }
 
 .agy-aux-tab[data-ag-sq-state="running"] button[data-tab-id] > div:first-child::after,
@@ -1505,13 +1440,11 @@ body.dark #ag-po-drop-line {
 .agy-aux-tab[data-ag-sq-state="running"] button[data-tab-id] > div:first-child::after {
   background: #f97316;
   box-shadow: 0 0 0 2px rgba(249, 115, 22, 0.28);
-  animation: ag-po-pulse 1.5s ease-in-out infinite;
 }
 
 .agy-aux-tab[data-ag-sq-state="completed"] button[data-tab-id] > div:first-child::after {
   background: #10b981;
   box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.28);
-  animation: ag-po-pulse 2s ease-in-out infinite;
 }
 
 /* 2) Active side-question & main conversation header status capsule */
@@ -1563,7 +1496,6 @@ body.dark #ag-po-drop-line {
 .ag-main-header-status[data-state="running"] .ag-sq-status-dot {
   background: #ea580c;
   box-shadow: 0 0 0 2.5px rgba(249, 115, 22, 0.28);
-  animation: ag-po-pulse 1.5s ease-in-out infinite;
 }
 
 #ag-sq-header-status[data-state="completed"] .ag-sq-status-dot,
@@ -1598,36 +1530,30 @@ body.dark #ag-po-drop-line {
 [data-testid="toggle-aux-sidebar"][data-ag-sq-aux-state="running"]::after {
   background: #f97316;
   box-shadow: 0 0 0 2px rgba(249, 115, 22, 0.28);
-  animation: ag-po-pulse 1.5s ease-in-out infinite;
 }
 
 [data-testid="toggle-aux-sidebar"][data-ag-sq-aux-state="completed"]::after {
   background: #10b981;
   box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.28);
-  animation: ag-po-pulse 2s ease-in-out infinite;
 }
 
 [data-testid="toggle-aux-sidebar"][aria-expanded="false"][data-ag-sq-aux-state="running"] {
   background-color: rgba(249, 115, 22, 0.14) !important;
-  animation: ag-sq-breathe-run 2.2s ease-in-out infinite;
 }
 
 [data-testid="toggle-aux-sidebar"][aria-expanded="false"][data-ag-sq-aux-state="completed"] {
   background-color: rgba(16, 185, 129, 0.14) !important;
-  animation: ag-sq-breathe-done 2.4s ease-in-out infinite;
 }
 
 /* 4) Category organizer sidebar conversation row linkage & side-chip */
 .ag-po-conv:not([data-active="1"]):not([data-run-state])[data-side-state="running"] {
   background-color: var(--ag-po-run-bg-lo);
   box-shadow: inset 0 0 0 1px var(--ag-po-run-border);
-  animation: ag-po-breathe-run 2.2s ease-in-out infinite;
 }
 
 .ag-po-conv:not([data-active="1"]):not([data-run-state])[data-side-state="completed"] {
   background-color: var(--ag-po-done-bg-lo);
   box-shadow: inset 0 0 0 1px var(--ag-po-done-border);
-  animation: ag-po-breathe-done 2.5s ease-in-out infinite;
 }
 
 #ag-project-organizer-body .ag-po-conv:not([data-active="1"])[data-side-state="running"],
@@ -1681,13 +1607,11 @@ body.dark #ag-po-drop-line {
 :is(html[data-ag-theme-mode="dark"], html:has(> body.dark), body.dark) .agy-aux-tab[data-ag-sq-state="running"] {
   background-color: rgba(249, 115, 22, 0.14) !important;
   box-shadow: inset 2.5px 0 0 rgba(251, 146, 60, 0.95) !important;
-  animation: ag-sq-breathe-run-dark 2.2s ease-in-out infinite;
 }
 
 :is(html[data-ag-theme-mode="dark"], html:has(> body.dark), body.dark) .agy-aux-tab[data-ag-sq-state="completed"] {
   background-color: rgba(52, 211, 153, 0.16) !important;
   box-shadow: inset 2.5px 0 0 rgba(52, 211, 153, 0.95) !important;
-  animation: ag-sq-breathe-done-dark 2.4s ease-in-out infinite;
 }
 
 :is(html[data-ag-theme-mode="dark"], html:has(> body.dark), body.dark) .agy-aux-tab[data-ag-sq-state] button[data-tab-id] > div:first-child::after,
@@ -1717,12 +1641,10 @@ body.dark #ag-po-drop-line {
 
 :is(html[data-ag-theme-mode="dark"], html:has(> body.dark), body.dark) [data-testid="toggle-aux-sidebar"][aria-expanded="false"][data-ag-sq-aux-state="running"] {
   background-color: rgba(249, 115, 22, 0.2) !important;
-  animation: ag-sq-breathe-run-dark 2.2s ease-in-out infinite;
 }
 
 :is(html[data-ag-theme-mode="dark"], html:has(> body.dark), body.dark) [data-testid="toggle-aux-sidebar"][aria-expanded="false"][data-ag-sq-aux-state="completed"] {
   background-color: rgba(52, 211, 153, 0.2) !important;
-  animation: ag-sq-breathe-done-dark 2.4s ease-in-out infinite;
 }
 
 /* Long-press drag reorder (projects & categories) */
@@ -1837,15 +1759,6 @@ html[data-ag-po-dragging] * {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .agy-aux-tab[data-ag-sq-state],
-  .agy-aux-tab[data-ag-sq-state] button[data-tab-id] > div:first-child::after,
-  #ag-sq-header-status .ag-sq-status-dot,
-  .ag-main-header-status .ag-sq-status-dot,
-  [data-testid="toggle-aux-sidebar"][data-ag-sq-aux-state],
-  [data-testid="toggle-aux-sidebar"][data-ag-sq-aux-state]::after,
-  .ag-po-conv[data-side-state] {
-    animation: none !important;
-  }
   #ag-project-organizer-body .ag-po-proj-head[data-press-arming="1"],
   #ag-project-organizer-body .ag-po-cat-head[data-press-arming="1"] {
     transition: none !important;

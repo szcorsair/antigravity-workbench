@@ -17,3 +17,8 @@ input:not([type="checkbox"]):not([type="radio"]):not([type="range"])[class*="foc
   border-color: var(--primary, currentColor) !important;
   box-shadow: none !important;
 }
+
+/* 窗口隐藏时暂停插件动画，覆盖各模块的局部动画规则。 */
+html[data-ag-window-hidden="1"] :is([id^="ag-"], [id^="ag-"] *, [class*="ag-"], [class*="ag-"] *) {
+  animation-play-state: paused !important;
+}

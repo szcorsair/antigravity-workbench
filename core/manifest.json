@@ -57,8 +57,8 @@
       "bytes": 9647
     },
     "daemon/cdp-bridge.mjs": {
-      "sha256": "2a05bcc5880e80d44430ce37474b2ba59fb51b74b1a34ff77ce77036e57ad9fd",
-      "bytes": 83009
+      "sha256": "2614ef81ae36215e6dba2f92dd41deb3cf9a1af9296cec09105ca316921d6101",
+      "bytes": 83121
     },
     "daemon/cdp-relaunch.mjs": {
       "sha256": "8cc26a2c519a329245c2fa3744dbd99b0807c171196ae76c7f7cb349e9788b3b",
@@ -101,8 +101,8 @@
       "bytes": 9026
     },
     "daemon/quota-client.mjs": {
-      "sha256": "1fe0e3989ee3f68f4fb36251b9bf358ffff85910ac56a071dc2a6e3b492aaf90",
-      "bytes": 59901
+      "sha256": "f21a4fad195c4dd0fdd55cd53e0ffc36cd02e4972aa7bcebf5f8a24a054e7527",
+      "bytes": 60457
     },
     "daemon/sqlite-metrics.mjs": {
       "sha256": "86567bf2133d16fdb42c99087d8ddea89799334bc6d54ddd77dc4c7e213c33c5",
@@ -161,8 +161,8 @@
       "bytes": 26426
     },
     "runtime/00-head.js": {
-      "sha256": "7886a7dd359042e5dce06c9e1aa538d1518687d538b35cde2e99af17b9cea637",
-      "bytes": 8682
+      "sha256": "b53e00699de85b143d271b58167ccf49797a9f004f85e2610188f04b1d2d862a",
+      "bytes": 9424
     },
     "runtime/10-guards.js": {
       "sha256": "937c43e8296502f0ea8fffe2b7f9faebc05b0a0c521acb190634463ff801749c",
@@ -181,12 +181,12 @@
       "bytes": 14478
     },
     "runtime/50-telemetry-ui.js": {
-      "sha256": "1ddd77ea67a8c4dc8b217c174b6201c97bc82c499af96443c7ccdf1c7e085c1b",
-      "bytes": 156713
+      "sha256": "3b75b8040d445ce9912a64be0b83466a27e42c6c7771a1a6bbcc629dddb3a101",
+      "bytes": 156753
     },
     "runtime/68-project-organizer.js": {
-      "sha256": "1bf14ab947683d0b7f9f39e19c15e7e010e4e088413804a3214885b064e43135",
-      "bytes": 290485
+      "sha256": "3a60066cc69badfb9d6a9450938d23a4cc452e46239194e5208ced1217bbf494",
+      "bytes": 292163
     },
     "runtime/69-usage-analytics.js": {
       "sha256": "3fdc64b36cc53c4c5a6e5594702dd4e238549cae7dd952490ed548b7665ed2a1",
@@ -209,28 +209,28 @@
       "bytes": 25622
     },
     "styles/00-base.css": {
-      "sha256": "6989bc1d06cf6e542d5b25155053e8eb201a5c7cd8fcfd1f48286aafd36e64c3",
-      "bytes": 1017
+      "sha256": "850af03a958e054ffbeaf236c5873dccc7faf8a0a2b826a50e6d4afc4d966960",
+      "bytes": 1245
     },
     "styles/30-telemetry.css": {
-      "sha256": "08d69526cc7af193626d9b51edbff21e92ad0ebd55cc342241a27113479b9f98",
-      "bytes": 46449
+      "sha256": "e7f5e682b525f502830b89a2f8d0e18a4ef8748ddb4027c7e4473528caa466c6",
+      "bytes": 46827
     },
     "styles/40-prompt-suggestions.css": {
-      "sha256": "43603c667af0f3204f36df6eb2e527634088444b08c4663bfe51c5b5c411d40b",
-      "bytes": 8875
+      "sha256": "2dbfbb1b87b41fcffcfe999f653bdedba07147974444b9990ae7e4156253c020",
+      "bytes": 8704
     },
     "styles/42-project-organizer.css": {
-      "sha256": "411a4e2bfc173f61aa7a227da902a5c40a7dee3745ab75fac64aaf3a7692d933",
-      "bytes": 53676
+      "sha256": "b31cf5969dcb1dd70b6eeb56172bfc3bfeb1046ad553316fb3fd5c84b2124554",
+      "bytes": 50191
     },
     "styles/43-usage-analytics.css": {
       "sha256": "31eb91efb2b83d112392e69cdf37ba93d4657f2f8ef22850ed75ccf83799a46f",
       "bytes": 47944
     },
     "styles/45-settings-ui.css": {
-      "sha256": "08a46f2232aaa61242c922a41d78539d099aa8c1295c179aadca0fc17bb61341",
-      "bytes": 24963
+      "sha256": "3546ce639ba0b9d9663e27c097c9e1d5871cfed2b99516b03a0fbf1526fae38a",
+      "bytes": 24750
     }
   }
 }

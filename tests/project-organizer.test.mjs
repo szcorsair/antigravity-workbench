@@ -123,6 +123,12 @@ test('parseConversationListResponse and createQuotaClient.listConversations pagi
       assert.equal(method, 'ListConversations');
       assert.equal(opts.servicePrefix, '/product.v1.ConversationService/');
       if (!body.pageToken) {
+        if (rpcCalls === 7) {
+          return {
+            conversations: [{ id: 'c3' }, { id: 'c1', annotations: { title: '新版' } }],
+            nextPageToken: 'page2'
+          };
+        }
         return {
           conversations: [
             { id: 'c1', metadata: { projectId: 'p1' }, annotations: { title: 'A' }, state: { updateTime: '2026-12-08T01:00:00Z' } }
@@ -145,14 +151,14 @@ test('parseConversationListResponse and createQuotaClient.listConversations pagi
   assert.equal(first.conversations.length, 2);
   assert.equal(rpcCalls, 2);
 
-  // Within 1200ms TTL -> cached
-  now += 1000;
+  // Within 20000ms TTL -> cached
+  now += 19999;
   const second = await qc.listConversations();
   assert.equal(second.conversations.length, 2);
   assert.equal(rpcCalls, 2);
 
-  // Past 1200ms TTL -> cache expires and re-fetches
-  now += 300;
+  // Past 20000ms TTL -> cache expires and re-fetches
+  now += 1;
   const expired = await qc.listConversations();
   assert.equal(expired.ok, true);
   assert.equal(expired.conversations.length, 2);
@@ -162,6 +168,23 @@ test('parseConversationListResponse and createQuotaClient.listConversations pagi
   const third = await qc.listConversations({ force: true });
   assert.equal(third.ok, true);
   assert.equal(rpcCalls, 6);
+
+  // 首页更新替换旧值，后页历史保留。归档查询不能污染活动缓存。
+  const light = await qc.listConversations({ force: true, maxPages: 1 });
+  assert.equal(rpcCalls, 7);
+  assert.deepEqual(light.conversations.map(c => c.id), ['c3', 'c1', 'c2']);
+  assert.equal(light.conversations[1].title, '新版');
+  const archived = await qc.listConversations({ includeArchived: true, maxPages: 1 });
+  assert.deepEqual(archived.conversations.map(c => c.id), ['c1']);
+  assert.equal((await qc.listConversations({ maxPages: 1 })).conversations.length, 3);
+  assert.equal(rpcCalls, 8);
+  const [quick, full] = await Promise.all([
+    qc.listConversations({ force: true, maxPages: 1 }),
+    qc.listConversations({ force: true, maxPages: 4 })
+  ]);
+  assert.equal(quick.conversations.length, 3);
+  assert.deepEqual(full.conversations.map(c => c.id), ['c1', 'c2']);
+  assert.equal(rpcCalls, 11);
   qc.stop();
 });
 
@@ -350,7 +373,7 @@ test('Project organizer runtime bundle executes cleanly in isolated VM without R
   assert.equal(host.hasAttribute('data-ag-po-host'), false);
 });
 
-test('Project organizer renders running/completed breathing states across category/project/conv and syncs immediately via live probe', async () => {
+test('Project organizer renders running/completed highlight states across category/project/conv and syncs immediately via live probe', async () => {
   const runtimeDir = path.join(ROOT_DIR, 'core', 'runtime');
   const script = ['00-head.js', '20-theme-sync.js', '68-project-organizer.js', '90-tail.js']
     .map((f) => fs.readFileSync(path.join(runtimeDir, f), 'utf8'))
@@ -535,20 +558,24 @@ test('Project organizer renders running/completed breathing states across catego
   await Promise.resolve();
 
   const bodyHtmlRunning = elementsById.get('ag-project-organizer-body').innerHTML;
-  assert.ok(bodyHtmlRunning.includes('data-run-state="running"'), 'Should render running breathing attribute');
+  assert.ok(bodyHtmlRunning.includes('data-run-state="running"'), 'Should render running state attribute');
   assert.ok(bodyHtmlRunning.includes('运行中'), 'Should display 运行中 status label');
 
   // Even while LS still reports RUN_STATE_RUNNING, live probe detects active conversation stopped -> immediate completed state
   liveState = { matched: true, hasProvider: true, hasTrajectory: true, effRunStatus: 1, execCase: '', stopBtnActive: false };
-  const probeJob = intervals.find((j) => j.ms === 350);
-  assert.ok(probeJob, 'Should schedule 350ms live probe timer');
-  probeJob.fn();
+  const jobs = intervals.filter(j => j.ms === 1000);
+  assert.equal(jobs.length, 2, '路由与实时探测均每秒触发');
+  doc.hidden = true;
+  for (const job of jobs) job.fn();
+  assert.equal(elementsById.get('ag-project-organizer-body').innerHTML, bodyHtmlRunning);
+  doc.hidden = false;
+  for (const job of jobs) job.fn();
 
   const bodyHtmlDoneActive = elementsById.get('ag-project-organizer-body').innerHTML;
   assert.ok(bodyHtmlDoneActive.includes('data-conv-id="conv-active" data-active="1" data-run-state="completed"'), 'Active conv should flip to completed immediately via live probe');
   assert.ok(bodyHtmlDoneActive.includes('已完成'), 'Should display 已完成 status label');
 
-  // Background conversation finishes in LS -> collapsed category should bubble up completed breathing state
+  // Background conversation finishes in LS -> collapsed category should bubble up completed highlight state
   assert.ok(lastReqId);
   sandbox.__ag_on_project_organizer_data(lastReqId, {
     ok: true,
@@ -563,7 +590,7 @@ test('Project organizer renders running/completed breathing states across catego
   const bodyHtmlDoneBg = elementsById.get('ag-project-organizer-body').innerHTML;
   assert.ok(
     bodyHtmlDoneBg.includes('data-cat-toggle="cat_biz" data-open="0" data-run-state="completed"'),
-    'Collapsed category with completed background conversation should show completed breathing state'
+    'Collapsed category with completed background conversation should show completed highlight state'
   );
 });
 
@@ -1231,7 +1258,7 @@ test('Project organizer renders mixed running/completed category badge, acknowle
   );
 });
 
-async function createOrganizerMenuFixture(config = {}, { cloudProjectOrganizer, localStorage, storageReady = true, pmsReady = true, mounted = true } = {}) {
+async function createOrganizerMenuFixture(config = {}, { cloudProjectOrganizer, localStorage, storageReady = true, pmsReady = true, mounted = true, running = true } = {}) {
   const runtimeDir = path.join(ROOT_DIR, 'core', 'runtime');
   const script = ['00-head.js', '20-theme-sync.js', '68-project-organizer.js', '90-tail.js']
     .map((f) => fs.readFileSync(path.join(runtimeDir, f), 'utf8'))
@@ -1373,6 +1400,7 @@ async function createOrganizerMenuFixture(config = {}, { cloudProjectOrganizer, 
     sidebarProjects: [{ id: 'p1', name: '核心项目', folderUris: ['file:///Users/demo/Dev/antigravity-app'] }]
   };
 
+  if (!running) mockState.trajectorySummaries.summaries = {};
   const mockStore = {
     subscribe(fn) {
       reduxListeners.add(fn);
@@ -1510,7 +1538,15 @@ async function createOrganizerMenuFixture(config = {}, { cloudProjectOrganizer, 
   };
 
   let lastReqId = '';
+  const observers = new Map();
+  const frames = [];
   const sandbox = {
+    Date,
+    MutationObserver: class {
+      constructor(fn) { this.fn = fn; }
+      observe(root) { observers.set(root, this.fn); }
+      disconnect() {}
+    },
     localStorage,
     console,
     URL,
@@ -1525,8 +1561,8 @@ async function createOrganizerMenuFixture(config = {}, { cloudProjectOrganizer, 
     setInterval: () => 1,
     clearInterval() {},
     requestAnimationFrame: (fn) => {
-      fn();
-      return 1;
+      frames.push(fn);
+      return frames.length;
     },
     cancelAnimationFrame() {},
     navigator: {
@@ -1586,9 +1622,9 @@ async function createOrganizerMenuFixture(config = {}, { cloudProjectOrganizer, 
   sandbox.__ag_on_project_organizer_data(lastReqId, {
     ok: true,
     lsAvailable: true,
-    conversations: [
+    conversations: running ? [
       { id: 'c-run', projectId: 'p1', title: '正在运行的对话', runState: 'RUN_STATE_RUNNING', updateTimeMs: Date.now() }
-    ]
+    ] : []
   });
   await flushMicrotasks();
 
@@ -1626,7 +1662,7 @@ async function createOrganizerMenuFixture(config = {}, { cloudProjectOrganizer, 
     menu.dispatch('click', { target: btn, preventDefault() {}, stopPropagation() {} });
   };
   return {
-    savedConfigs, saves, requests, mockRouter, reduxListeners, timers, advanceTimers, mockFeatureRegistry, headers: nativeList.__reactFiber$test.memoizedProps.items,
+    nativeList, host, observers, frames, savedConfigs, saves, requests, mockRouter, reduxListeners, timers, advanceTimers, mockFeatureRegistry, headers: nativeList.__reactFiber$test.memoizedProps.items,
     core, organizerBody, bar, click, choose, pickMode, pickEnv, elementsById, makeEl, sandbox, flushMicrotasks, mockState, mockStorage,
     storageMap, listeners, annotCalls, dispatchedActions, navCalls, forkCalls, stopCalls, deleteCalls, copiedTexts,
     get menu() { return lastNativeMenuPayload; },
@@ -2419,7 +2455,7 @@ test('Side question (/btw) tracks running & completed states across aux tabs, he
     removeEventListener() {},
     setInterval(fn, ms) {
       intervals.push({ fn, ms });
-      if (ms === 350) liveProbeFn = fn;
+      if (ms === 1000) liveProbeFn = fn;
       return intervals.length;
     },
     clearInterval() {},
@@ -3159,7 +3195,7 @@ test('Project organizer keeps conversations running during background tasks/suba
       const rec = timeouts.find((t) => t.id === id);
       if (rec) rec.cleared = true;
     },
-    setInterval: (fn, ms) => { if (ms === 350) liveProbeFn = fn; return 1; },
+    setInterval: (fn, ms) => { if (ms === 1000) liveProbeFn = fn; return 1; },
     clearInterval() {},
     console,
     Date,
@@ -3539,8 +3575,10 @@ test('Main conversation titlebar renders side-question-style status pill (runnin
     setTimeout: () => 1,
     clearTimeout() {},
     setInterval: (fn, ms) => {
-      if (ms === 350) liveProbeFn = fn;
-      if (ms === 400) routeFn = fn;
+      if (ms === 1000) {
+        if (!routeFn) routeFn = fn;
+        else liveProbeFn = fn;
+      }
       return 1;
     },
     clearInterval() {},
@@ -3751,7 +3789,7 @@ test('Main conversation titlebar renders side-question-style status pill (runnin
     cancelAnimationFrame() {},
     setTimeout: () => 1,
     clearTimeout() {},
-    setInterval: (fn, ms) => { if (ms === 350) nativeProbeFn = fn; return 1; },
+    setInterval: (fn, ms) => { if (ms === 1000) nativeProbeFn = fn; return 1; },
     clearInterval() {},
     console,
     Date: FakeDate,
@@ -4032,8 +4070,12 @@ test('全部及单设备视图只读浏览 1.5 秒不会写回远端名称和排
 test('首次挂载和运行中强刷只刷新本机，轮询期间的手动刷新单独请求云端', async () => {
   const { requests, advanceTimers, sandbox, click, bar, flushMicrotasks } = await createOrganizerMenuFixture();
   assert.equal(requests.length, 1);
-  advanceTimers(1500);
+  assert.equal(requests[0].maxPages, 4);
+  advanceTimers(29999);
+  assert.equal(requests.length, 1);
+  advanceTimers(30000);
   assert.equal(requests.length, 2);
+  assert.equal(requests[1].maxPages, 1);
   for (const req of requests) {
     assert.equal(req.force, true);
     assert.equal(Object.hasOwn(req, 'forceSync'), false);
@@ -4043,6 +4085,7 @@ test('首次挂载和运行中强刷只刷新本机，轮询期间的手动刷�
   await flushMicrotasks();
   assert.equal(requests.length, 3);
   assert.equal(requests[2].forceSync, true);
+  assert.equal(requests[2].maxPages, 4);
 });
 
 test('侧栏尚未挂载时恢复窗口可静默读取会话', async () => {
@@ -4051,7 +4094,7 @@ test('侧栏尚未挂载时恢复窗口可静默读取会话', async () => {
   sandbox.document.dispatch('visibilitychange', {});
   await flushMicrotasks();
   assert.equal(requests.length, 1);
-  assert.equal(requests[0].force, true);
+  assert.equal(requests[0].force, false);
   assert.equal(requests[0].forceSync, undefined);
   sandbox.__ag_on_project_organizer_data(requests[0].reqId, { ok: true, conversations: [] });
   await flushMicrotasks();
@@ -4216,11 +4259,11 @@ test('分区吸顶层使用侧栏背景，顶栏单排且下拉按钮支持省�
   assert.match(css,/#ag-po-menu,\s*#ag-po-submenu\s*\{[^}]*position: fixed/);
 });
 
-test('侧栏运行中与选中态采用分色与形态分离（蓝实底选中、橙转圈与胶囊运行中、绿已完成）', () => {
+test('侧栏运行中与选中态采用分色与形态分离（蓝实底选中、橙双色环与胶囊运行中、绿已完成）', () => {
   const css = fs.readFileSync(path.join(ROOT_DIR,'core/styles/42-project-organizer.css'),'utf8');
   assert.match(css,/--ag-po-run-dot:\s*#ea580c/);
   assert.match(css,/--ag-po-run-dot:\s*#fb923c/);
-  assert.match(css,/\.ag-po-conv\s+\.ag-po-dot\[data-state="running"\][^{]*\{[^}]*animation:\s*ag-po-spin/);
+  assert.match(css,/\.ag-po-conv\s+\.ag-po-dot\[data-state="running"\][^{]*\{[^}]*border-right-color:\s*var\(--ag-po-run-dot\)/);
   assert.match(css,/\.ag-po-conv\[data-active="1"\]\[data-run-state="running"\],\s*\.ag-po-conv\[data-active="1"\]\[data-run-state="completed"\]\s*\{[^}]*background-color:\s*var\(--ag-po-conv-active-bg\)/);
   assert.match(css,/\.ag-po-conv\[data-active="1"\]\[data-run-state="running"\]\s+\.ag-po-conv-time\s*\{[^}]*background:\s*var\(--ag-po-run-pill-solid\)/);
   assert.match(css,/\.ag-po-conv\[data-run-state="running"\]\s+\.ag-po-conv-time,\s*\.ag-po-conv\[data-run-state="completed"\]\s+\.ag-po-conv-time\s*\{[^}]*border-radius:\s*999px/);
@@ -4389,4 +4432,65 @@ test('分类卡片休眠连带卡内项目进入休眠，支持整卡恢复、�
   clickMenuAct('delete');
   assert.deepEqual(f.saves.at(-1).projectOrganizer.hibernatedCategoryIds, []);
   assert.match(f.organizerBody.innerHTML, /暂无休眠项目/);
+});
+
+test('空闲 120 秒全量对账', async () => {
+  const { requests, advanceTimers } =
+    await createOrganizerMenuFixture({}, { running: false });
+  advanceTimers(119999);
+  assert.equal(requests.length, 1);
+  advanceTimers(120000);
+  assert.equal(requests[1].maxPages, 4);
+  assert.equal(requests[1].force, false);
+});
+
+test('挂载监听忽略插件和对话内容变更，侧栏替换时复用宿主属性', async () => {
+  const { bar, organizerBody, nativeList, host, sandbox, observers, frames } = await createOrganizerMenuFixture();
+  nativeList.isConnected = true;
+  bar.isConnected = organizerBody.isConnected = true;
+  const observe = observers.get(sandbox.document.body);
+  const count = frames.length;
+  const writes = [];
+  const original = host.setAttribute.bind(host);
+  host.setAttribute = (name, value) => {
+    writes.push(name);
+    original(name, value);
+  };
+  observe([{ target: { closest: () => bar }, addedNodes: [{ nodeType: 1 }] }]);
+  observe([{ target: {}, addedNodes: [{ nodeType: 1, matches: () => false, querySelector: () => null }] }]);
+  assert.equal(frames.length, count);
+  observe([{ target: {}, addedNodes: [{ nodeType: 1, matches: sel => sel.includes('conversation-list-sidebar') }] }]);
+  assert.equal(frames.length, count + 1);
+  frames.pop()();
+  assert.deepEqual(writes, []);
+  bar.isConnected = false;
+  observe([{ target: host, addedNodes: [] }]);
+  assert.equal(frames.length, count + 1);
+});
+
+test('原生侧栏变更每 20 秒最多轻刷一次，隐藏时跳过', async t => {
+  const { nativeList, observers, requests, sandbox, advanceTimers, flushMicrotasks } = await createOrganizerMenuFixture();
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const mutate = observers.get(nativeList);
+  const tick = () => {
+    mutate();
+    advanceTimers(120);
+  };
+  tick();
+  assert.equal(requests.length, 2);
+  assert.equal(requests[1].maxPages, 1);
+  sandbox.__ag_on_project_organizer_data(requests[1].reqId, { ok: true });
+  await flushMicrotasks();
+  now += 19999;
+  tick();
+  assert.equal(requests.length, 2);
+  now += 1;
+  sandbox.document.hidden = true;
+  tick();
+  assert.equal(requests.length, 2);
+  sandbox.document.hidden = false;
+  tick();
+  assert.equal(requests.length, 3);
+  assert.equal(requests[2].maxPages, 1);
 });
