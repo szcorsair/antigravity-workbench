@@ -101,8 +101,8 @@
       "bytes": 9026
     },
     "daemon/quota-client.mjs": {
-      "sha256": "c84ab297117c6532f650e37357f6fe3ed04d58c21fdfe65324e3667d0463978d",
-      "bytes": 61568
+      "sha256": "8cb94abf3bda114d52dd9e6454b6da03222b573dc8876b6aac4bdb7bc68ad262",
+      "bytes": 66039
     },
     "daemon/sqlite-metrics.mjs": {
       "sha256": "86567bf2133d16fdb42c99087d8ddea89799334bc6d54ddd77dc4c7e213c33c5",
@@ -173,16 +173,16 @@
       "bytes": 1697
     },
     "runtime/30-antigravity-probe.js": {
-      "sha256": "50d5a3ad876491061aa7984c183e6f184072702de256f7d41eb2f196fbd985ab",
-      "bytes": 26728
+      "sha256": "405f69e264a68df56bf99ff73a47d708d0a429a8b13e20cdfd0e3b39b9364bd9",
+      "bytes": 27551
     },
     "runtime/40-status-machine.js": {
       "sha256": "8e004a79844939b26fabf9b86b03265a975e450d00980c1d8d1dabf50f7c4f6e",
       "bytes": 14478
     },
     "runtime/50-telemetry-ui.js": {
-      "sha256": "281a0042028c264fc05eb4b4a63209cf9fe7d9d231f10266e4b23fc778ba46cc",
-      "bytes": 165785
+      "sha256": "fc753ebdaf6a0ddfb2c937685479eb2f4c2451348f3018c8d22483291ec792dd",
+      "bytes": 167357
     },
     "runtime/68-project-organizer.js": {
       "sha256": "223cb9c1ba230d5a21faa930966437667e053e6ca5014f036cfe4d16cf43213a",

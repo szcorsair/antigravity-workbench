@@ -2951,6 +2951,9 @@
     }
     ps.ctxProvider = null;
     ps.ctxSig = '';
+    ps.ctxRawUsageRef = null;
+    ps.ctxStepsLen = -1;
+    ps.ctxLastStepRef = null;
   }
 
   function ensurePaneLiveContextSubscription(pane, ps) {
@@ -2967,24 +2970,47 @@
     disposePaneLiveContextSub(ps);
     ps.ctxProvider = asp;
     try {
-      const initialCtx = typeof parseLiveContextWindowUsage === 'function' ? parseLiveContextWindowUsage(asp.getState()) : null;
+      const initState = asp.getState();
+      const initSteps = initState && initState.trajectorySlice && Array.isArray(initState.trajectorySlice.stepsInSlice)
+        ? initState.trajectorySlice.stepsInSlice
+        : null;
+      ps.ctxRawUsageRef = initState ? initState.contextWindowUsage || null : null;
+      ps.ctxStepsLen = initSteps ? initSteps.length : 0;
+      ps.ctxLastStepRef = initSteps && initSteps.length > 0 ? initSteps[initSteps.length - 1] : null;
+      const initialCtx = typeof parseLiveContextWindowUsage === 'function' ? parseLiveContextWindowUsage(initState) : null;
       ps.ctxSig = telLiveContextSig(initialCtx);
       const paneKey = pane.key;
       const paneCid = pane.cid;
       ps.ctxUnsub = asp.onDidChange(() => {
         try {
+          if (typeof document !== 'undefined' && document.hidden) return;
           if (ps.cid !== paneCid || ps.ctxProvider !== asp) return;
-          const nextCtx = typeof parseLiveContextWindowUsage === 'function' ? parseLiveContextWindowUsage(asp.getState()) : null;
+          const st = asp.getState();
+          const rawUsage = st ? st.contextWindowUsage || null : null;
+          const stepsInSlice = st && st.trajectorySlice && Array.isArray(st.trajectorySlice.stepsInSlice)
+            ? st.trajectorySlice.stepsInSlice
+            : null;
+          const stepsLen = stepsInSlice ? stepsInSlice.length : 0;
+          const lastStep = stepsLen > 0 ? stepsInSlice[stepsLen - 1] : null;
+          if (rawUsage === ps.ctxRawUsageRef && stepsLen === ps.ctxStepsLen && lastStep === ps.ctxLastStepRef) {
+            return;
+          }
+          ps.ctxRawUsageRef = rawUsage;
+          ps.ctxStepsLen = stepsLen;
+          ps.ctxLastStepRef = lastStep;
+          const nextCtx = typeof parseLiveContextWindowUsage === 'function' ? parseLiveContextWindowUsage(st) : null;
           const nextSig = telLiveContextSig(nextCtx);
           if (nextSig === ps.ctxSig) return;
           ps.ctxSig = nextSig;
           if (ps.ctxRaf) return;
           const flush = () => {
             ps.ctxRaf = 0;
+            if (typeof document !== 'undefined' && document.hidden) return;
             const curPane = getPaneByKey(paneKey);
             if (!curPane || curPane.cid !== paneCid || ps.ctxProvider !== asp) return;
+            const latestState = asp.getState();
             const latestCtx =
-              typeof parseLiveContextWindowUsage === 'function' ? parseLiveContextWindowUsage(asp.getState()) : null;
+              typeof parseLiveContextWindowUsage === 'function' ? parseLiveContextWindowUsage(latestState) : null;
             ps.ctxSig = telLiveContextSig(latestCtx);
             const pill = document.getElementById(curPane.pillId);
             if (pill) {
@@ -4065,6 +4091,9 @@
         ps.roObserved = null;
       }
     }
+    delete window.__ag_trajectories_registry;
+    delete window.__ag_trajectories_registry_miss_until;
+    delete window.__ag_trajectories_registry_miss_el;
     if (window.__ag_topbar_ro) {
       try { window.__ag_topbar_ro.disconnect(); } catch (e) {}
       window.__ag_topbar_ro = null;

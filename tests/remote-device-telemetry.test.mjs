@@ -283,3 +283,53 @@ test('fetchHostConversationMetrics preserves cached hostContext across partial f
   assert.equal(second.hostContext?.maxTokens, 10000);
   client.stop();
 });
+
+test('fetchHostConversationMetrics strips heavy prompt and step payloads from remote cache', async () => {
+  const heavyGm = {
+    stepIndices: [1],
+    chatModel: {
+      modelDisplayName: 'Gemini High',
+      usage,
+      systemPrompt: 'X'.repeat(50000),
+      promptSections: [{ title: 'rules', content: 'Y'.repeat(50000) }],
+      chatStartMetadata: { contextWindowMetadata: { estimatedTokensUsed: 8000, maxContextTokens: 512000 }, extraBlob: 'Z'.repeat(20000) },
+      timeToFirstToken: '1s',
+      streamingDuration: { seconds: '2', nanos: 0 }
+    },
+    customMetadata: { huge: 'M'.repeat(10000) }
+  };
+  const heavyStep = {
+    type: 132,
+    status: 3,
+    metadata: { startedAt: '2026-01-01T00:00:03Z', completedAt: '2026-01-01T00:00:05Z', giantTrace: 'T'.repeat(20000) },
+    runCommand: { output: 'O'.repeat(50000) }
+  };
+  const client = createQuotaClient({
+    discoverProcessesFn: async () => [{ pid: 42, ports: [12345] }],
+    resolveCredentialFn: async () => ({ pid: 42, port: 12345, source: 'ls-daemon-json' }),
+    streamFrameFn: async () => ({
+      update: {
+        status: 'CASCADE_RUN_STATUS_IDLE',
+        fullyIdle: true,
+        contextWindowUsage,
+        mainTrajectoryUpdate: {
+          stepsUpdate: { totalLength: 1, steps: [heavyStep], indices: [0] },
+          generatorMetadatasUpdate: { totalLength: 1 }
+        }
+      }
+    }),
+    rpcFn: async (server, method) => {
+      if (method === 'GetCascadeTrajectoryGeneratorMetadata') return { generatorMetadata: [heavyGm] };
+      if (method === 'GetCascadeTrajectorySteps') return { steps: [heavyStep] };
+      throw new Error(method);
+    }
+  });
+  const res = await client.fetchHostConversationMetrics(cid);
+  assert.equal(res.generatorMetadata[0].chatModel.systemPrompt, undefined);
+  assert.equal(res.generatorMetadata[0].chatModel.promptSections, undefined);
+  assert.equal(res.generatorMetadata[0].chatModel.chatStartMetadata.contextWindowMetadata.maxContextTokens, 512000);
+  assert.equal(res.steps[0].runCommand, undefined);
+  assert.equal(res.steps[0].metadata.giantTrace, undefined);
+  assert.equal(res.steps[0].metadata.completedAt, '2026-01-01T00:00:05Z');
+  client.stop();
+});

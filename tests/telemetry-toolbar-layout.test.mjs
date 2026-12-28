@@ -2026,7 +2026,31 @@ test('Remote device live agentStateProvider contextWindowUsage overrides stale/f
   env.flushRaf();
   assert.match(textEl.innerHTML, />上下文<\/span><strong>34%<\/strong>/);
 
-  // 4) Cleanup disposes the onDidChange listener cleanly
+  // 4) Streaming updates that do not change contextWindowUsage or hidden window do not trigger redraws
+  let htmlWrites = 0;
+  const origDesc = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(textEl), 'innerHTML');
+  Object.defineProperty(textEl, 'innerHTML', {
+    configurable: true,
+    get() { return origDesc.get.call(this); },
+    set(v) { htmlWrites += 1; origDesc.set.call(this, v); }
+  });
+  aspState = { ...aspState, status: 2 };
+  for (const cb of listeners) cb();
+  env.flushRaf();
+  assert.equal(htmlWrites, 0);
+
+  env.doc.hidden = true;
+  aspState = {
+    ...aspState,
+    contextWindowUsage: { ...aspState.contextWindowUsage, estimatedTokensUsed: 500000 }
+  };
+  for (const cb of listeners) cb();
+  env.flushRaf();
+  assert.equal(htmlWrites, 0);
+  env.doc.hidden = false;
+
+  // 5) Cleanup disposes the onDidChange listener and cached registry cleanly
   for (const cleanup of env.win.__ag_cleanup_fns.splice(0)) cleanup();
   assert.equal(listeners.size, 0);
+  assert.equal(env.win.__ag_trajectories_registry, undefined);
 });

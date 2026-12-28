@@ -356,6 +356,7 @@
       Boolean(val && typeof val === 'object' && typeof val.peek === 'function' && typeof val.getAgentStates === 'function');
     const cache = typeof window !== 'undefined' ? window : null;
     if (isRegistry(cache?.__ag_trajectories_registry)) return cache.__ag_trajectories_registry;
+    const now = Date.now();
     const fiberOf = (el) => {
       const key = el && Object.keys(el).find((k) => k.startsWith('__reactFiber$') ||
         k.startsWith('__reactInternalInstance$') || k.startsWith('__reactContainer$'));
@@ -371,14 +372,32 @@
       return null;
     };
     const remember = (reg) => {
-      if (cache) cache.__ag_trajectories_registry = reg;
+      if (cache) {
+        cache.__ag_trajectories_registry = reg;
+        delete cache.__ag_trajectories_registry_miss_until;
+        delete cache.__ag_trajectories_registry_miss_el;
+      }
       return reg;
     };
-    for (let f = fiberOf(seedEl), i = 0; f && i < 400; f = f.return, i++) {
-      const reg = inspect(f);
-      if (reg) return remember(reg);
+    const skipSeed = Boolean(
+      cache &&
+      seedEl &&
+      cache.__ag_trajectories_registry_miss_el === seedEl &&
+      typeof cache.__ag_trajectories_registry_miss_until === 'number' &&
+      now < cache.__ag_trajectories_registry_miss_until
+    );
+    if (seedEl && !skipSeed) {
+      for (let f = fiberOf(seedEl), i = 0; f && i < 400; f = f.return, i++) {
+        const reg = inspect(f);
+        if (reg) return remember(reg);
+      }
     }
-    if (typeof document !== 'undefined') {
+    const skipRootBfs = Boolean(
+      cache &&
+      typeof cache.__ag_trajectories_registry_miss_until === 'number' &&
+      now < cache.__ag_trajectories_registry_miss_until
+    );
+    if (!skipRootBfs && typeof document !== 'undefined') {
       const rootEl = document.getElementById('root');
       const seedFiber = fiberOf(rootEl);
       const root = seedFiber?.stateNode?.current || seedFiber;
@@ -394,6 +413,10 @@
           }
         }
       }
+    }
+    if (cache) {
+      cache.__ag_trajectories_registry_miss_until = now + 15000;
+      if (seedEl) cache.__ag_trajectories_registry_miss_el = seedEl;
     }
     return null;
   }

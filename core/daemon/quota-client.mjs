@@ -987,6 +987,70 @@ function postConnectJsonRpc(
   });
 }
 
+function compactLsGeneratorMetadataItem(item) {
+  if (!item || typeof item !== 'object') return item;
+  const out = {};
+  if (Array.isArray(item.stepIndices)) out.stepIndices = item.stepIndices;
+  if (item.chatModel && typeof item.chatModel === 'object') {
+    const src = item.chatModel;
+    const cm = {};
+    if (src.modelDisplayName !== undefined) cm.modelDisplayName = src.modelDisplayName;
+    if (src.responseModel !== undefined) cm.responseModel = src.responseModel;
+    if (src.model !== undefined) cm.model = src.model;
+    if (src.usage && typeof src.usage === 'object') cm.usage = src.usage;
+    if (src.chatStartMetadata?.contextWindowMetadata && typeof src.chatStartMetadata.contextWindowMetadata === 'object') {
+      const cw = src.chatStartMetadata.contextWindowMetadata;
+      const compactCw = {};
+      if (cw.estimatedTokensUsed !== undefined) compactCw.estimatedTokensUsed = cw.estimatedTokensUsed;
+      if (cw.maxContextTokens !== undefined) compactCw.maxContextTokens = cw.maxContextTokens;
+      cm.chatStartMetadata = { contextWindowMetadata: compactCw };
+    }
+    if (src.timeToFirstToken !== undefined) cm.timeToFirstToken = src.timeToFirstToken;
+    if (src.streamingDuration !== undefined) cm.streamingDuration = src.streamingDuration;
+    if (src.error !== undefined) cm.error = src.error;
+    out.chatModel = cm;
+  }
+  if (item.plannerConfig?.modelName !== undefined) {
+    out.plannerConfig = { modelName: item.plannerConfig.modelName };
+  }
+  if (item.error !== undefined) out.error = item.error;
+  return out;
+}
+
+function compactLsStepItem(step) {
+  if (!step || typeof step !== 'object') return step;
+  const out = {};
+  if (step.type !== undefined) out.type = step.type;
+  if (step.status !== undefined) out.status = step.status;
+  if (step.metadata && typeof step.metadata === 'object') {
+    const m = step.metadata;
+    const cm = {};
+    if (m.modelUsage !== undefined) cm.modelUsage = m.modelUsage;
+    if (m.generatorModel !== undefined) cm.generatorModel = m.generatorModel;
+    if (m.createdAt !== undefined) cm.createdAt = m.createdAt;
+    if (m.startedAt !== undefined) cm.startedAt = m.startedAt;
+    if (m.viewableAt !== undefined) cm.viewableAt = m.viewableAt;
+    if (m.finishedGeneratingAt !== undefined) cm.finishedGeneratingAt = m.finishedGeneratingAt;
+    if (m.completedAt !== undefined) cm.completedAt = m.completedAt;
+    if (Object.keys(cm).length > 0) out.metadata = cm;
+  }
+  if (step.errorDetails !== undefined) {
+    out.errorDetails =
+      typeof step.errorDetails === 'string'
+        ? step.errorDetails.slice(0, 300)
+        : step.errorDetails && typeof step.errorDetails === 'object'
+        ? {
+            ...(step.errorDetails.message !== undefined ? { message: String(step.errorDetails.message).slice(0, 300) } : {}),
+            ...(step.errorDetails.errorMessage !== undefined ? { errorMessage: String(step.errorDetails.errorMessage).slice(0, 300) } : {})
+          }
+        : step.errorDetails;
+  }
+  if (step.checkpoint && typeof step.checkpoint === 'object' && typeof step.checkpoint.summary === 'string') {
+    out.checkpoint = { summary: step.checkpoint.summary };
+  }
+  return out;
+}
+
 function fetchFirstConnectStreamFrame(
   server,
   method,
@@ -1002,7 +1066,11 @@ function fetchFirstConnectStreamFrame(
     envelope.write(bodyJson, 5, 'utf8');
 
     let settled = false;
-    let buf = Buffer.alloc(0);
+    let header = Buffer.alloc(0);
+    let frameLen = -1;
+    let consumed = 0;
+    let totalBytes = 0;
+    let chunks = [];
     let mergedUpdate = null;
     let followUpTimer = null;
     let framesRead = 0;
@@ -1014,6 +1082,8 @@ function fetchFirstConnectStreamFrame(
       settled = true;
       clearTimeout(deadline);
       if (followUpTimer) clearTimeout(followUpTimer);
+      chunks = [];
+      header = Buffer.alloc(0);
       try {
         res?.destroy();
       } catch {}
@@ -1053,35 +1123,57 @@ function fetchFirstConnectStreamFrame(
         res.on('error', (err) => settle(mergedUpdate ? null : err, mergedUpdate));
         res.on('data', (chunk) => {
           if (settled) return;
-          buf = buf.length ? Buffer.concat([buf, chunk]) : chunk;
-          while (!settled && buf.length >= 5) {
-            const flags = buf[0];
-            const frameLen = buf.readUInt32BE(1);
-            if (flags !== 0 || frameLen <= 0 || frameLen > maxFrameBytes) {
-              settle(null, mergedUpdate);
-              return;
-            }
-            if (buf.length < 5 + frameLen) return;
-            const frameBytes = buf.subarray(5, 5 + frameLen);
-            buf = buf.subarray(5 + frameLen);
-            try {
-              const parsed = JSON.parse(frameBytes.toString('utf8'));
-              const upd = parsed?.update || null;
-              if (upd) {
-                mergedUpdate = mergedUpdate ? { ...mergedUpdate, ...upd } : upd;
-              }
-              framesRead += 1;
-              if (!waitForContextMs || mergedUpdate?.contextWindowUsage || framesRead >= 3) {
+          totalBytes += chunk.length;
+          if (totalBytes > maxFrameBytes) {
+            settle(null, mergedUpdate);
+            return;
+          }
+          let offset = 0;
+          while (!settled && offset < chunk.length) {
+            if (frameLen < 0) {
+              const need = 5 - header.length;
+              const take = Math.min(need, chunk.length - offset);
+              header = header.length ? Buffer.concat([header, chunk.subarray(offset, offset + take)]) : chunk.subarray(offset, offset + take);
+              offset += take;
+              if (header.length < 5) return;
+              const flags = header[0];
+              frameLen = header.readUInt32BE(1);
+              if (flags !== 0 || frameLen <= 0 || frameLen > maxFrameBytes) {
                 settle(null, mergedUpdate);
                 return;
               }
-              if (!followUpTimer) {
-                followUpTimer = setTimeout(() => settle(null, mergedUpdate), waitForContextMs);
-                followUpTimer.unref?.();
+            }
+            if (offset < chunk.length && consumed < frameLen) {
+              const take = Math.min(chunk.length - offset, frameLen - consumed);
+              chunks.push(chunk.subarray(offset, offset + take));
+              consumed += take;
+              offset += take;
+            }
+            if (consumed >= frameLen) {
+              const payloadBuf = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks);
+              header = Buffer.alloc(0);
+              frameLen = -1;
+              consumed = 0;
+              chunks = [];
+              try {
+                const parsed = JSON.parse(payloadBuf.toString('utf8'));
+                const upd = parsed?.update || null;
+                if (upd) {
+                  mergedUpdate = mergedUpdate ? { ...mergedUpdate, ...upd } : upd;
+                }
+                framesRead += 1;
+                if (!waitForContextMs || mergedUpdate?.contextWindowUsage || framesRead >= 3) {
+                  settle(null, mergedUpdate);
+                  return;
+                }
+                if (!followUpTimer) {
+                  followUpTimer = setTimeout(() => settle(null, mergedUpdate), waitForContextMs);
+                  followUpTimer.unref?.();
+                }
+              } catch (err) {
+                settle(mergedUpdate ? null : err, mergedUpdate);
+                return;
               }
-            } catch (err) {
-              settle(mergedUpdate ? null : err, mergedUpdate);
-              return;
             }
           }
         });
@@ -1460,7 +1552,7 @@ export function createQuotaClient({
         safeTokenCount(gmUpdate?.totalLength) == null && gmCountFromCtx == null ? (cached?.value.totalGm ?? 0) : 0
       );
       const hostContext = parsedHostContext ?? (cached?.value?.hostContext && totalGm === cached.value.totalGm ? cached.value.hostContext : null);
-      const tailSteps = Array.isArray(stepUpdate?.steps) ? stepUpdate.steps : [];
+      const tailSteps = Array.isArray(stepUpdate?.steps) ? stepUpdate.steps.map(compactLsStepItem) : [];
       const tailIndices = stepUpdate?.indices ?? tailSteps.map((_, i) => totalSteps - tailSteps.length + i);
       const active = runStatus === 'CASCADE_RUN_STATUS_RUNNING';
       const probeSig = createHash('sha256').update(JSON.stringify([runStatus, fullyIdle, totalSteps, totalGm, hostContext, tailIndices, tailSteps])).digest('hex');
@@ -1486,7 +1578,7 @@ export function createQuotaClient({
         return fullTrajectory;
       }
 
-      async function paginate(method, field, offsetKey, total, previous, overlap, maxPages, extra = {}, earliestActiveIdx = -1) {
+      async function paginate(method, field, offsetKey, total, previous, overlap, maxPages, extra = {}, earliestActiveIdx = -1, compactItem = (x) => x) {
         if (total === 0) return [];
         const prior = previous ?? [];
         const firstMissing = prior.findIndex((item) => !item);
@@ -1498,7 +1590,7 @@ export function createQuotaClient({
             const response = await rpcFn(server, method, { cascadeId: cid, [offsetKey]: offset, ...extra }, { timeoutMs: 8000 });
             const batch = response?.[field];
             if (!Array.isArray(batch) || batch.length === 0) break;
-            items.push(...batch.slice(0, total - offset));
+            for (const item of batch.slice(0, total - offset)) items.push(compactItem(item));
             offset = items.length;
           } catch (err) {
             invalidateIfEndpointLost(server, err);
@@ -1507,9 +1599,11 @@ export function createQuotaClient({
         }
         if (items.length === total) return items;
         const full = (await fallback())?.[field];
-        if (Array.isArray(full) && full.length >= total) return full.slice(0, total);
+        if (Array.isArray(full) && full.length >= total) return full.slice(0, total).map(compactItem);
         complete = false;
-        if (Array.isArray(full) && full.length > items.length) items.push(...full.slice(items.length, total));
+        if (Array.isArray(full) && full.length > items.length) {
+          for (const item of full.slice(items.length, total)) items.push(compactItem(item));
+        }
         if (total >= prior.length) {
           for (let i = items.length; i < prior.length; i++) items[i] = prior[i];
         }
@@ -1517,13 +1611,13 @@ export function createQuotaClient({
       }
 
       const generatorMetadata = await paginate('GetCascadeTrajectoryGeneratorMetadata', 'generatorMetadata',
-        'generatorMetadataOffset', totalGm, prev?.generatorMetadata, 1, 25);
+        'generatorMetadataOffset', totalGm, prev?.generatorMetadata, 1, 25, {}, -1, compactLsGeneratorMetadataItem);
       const lastUserStepIdx = prev?.steps.findLastIndex(step =>
         ['14', 'USER_INPUT'].includes(String(step?.type).replace(/^CORTEX_STEP_TYPE_/, ''))) ?? -1;
       const earliestActiveIdx = prev?.steps.findIndex((step, idx) => idx >= lastUserStepIdx &&
         ['1', '2', '8', '9', '11', 'PENDING', 'RUNNING', 'WAITING', 'GENERATING', 'QUEUED']
           .includes(String(step?.status).replace(/^CORTEX_STEP_STATUS_/, ''))) ?? -1;
-      const steps = await paginate('GetCascadeTrajectorySteps', 'steps', 'stepOffset', totalSteps, prev?.steps, 6, 30, { trajectoryVerbosity: 2 }, earliestActiveIdx);
+      const steps = await paginate('GetCascadeTrajectorySteps', 'steps', 'stepOffset', totalSteps, prev?.steps, 6, 30, { trajectoryVerbosity: 2 }, earliestActiveIdx, compactLsStepItem);
       for (let i = 0; i < tailSteps.length; i++) {
         const idx = Number(tailIndices[i]);
         if (Number.isInteger(idx) && idx >= 0 && idx < totalSteps && !steps[idx]) steps[idx] = tailSteps[i];
