@@ -34,7 +34,21 @@ export const CORE_DIR = path.join(ROOT_DIR, 'core');
 export const STYLES_DIR = path.join(CORE_DIR, 'styles');
 export const RUNTIME_DIR = path.join(CORE_DIR, 'runtime');
 export const USER_DIR = path.join(ROOT_DIR, 'user');
-export const BASE_VERSION = '1.5.3';
+
+function readPackageVersion(rootDir) {
+  try {
+    const pkgPath = path.join(rootDir, 'package.json');
+    if (fs.existsSync(pkgPath)) {
+      const parsed = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+      if (typeof parsed?.version === 'string' && parsed.version.trim()) {
+        return parsed.version.trim();
+      }
+    }
+  } catch {}
+  return '1.6.3';
+}
+
+export const BASE_VERSION = readPackageVersion(ROOT_DIR);
 
 const EDITABLE_MODULE_SET = new Set(EDITABLE_MODULE_KEYS);
 const VALID_SSH_HOST_RE = /^[a-zA-Z0-9_@][a-zA-Z0-9._:@-]{0,127}$/;

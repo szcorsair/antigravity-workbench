@@ -66,10 +66,10 @@ node .agents/skills/adapt-antigravity-version/scripts/scan-client-diff.mjs
 
 1. **修复全部 P0 破坏性断链**：逐一定位报告中消失或改名的 `data-testid`、官方 CSS 变量、`window.*` API 与 SQLite 表列，按新版官方源码只读查证新名称/新结构后修复。
 2. **排查非功能样式与交互冲突**：对照新增 `data-testid`、CSS 变量与 Electron 壳层变化（如新分屏、新顶部横幅、新弹窗、新禁用/录音按钮态、browser-hole 洞口层级），收窄本仓样式与事件作用域，避免误伤官方新控件。
-3. **补齐 P3 模型、状态机与汉化增量**：
+3. **补齐 P3 模型与状态机增量**：
    - 更新退役/新增模型 ID 与默认回退策略（`core/daemon/prompt-suggest.mjs`、`quota-client.mjs` 等）。
    - 检查新增 Loading / Compacting / Hook 状态提示并同步到 `core/runtime/40-status-machine.js` 与 `30-antigravity-probe.js`。
-   - 筛选 P3 未覆盖的真实 UI 英文短语补充至 `core/i18n.json`，动态模板补充到 `core/runtime/60-i18n-engine.js`；**严守规则**：模型名与 effort 等级（`Minimal`/`Low`/`Medium`/`High`/`Extra`/`Extra High`/`XHigh`/`Max`/`Orchestrator` 等）保持英文不译，用户自定义项目名/标题/代码区严禁误译。
+   - 核对官方原生语言与外观变量变化，确保本仓嵌入式面板与统计文案跟随客户端当前语言且样式不串味。
 
 ### Step 5 · 验证、热部署、基线固化与汇报
 

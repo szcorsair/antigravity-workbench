@@ -32,12 +32,29 @@ function readPackageMeta(baseDir) {
     if (fs.existsSync(pkgPath)) {
       const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
       return {
-        name: pkg.name || 'antigravity-codex-theme',
-        version: pkg.version || '1.0.0'
+        name: pkg.name || 'antigravity-workbench-theme',
+        version: pkg.version || '1.6.3'
       };
     }
   } catch {}
-  return { name: 'antigravity-codex-theme', version: '1.0.0' };
+  return { name: 'antigravity-workbench-theme', version: '1.6.3' };
+}
+
+export function pruneOldBackups(backupsDir, keepCount = 5) {
+  const limit = Math.max(1, Number(keepCount) || 5);
+  if (!backupsDir || !fs.existsSync(backupsDir)) return [];
+  const entries = fs
+    .readdirSync(backupsDir, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name)
+    .sort((a, b) => a.localeCompare(b));
+  const removeCount = Math.max(0, entries.length - limit);
+  const removed = [];
+  for (const name of entries.slice(0, removeCount)) {
+    fs.rmSync(path.join(backupsDir, name), { recursive: true, force: true });
+    removed.push(name);
+  }
+  return removed;
 }
 
 export function buildManifest(baseDir) {

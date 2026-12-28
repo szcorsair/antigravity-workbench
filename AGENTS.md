@@ -2,7 +2,7 @@
 
 ## 1. 注入方式红线（仅限本地 CDP，严禁改写客户端）
 
-- **唯一允许路线**：本项目固定采用本地回环 CDP（`--remote-debugging-port=0` + 用户私有 `DevToolsActivePort`）在运行时向官方客户端动态注入样式、汉化与状态统计。
+- **唯一允许路线**：本项目固定采用本地回环 CDP（`--remote-debugging-port=0` + 用户私有 `DevToolsActivePort`）在运行时向官方客户端动态注入工作台增强样式、项目整理、用量分析、状态统计与协同扩展。
 - **严禁触碰客户端包体**：
   - 严禁解包、修改、重打包或重签名 `/Applications/Antigravity.app`（含 `~/Applications` 及 `Insiders` 渠道）内的 `app.asar`、二进制文件、`Info.plist` 或派生克隆 `.app` 副本。
   - 严禁修改 `~/.antigravity/argv.json` 写入固定调试端口（如 `9222`/`9223`），避免在系统范围长期暴露固定端口。
@@ -11,7 +11,7 @@
 ## 2. 职责分层与桌面控制端边界（状态壳与业务解耦）
 
 - **业务功能层（`core/`、`user/`）**：
-  - 所有主题样式（`core/styles/`）、界面汉化（`core/i18n.json`、`core/runtime/60-i18n-engine.js`）、底栏及轮次统计（`core/daemon/protobuf.mjs`、`core/daemon/sqlite-metrics.mjs`、`core/runtime/50-telemetry-ui.js`）与嵌入式设置面板（`core/runtime/75-settings-ui.js`）均只在源码仓库维护。
+  - 所有基础样式与焦点修正（`core/styles/`）、底栏与轮次统计（`core/daemon/protobuf.mjs`、`core/daemon/sqlite-metrics.mjs`、`core/runtime/50-telemetry-ui.js`）、项目分类整理（`core/runtime/68-project-organizer.js`）、用量分析（`core/daemon/usage-analytics.mjs`、`core/runtime/69-usage-analytics.js`）、嵌入式「工作台增强」设置面板（`core/runtime/75-settings-ui.js`）以及协同/家庭上报模块均只在源码仓库维护；界面语言与外观主题由官方客户端原生提供。
   - 部署目标固定为 `~/.gemini/antigravity/workbench-theme`，由后台守护服务 `com.antigravity.workbench-theme` 负责连接与重连注入。
 - **跨平台桌面控制端 APP（`macos-app/` -> `Antigravity 控制台.app`、`windows-app/` -> `Antigravity 控制台.exe`）**：
   - **纯状态、GitHub 同步与部署壳层**：控制端 APP 仅负责展示客户端/CDP/守护服务/注入/云端同步状态、检测源码与运行目录差异、按手动或 5 分钟周期触发 GitHub 同步（含零预装冷启动引导），并调用本仓库 `install.mjs` 执行同步（`sync`）、快速部署（`install`）、CDP 启动/重启（`relaunch`）、单次重注入（`verify`）、回滚（`rollback`）与停用还原（`uninstall`）。

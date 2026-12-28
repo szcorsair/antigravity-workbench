@@ -2720,17 +2720,16 @@ public:
         draw_card_frame(g, layout.card_live, "窗口实时注入（只读）", f_card_title);
         bool injected = report.has_value() && report->live_window.injected;
         std::string patch_ver = (report.has_value() && report->live_window.version.has_value()) ? *report->live_window.version : "-";
-        std::string i18n_pill = "-";
+        std::string pill_status = "-";
         if (injected) {
-            std::string pill = report->live_window.pill_mounted ? "底栏已挂载" : "等待进入对话页";
-            i18n_pill = std::to_string(report->live_window.dict_count) + " 词条 · " + pill;
+            pill_status = report->live_window.pill_mounted ? "底栏已挂载" : "等待进入对话页";
         }
         draw_info_row(g, layout.card_live, 0, "注入状态", injected ? "已挂载生效" : "未挂载", injected ? tone_text_color(Tone::Green) : col_secondary, f_label, f_val);
         draw_info_row(g, layout.card_live, 1, "生效补丁号", patch_ver, col_primary, f_label, f_val);
-        draw_info_row(g, layout.card_live, 2, "汉化 / 底栏", i18n_pill, col_primary, f_label, f_val);
+        draw_info_row(g, layout.card_live, 2, "底栏状态", pill_status, col_primary, f_label, f_val);
         draw_text_wrap(
             g,
-            "具体功能模块与外观开关请在 Antigravity「设置 → Codex 主题」中调整。",
+            "具体功能模块与面板开关请在 Antigravity「设置 → 工作台增强」中调整。",
             f_hint,
             col_secondary,
             static_cast<float>(layout.card_live.x + sc(13)),

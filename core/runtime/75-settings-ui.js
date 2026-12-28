@@ -209,7 +209,7 @@
             modTopbar: '顶栏三胶囊',
             modTopbarDesc: '标题栏右侧平铺 Gemini 池额度、Claude 池额度与生成速度，支持悬停与点击固定详卡',
             modBottomBar: '底栏融合状态栏',
-            modBottomBarDesc: '保留 Codex 四态灯与自适应布局，提供速度、Token 缓存、额度、上下文四段独立详卡',
+            modBottomBarDesc: '保留四态状态灯与自适应布局，提供速度、Token 缓存、额度、上下文四段独立详卡',
             modTurnMetrics: '每轮对话尾部小标',
             modTurnMetricsDesc: '助手回复操作栏左侧展示模型、速度、总 Token、缓存命中率与步数及悬停详卡',
             layoutLbl: '底栏显示位置',
@@ -299,7 +299,7 @@
           modTopbar: 'Topbar Three Capsules',
           modTopbarDesc: 'Shows Gemini pool quota, Claude pool quota, and generation speed pills in the titlebar',
           modBottomBar: 'Composer Fused Status Bar',
-          modBottomBarDesc: 'Codex 4-state indicator with 4 interactive segments (Speed, Tokens/Cache, Quota, Context)',
+          modBottomBarDesc: '4-state indicator with 4 interactive segments (Speed, Tokens/Cache, Quota, Context)',
           modTurnMetrics: 'Per-Turn Trailing Badges',
           modTurnMetricsDesc: 'Shows model, decode speed, total tokens, cache hit rate, and step count beside reply actions',
           layoutLbl: 'Bottom Bar Placement',
@@ -1110,13 +1110,13 @@
           '</span>' +
           '</div>' +
           '<div class="ag-s-hdr-links">' +
-          '<a id="ag-s-link-github" class="ag-s-hdr-link" href="https://github.com/nkjDSLcvanv/antigravity-codex-theme" target="_blank" rel="noopener noreferrer" data-ext-link="github">' +
+          '<a id="ag-s-link-github" class="ag-s-hdr-link" href="https://github.com/szcorsair/antigravity-workbench" target="_blank" rel="noopener noreferrer" data-ext-link="github">' +
           '<svg width="13" height="13" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>' +
           '<span>' +
           escHtml(s.githubLabel) +
           '</span>' +
           '</a>' +
-          '<a id="ag-s-link-feedback" class="ag-s-hdr-link" href="https://x.com/shehxuhxjx66088/status/2124698149742883293?a=EQtEZD2AMCGaj9bBRIo&s=20" target="_blank" rel="noopener noreferrer" data-ext-link="feedback">' +
+          '<a id="ag-s-link-feedback" class="ag-s-hdr-link" href="https://github.com/szcorsair/antigravity-workbench/issues" target="_blank" rel="noopener noreferrer" data-ext-link="feedback">' +
           '<svg width="11" height="11" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M9.52 6.77 15.48 0h-1.41L8.9 5.88 4.77 0H0l6.25 8.9L0 16h1.41l5.46-6.21L11.23 16H16L9.52 6.77Zm-1.93 2.2-.63-.89L1.92 1.04h2.17l4.07 5.7.63.89 5.29 7.4h-2.17L7.59 8.97Z"/></svg>' +
           '<span>' +
           escHtml(s.feedbackLabel) +

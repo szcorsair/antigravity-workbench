@@ -1503,14 +1503,13 @@ struct DashboardView: View {
                     )
                     InfoRow(label: "生效补丁号", value: r?.liveWindow.version ?? "-")
                     InfoRow(
-                        label: "汉化 / 底栏圆环",
+                        label: "底栏状态",
                         value: {
                             guard let lw = r?.liveWindow, lw.injected else { return "-" }
-                            let pill = lw.pillMounted ? "底栏已挂载" : "等待进入对话页"
-                            return "\(lw.dictCount) 词条 · \(pill)"
+                            return lw.pillMounted ? "底栏已挂载" : "等待进入对话页"
                         }()
                     )
-                    Text("具体功能模块与外观开关请在 Antigravity「设置 → Codex 主题」中调整。")
+                    Text("具体功能模块与面板开关请在 Antigravity「设置 → 工作台增强」中调整。")
                         .font(.system(size: 11))
                         .foregroundColor(.secondary)
                         .padding(.top, 2)

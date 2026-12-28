@@ -29,8 +29,8 @@ export function isSupportedCascadeId(id) {
 }
 
 export const ALLOWED_EXTERNAL_LINKS = Object.freeze({
-  github: 'https://github.com/nkjDSLcvanv/antigravity-codex-theme',
-  feedback: 'https://x.com/shehxuhxjx66088/status/2124698149742883293?a=EQtEZD2AMCGaj9bBRIo&s=20'
+  github: 'https://github.com/szcorsair/antigravity-workbench',
+  feedback: 'https://github.com/szcorsair/antigravity-workbench/issues'
 });
 
 export function openAllowlistedExternalLink(key, { execFileFn = execFile, platform = process.platform } = {}) {

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * antigravity-codex-theme · Cross-Platform Installer, Relaunch, Doctor, Verify & Rollback CLI
+ * antigravity-workbench-theme · Cross-Platform Installer, Relaunch, Doctor, Verify & Rollback CLI
  *
  * Subcommands:
  *   node install.mjs status       [--channel auto|stable|insiders] [--target-dir <dir>]
@@ -33,6 +33,7 @@ import {
   sha256File,
   buildManifest,
   verifyCoreIntegrity,
+  pruneOldBackups,
   compareWorkspaceWithTarget,
   buildDistZip
 } from './core/installer/manifest.mjs';
@@ -279,6 +280,7 @@ async function runInstall() {
       const stampedBackupDir = path.join(backupsDir, stamp);
       fs.mkdirSync(backupsDir, { recursive: true });
       copyDirRecursive(targetCore, stampedBackupDir);
+      pruneOldBackups(backupsDir, 5);
       fs.rmSync(targetPrev, { recursive: true, force: true });
       copyDirRecursive(targetCore, targetPrev);
       backupCreated = stampedBackupDir;

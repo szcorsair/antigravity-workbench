@@ -5,9 +5,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { verifyCoreIntegrity } from '../core/installer/manifest.mjs';
+import { verifyCoreIntegrity, pruneOldBackups } from '../core/installer/manifest.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
@@ -129,4 +130,27 @@ test('Repository contains zero legacy residue (dist/agy-context-panel, Antigravi
   assert.ok(readme.includes('agy-context-dashboard'));
   assert.ok(readme.includes('antigravity-context-viewer'));
   assert.ok(readme.includes('antigravity2-cn'));
+});
+
+test('pruneOldBackups keeps only the most recent N backup directories', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-prune-backups-'));
+  try {
+    const names = [
+      '2026-12-01T00-00-00-000Z',
+      '2026-12-02T00-00-00-000Z',
+      '2026-12-03T00-00-00-000Z',
+      '2026-12-04T00-00-00-000Z',
+      '2026-12-05T00-00-00-000Z',
+      '2026-12-06T00-00-00-000Z',
+      '2026-12-07T00-00-00-000Z'
+    ];
+    for (const n of names) {
+      fs.mkdirSync(path.join(tmpDir, n), { recursive: true });
+    }
+    const removed = pruneOldBackups(tmpDir, 5);
+    assert.deepEqual(removed, ['2026-12-01T00-00-00-000Z', '2026-12-02T00-00-00-000Z']);
+    assert.deepEqual(fs.readdirSync(tmpDir).sort(), names.slice(2));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

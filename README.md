@@ -1,15 +1,19 @@
-# Antigravity Workbench Theme
+# Antigravity Workbench Enhancements
 
-免改官方应用包的 Antigravity 本地 CDP 增强套件（Node.js `>=22.13.0`，零第三方依赖）。围绕**单一数据源（`UnifiedTelemetrySnapshot`）**融合 Codex 昼夜主题、顶栏三胶囊、融合底栏四详卡、每轮对话尾标与全面中文 Web UI 汉化。
+免改官方应用包的 Antigravity 本地 CDP 增强套件（Node.js `>=22.13.0`，零第三方依赖）。围绕**单一数据源（`UnifiedTelemetrySnapshot`）**提供顶栏三胶囊、融合底栏四详卡、每轮对话尾标、侧边栏项目分类与休眠筛选、跨会话用量分析看板及嵌入式「工作台增强」设置面板；界面语言与外观主题由官方 Antigravity 原生接管。
 
 ## 核心功能
 
 - **统一遥测数据层（Single Source of Truth）**：守护进程通过只读 SQLite/WAL（`core/daemon/protobuf.mjs` + `sqlite-metrics.mjs`）与只读本地回环 LS 接口（`core/daemon/quota-client.mjs`，兼容 `2.34.0+` `daemon/*.json` PID+端口双校验与 `<=2.33.x` 传统模式）产出唯一一份 `UnifiedTelemetrySnapshot` 并经 CDP 推给所有视图；对不支持项（如无独立 Argon 池或离线上下文构成）诚实降级，绝不估算造数。
 - **顶栏三胶囊**：挂载于标题栏右侧原生控件前，平铺展示 **Gemini 池额度**、**Claude 池额度** 与 **实时生成速度（`tok/s`）** 三个微边框胶囊及悬停/点击详卡，支持首页无会话显示与窄屏防遮挡折叠。
-- **输入框融合底栏与四张详卡**：保留 Codex 四态状态灯、昼夜纯白/炭灰配色、`/compact` 提示与宽屏内嵌 / 窄屏或详细模式底部虚线独立行自适应；内部提供 **速度**（波形⇄像素猫切换）、**Token 缓存**（显式缓存命中率胶囊）、**额度**（5h/周倒计时、燃烧率耗尽预测与双数字/自动/角标切换）、**上下文**（轮次/步数 5 分类抽屉、宿主 8 分类或 SQLite 降级构成、统一 `>=75%` 黄 / `>=90%` 红预警）4 段独立触发与详卡。
+- **输入框融合底栏与四张详卡**：提供四态状态灯、`/compact` 提示与宽屏内嵌 / 窄屏或详细模式自适应布局；内置 **速度**（波形⇄像素猫切换）、**Token 缓存**（显式缓存命中率胶囊）、**额度**（5h/周倒计时、燃烧率耗尽预测与双数字/自动/角标切换）、**上下文**（轮次/步数 5 分类抽屉、宿主 8 分类或 SQLite 降级构成、统一 `>=75%` 黄 / `>=90%` 红预警）4 段独立触发与详卡。
 - **每轮对话尾部统计小标（`.ag-turn-metrics`）**：在每条助手回复底部操作栏左侧展示当轮模型、解码速度、累计 Token、缓存命中率与步数，悬停查看当轮明细。
-- **全面中文界面汉化（`i18n`）**：合并 `5,400+` 分模块词条并内置纯 CDP 动态汉化引擎（正则模板、Shadow DOM 穿透、Tooltip/`aria-label` 属性翻译、Sidecar/Swarm 子目标同步、代码区与遥测数值隔离），支持 `user/i18n.override.json` 覆盖或随时一键切回英文（窗口内全量 Web UI 汉化，macOS 原生顶部系统菜单与托盘遵循零改包边界保持原样）。
-- **Codex 昼夜主题与嵌入式设置面板**：纯白浅色（`codex-pure-white`）与中性炭灰深色（`codex-dark`）自动跟随客户端外观切换；在「设置 → Codex 主题」可视化独立开关顶栏三胶囊、底栏状态栏、每轮尾标、底栏布局、默认速度视图、额度显示模式，以及可选的输入框下一句预测（`suggest`，默认关闭）与 SSH Remote 远端只读统计（默认关闭）。
+- **侧边栏项目分类与休眠整理（`projectOrganizer`）**：支持自定义分类树、多环境分组隔离、项目/分类休眠折叠与排序，并复用官方侧栏筛选设置。
+- **用量分析看板（`usageAnalytics`）**：在设置页提供双池配额水位、每日趋势、活跃热力图、周账本、逐次请求日志与模型路由降级检测。
+- **嵌入式「工作台增强」设置面板**：跟随客户端原生深浅色外观与界面语言自动适配；在「设置 → 工作台增强」可视化独立开关顶栏三胶囊、底栏状态栏、每轮尾标、项目整理、用量分析、底栏布局、默认速度视图、额度显示模式，以及可选的输入框下一句预测（`promptSuggestions`，默认关闭）与 SSH Remote 远端只读统计（默认关闭）。
+- **可选扩展能力**：支持静默家庭组多设备只读用量上报（`family-server/`）与远程开关受控的团队任务协作抽屉（`core/collab/`）。
+
+> 注：自建中文界面汉化与 Codex 昼夜皮肤已随 Antigravity `2.43.1` 原生中文与官方主题预设正式退场，避免与官方界面冲突。
 
 ### 分类卡视图筛选
 
@@ -21,7 +25,7 @@
 ## 安全加固与边界说明
 
 1. **零改包与受控云端同步**：绝不修改/解包/重签名 `/Applications/Antigravity.app` 与 `~/.antigravity/argv.json`；后台 CDP 守护进程不联网自更新；桌面控制台与 `install.mjs sync` 仅从用户指定的本项目 GitHub 仓库（默认 `szcorsair/antigravity-workbench` 的 `main` 分支）拉取源码，强制校验 `core/manifest.json` SHA-256 完整性，同步时保留本机 `user/`（含分类卡与面板开关）与本地 `.git` 开发仓不被覆盖。
-2. **CDP 桥接与源校验收口**：严格校验 `127.0.0.1` / `localhost` / `vscode-file://` / `vscode-webview://` / `plugin://` 回环与宿主源，特权绑定锁定顶层主 Frame `executionContextId`（Sidecar/子 WebView 仅注轻量化汉化脚本、不挂载任何特权绑定），`user/custom.js` 默认关闭且仅限顶层窗口运行。
+2. **CDP 桥接与源校验收口**：严格校验 `127.0.0.1` / `localhost` / `vscode-file://` / `vscode-webview://` / `plugin://` 回环与宿主源，特权绑定锁定顶层主 Frame `executionContextId`（Sidecar/子 WebView 仅做轻量化外观模式同步、不挂载任何特权绑定），`user/custom.js` 默认关闭且仅限顶层窗口运行。
 3. **本地 LS 凭据安全**：`quota-client.mjs` 仅以当前 UID 校验存活进程与本地回环监听端口，凭据仅驻留进程内存，绝不写日志、不落盘、不发往非回环地址。
 4. **固有前提**：运行期间客户端在本机 `127.0.0.1` 开放动态 CDP 调试端口（`--remote-debugging-port=0` + 用户私有 `DevToolsActivePort`），守护日志写入私有目录 `~/.gemini/antigravity/workbench-theme/logs/`（`0700`）。
 
@@ -48,7 +52,7 @@ npm run build:app
 
 需要 Apple Silicon（M 系列芯片）和 macOS 13+。首次补全环境时需联网。
 
-1. 从 GitHub Releases 下载 `Antigravity-Workbench-arm64-v1.5.3.dmg` 并双击打开。
+1. 从 GitHub Releases 下载 `Antigravity-Workbench-arm64-v1.6.3.dmg` 并双击打开。
 2. 将 `Antigravity 控制台.app` 拖入右侧 `Applications` 文件夹。
 3. 打开「Antigravity 控制台」，应用会自动从 GitHub 拉取最新核心功能（带 SHA-256 校验）、部署后台自启守护并以 CDP 模式启动 Antigravity；后续通过每 5 分钟自动热更新持续同步，无需再次下载安装包。
 
@@ -64,7 +68,7 @@ npm run pack:mac
 
 首次补全环境时需联网，无需预装 Node.js、Antigravity、Visual Studio 或 Git。
 
-1. 从 GitHub Releases 下载单文件 `Antigravity-Workbench-x64-v1.5.3.exe`（零外部 DLL 依赖，纯状态与部署壳层）。
+1. 从 GitHub Releases 下载单文件 `Antigravity-Workbench-x64-v1.6.3.exe`（零外部 DLL 依赖，纯状态与部署壳层）。
 2. 直接双击运行：首次打开会自动从 GitHub 拉取最新核心功能（带 SHA-256 校验）、部署运行目录、修补 Antigravity 快捷方式 CDP 参数、注册无电池限制/无 72 小时超时的后台守护任务并以 CDP 模式启动客户端。
 3. 如希望常驻系统，点击窗口左下角「安装到本机」即可自动归位至 `%LOCALAPPDATA%\Programs\Antigravity 控制台\` 并创建开始菜单与桌面快捷方式，随后可删除下载目录中的安装包；后续由 5 分钟自动热更新保持最新。
 
@@ -113,7 +117,7 @@ npm test
 ## 开源许可与致谢
 
 本项目采用 [MIT License](LICENSE)，融合借鉴以下 MIT 开源项目并基于本地 CDP 路线统一重构：
-- [nkjDSLcvanv/antigravity-codex-theme](https://github.com/nkjDSLcvanv/antigravity-codex-theme)（MIT）— Codex 昼夜双主题、四态状态机、CDP 守护基座与嵌入式设置面板
+- [nkjDSLcvanv/antigravity-codex-theme](https://github.com/nkjDSLcvanv/antigravity-codex-theme)（MIT）— 四态状态机、CDP 守护基座与嵌入式设置面板设计参考（其自建昼夜皮肤已于 `2.43.1` 随官方主题退场）
 - [wycocoyu/agy-context-dashboard](https://github.com/wycocoyu/agy-context-dashboard)（MIT）— 融合底栏四详卡交互、本地 LS `2.34.0+` 凭据发现、燃烧率耗尽预测与上下文构成口径
 - [elviscjn-cjn/antigravity-context-viewer](https://github.com/elviscjn-cjn/antigravity-context-viewer)（MIT）— 标题栏顶栏三胶囊挂载防遮挡与视觉风格
-- [qqxpee/antigravity2-cn](https://github.com/qqxpee/antigravity2-cn)（MIT）— 5,129+ 分模块中文词典与前端动态汉化规则
+- [qqxpee/antigravity2-cn](https://github.com/qqxpee/antigravity2-cn)（MIT）— 历史版本中文词典与前端动态汉化参考（已于 `2.43.1` 随官方原生中文退场）

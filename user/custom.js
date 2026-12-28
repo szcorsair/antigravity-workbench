@@ -1,5 +1,5 @@
 /**
- * antigravity-codex-theme · User Custom Runtime Hook (Hot-Reloaded)
+ * antigravity-workbench-theme · User Custom Runtime Hook (Hot-Reloaded)
  *
  * Executed inside the workbench window with `(ctx, themeCtx)` whenever
  * `user/custom.js` changes or Antigravity reloads.
