@@ -18,6 +18,7 @@ import {
   cleanPromptSuggestionText,
   createPromptSuggestionEngine,
   extractConversationContextFromDb,
+  selectSubstantiveAssistantReply,
   summarizeCompactionCheckpoint
 } from '../core/daemon/prompt-suggest.mjs';
 
@@ -109,7 +110,9 @@ test('createPromptSuggestionEngine degrades cleanly when disabled or agy binary 
   missingBinEngine.stop();
 });
 
-test('worker rotation waits for old agy exit, ignores stale events, and never leaks under syncState heartbeat (Issue #8)', async () => {
+test('default rotation cleans each session and starts an idle replacement after exit, ignoring stale events', async () => {
+  const cleaned = [];
+  const cid = '12345678-aaaa-bbbb-cccc-123456789012';
   const spawned = [];
   const cfg = {
     enabled: true,
@@ -126,17 +129,15 @@ test('worker rotation waits for old agy exit, ignores stale events, and never le
     },
     stopKillTimeoutMs: 200,
     restartGraceMs: 20,
-    maxTurnsPerWorker: 1
+    cleanConversationImpl: (id, { args }) => cleaned.push(args)
   });
 
   engine.syncState();
   assert.equal(spawned.length, 1);
   const workerA = spawned[0];
 
-  // Warmup worker A
-  workerA.emitStdout({ event: 'init' });
-  assert.equal(workerA.written.length, 1, 'warmup prompt should be written');
-  workerA.emitStdout({ event: 'result', result: { response: 'OK' } });
+  workerA.emitStdout({ event: 'init', conversation_id: cid });
+  assert.equal(workerA.written.length, 0, 'init must not consume a model turn');
   assert.equal(engine.getStatus().warmed, true);
 
   // Run 1 turn -> hits maxTurnsPerWorker = 1 and triggers rotation
@@ -145,7 +146,7 @@ test('worker rotation waits for old agy exit, ignores stale events, and never le
     lastUser: '修一下 bug',
     lastAssistant: '已修好并测试通过'
   });
-  assert.equal(workerA.written.length, 2);
+  assert.equal(workerA.written.length, 1);
   workerA.emitStdout({ event: 'result', result: { response: '帮我提交并推送' } });
   assert.equal(await suggestPromise, '帮我提交并推送');
 
@@ -162,7 +163,7 @@ test('worker rotation waits for old agy exit, ignores stale events, and never le
 
   // Stray output from retiring Worker A must be ignored
   workerA.emitStdout({ event: 'init' });
-  assert.equal(workerA.written.length, 2, 'stale init must not write warmup');
+  assert.equal(workerA.written.length, 1, 'stale init must not write first turn');
 
   // Worker A finally exits -> streams destroyed, single Worker B spawns after grace delay
   workerA.finishExit(0, 'SIGTERM');
@@ -183,7 +184,17 @@ test('worker rotation waits for old agy exit, ignores stale events, and never le
   assert.equal(spawned.length, 2, 'late events from A must never null B or trigger worker C');
   assert.equal(engine.getStatus().running, true);
 
-  // Clean shutdown
+  assert.deepEqual(cleaned, [['conversations', 'clean', '--yes', cid]]);
+  workerB.emitStdout({ event: 'init' });
+  assert.equal(engine.getStatus().warmed, true);
+  assert.equal(workerB.written.length, 0);
+  const second = engine.suggest({ fingerprint: 'fp-rotate-2', lastUser: '哪个渠道', lastAssistant: '淘宝还是天猫？' });
+  assert.equal(workerB.written.length, 1);
+  assert.ok(workerB.written[0].includes('淘宝还是天猫'));
+  assert.ok(!workerB.written[0].includes('修一下 bug'));
+  workerB.emitStdout({ event: 'result', result: { response: '先看淘宝' } });
+  assert.equal(await second, '先看淘宝');
+  assert.deepEqual(workerB.signals, ['SIGTERM']);
   engine.stop();
   workerB.finishExit(0, 'SIGTERM');
 });
@@ -374,7 +385,6 @@ test('backend prompt instructions & per-turn payload enforce strict cross-sessio
   engine.syncState();
   const worker = spawned[0];
   worker.emitStdout({ event: 'init' });
-  worker.emitStdout({ event: 'result', result: { response: 'OK' } });
 
   const p = engine.suggest({
     fingerprint: 'fp-iso-1',
@@ -382,9 +392,10 @@ test('backend prompt instructions & per-turn payload enforce strict cross-sessio
     lastUser: '部署完成了吗？',
     lastAssistant: '是的，已经全部完成。'
   });
-  assert.equal(worker.written.length, 2);
-  const sent = JSON.parse(worker.written[1]);
+  assert.equal(worker.written.length, 1);
+  const sent = JSON.parse(worker.written[0]);
   assert.equal(sent.event, 'user');
+  assert.ok(sent.message.content.startsWith(PROMPT_SUGGEST_SYSTEM_INSTRUCTION));
   assert.ok(sent.message.content.includes('<independent_dialogue_snapshot request="1" session="conv-proj-b">'));
   assert.ok(sent.message.content.includes('用户：部署完成了吗？'));
   assert.ok(sent.message.content.includes('助手：是的，已经全部完成。'));
@@ -403,6 +414,7 @@ test('dropped, aborted, crashed, error, and timed-out requests never poison cach
     modules: { promptSuggestions: true }
   };
   const engine = createPromptSuggestionEngine({
+    maxTurnsPerWorker: 8,
     getConfig: () => cfg,
     resolveBin: () => '/usr/local/bin/agy',
     spawnImpl: (bin, args) => {
@@ -417,8 +429,7 @@ test('dropped, aborted, crashed, error, and timed-out requests never poison cach
 
   engine.syncState();
   const worker1 = spawned[0];
-  worker1.emitStdout({ event: 'init' });
-  // Still warming up (warmed === false), so requests queue up
+  // Awaiting init (warmed === false), so requests queue up
 
   // 1) Dropped from queue (same conversation superseded before drain) -> must NOT cache ''
   const pDropped = engine.suggest({
@@ -436,9 +447,9 @@ test('dropped, aborted, crashed, error, and timed-out requests never poison cach
   assert.equal(await pDropped, '');
   assert.equal(engine.getStatus().cacheSize, 0, 'dropped request must never populate cache');
 
-  // Finish warmup -> drains fp-latest
-  worker1.emitStdout({ event: 'result', result: { response: 'OK' } });
-  assert.equal(worker1.written.length, 2);
+  // Receive init -> drains fp-latest
+  worker1.emitStdout({ event: 'init' });
+  assert.equal(worker1.written.length, 1);
   worker1.emitStdout({ event: 'result', result: { response: '继续检查日志' } });
   assert.equal(await pSuperseding, '继续检查日志');
   assert.equal(engine.getStatus().cacheSize, 1);
@@ -450,7 +461,7 @@ test('dropped, aborted, crashed, error, and timed-out requests never poison cach
     lastUser: 'old turn',
     lastAssistant: 'old answer'
   });
-  assert.equal(worker1.written.length, 3, 'fp-dropped must be sent to worker on retry');
+  assert.equal(worker1.written.length, 2, 'fp-dropped must be sent to worker on retry');
   worker1.emitStdout({ event: 'result', result: { response: '运行单测验证' } });
   assert.equal(await pRetryDropped, '运行单测验证');
   assert.equal(engine.getStatus().cacheSize, 2);
@@ -462,7 +473,7 @@ test('dropped, aborted, crashed, error, and timed-out requests never poison cach
     lastUser: '谢谢',
     lastAssistant: '不客气，有问题随时找我。'
   });
-  assert.equal(worker1.written.length, 4);
+  assert.equal(worker1.written.length, 3);
   worker1.emitStdout({ event: 'result', result: { response: 'NONE' } });
   assert.equal(await pNone, '');
   assert.equal(engine.getStatus().cacheSize, 3, 'genuine NONE must be cached');
@@ -474,7 +485,7 @@ test('dropped, aborted, crashed, error, and timed-out requests never poison cach
     lastAssistant: '不客气，有问题随时找我。'
   });
   assert.equal(await pNoneCached, '');
-  assert.equal(worker1.written.length, 4, 'cached NONE must not invoke worker again');
+  assert.equal(worker1.written.length, 3, 'cached NONE must not invoke worker again');
 
   // 3) Error result from worker -> must NOT cache ''
   const pErr = engine.suggest({
@@ -483,7 +494,7 @@ test('dropped, aborted, crashed, error, and timed-out requests never poison cach
     lastUser: 'hi',
     lastAssistant: 'hello'
   });
-  assert.equal(worker1.written.length, 5);
+  assert.equal(worker1.written.length, 4);
   worker1.emitStdout({ event: 'result', is_error: true, result: { error: 'rate limited' } });
   assert.equal(await pErr, '');
   assert.equal(engine.getStatus().cacheSize, 3, 'error response must not poison cache');
@@ -495,7 +506,7 @@ test('dropped, aborted, crashed, error, and timed-out requests never poison cach
     lastUser: 'slow',
     lastAssistant: 'done'
   });
-  assert.equal(worker1.written.length, 6);
+  assert.equal(worker1.written.length, 5);
   assert.equal(await pTimeout, '');
   assert.equal(engine.getStatus().cacheSize, 3, 'timed-out request must not poison cache');
 
@@ -504,7 +515,6 @@ test('dropped, aborted, crashed, error, and timed-out requests never poison cach
   assert.equal(spawned.length, 2);
   const worker2 = spawned[1];
   worker2.emitStdout({ event: 'init' });
-  worker2.emitStdout({ event: 'result', result: { response: 'OK' } });
 
   // Retrying fp-timeout on replacement worker succeeds
   const pTimeoutRetry = engine.suggest({
@@ -513,7 +523,7 @@ test('dropped, aborted, crashed, error, and timed-out requests never poison cach
     lastUser: 'slow',
     lastAssistant: 'done'
   });
-  assert.equal(worker2.written.length, 2);
+  assert.equal(worker2.written.length, 1);
   worker2.emitStdout({ event: 'result', result: { response: '提交这次修复' } });
   assert.equal(await pTimeoutRetry, '提交这次修复');
   assert.equal(engine.getStatus().cacheSize, 4);
@@ -525,7 +535,7 @@ test('dropped, aborted, crashed, error, and timed-out requests never poison cach
     lastUser: 'crash test',
     lastAssistant: 'finished'
   });
-  assert.equal(worker2.written.length, 3);
+  assert.equal(worker2.written.length, 2);
   worker2.finishExit(1, null);
   assert.equal(await pCrash, '');
   assert.equal(engine.getStatus().cacheSize, 4, 'crashed turn must not poison cache');
@@ -536,6 +546,7 @@ test('dropped, aborted, crashed, error, and timed-out requests never poison cach
 test('multi-pane concurrent suggest() requests do not drop each other across distinct conversationIds (Issue #16)', async () => {
   const spawned = [];
   const engine = createPromptSuggestionEngine({
+    maxTurnsPerWorker: 8,
     getConfig: () => ({ enabled: true, modules: { promptSuggestions: true } }),
     resolveBin: () => '/usr/local/bin/agy',
     spawnImpl: (bin, args) => {
@@ -547,9 +558,8 @@ test('multi-pane concurrent suggest() requests do not drop each other across dis
 
   engine.syncState();
   const worker = spawned[0];
-  worker.emitStdout({ event: 'init' });
 
-  // While warming up, Pane A queues turn 1, Pane B queues turn 1, then Pane A updates to turn 2
+  // While awaiting init, Pane A queues turn 1, Pane B queues turn 1, then Pane A updates to turn 2
   const pA1 = engine.suggest({
     fingerprint: 'fp-a1',
     conversationId: 'conv-pane-a',
@@ -573,15 +583,15 @@ test('multi-pane concurrent suggest() requests do not drop each other across dis
   assert.equal(await pA1, '');
   assert.equal(engine.getStatus().cacheSize, 0);
 
-  // Warmup finishes -> drains B1 first, then A2
-  worker.emitStdout({ event: 'result', result: { response: 'OK' } });
-  assert.equal(worker.written.length, 2);
-  assert.ok(worker.written[1].includes('conv-pane-b'));
+  // Receive init -> drains B1 first, then A2
+  worker.emitStdout({ event: 'init' });
+  assert.equal(worker.written.length, 1);
+  assert.ok(worker.written[0].includes('conv-pane-b'));
   worker.emitStdout({ event: 'result', result: { response: '帮我运行项目B的测试' } });
   assert.equal(await pB1, '帮我运行项目B的测试');
 
-  assert.equal(worker.written.length, 3);
-  assert.ok(worker.written[2].includes('conv-pane-a'));
+  assert.equal(worker.written.length, 2);
+  assert.ok(worker.written[1].includes('conv-pane-a'));
   worker.emitStdout({ event: 'result', result: { response: '帮我提交项目A改动' } });
   assert.equal(await pA2, '帮我提交项目A改动');
 
@@ -1534,6 +1544,8 @@ test('frontend fast-reconcile avoids layout thrash on idle mutations/typing and 
   h.flushTimers();
   assert.equal(h.requests.length, 1);
   assert.equal(h.requests[0].lastAssistant, '最后一条助手回复');
+  assert.equal(h.requests[0].recentHistory.length, 8);
+  assert.equal(h.requests[0].initialGoal, '历史用户 0');
   assert.equal(oldNodeRectReads, 0, 'reverse scan must not touch getBoundingClientRect on historical nodes');
   assert.ok(tailRectReads > 0);
 
@@ -1612,6 +1624,7 @@ test('16-B backend: suggestWithMeta returns completed boolean accurately across 
 
   const spawned = [];
   const engine = createPromptSuggestionEngine({
+    maxTurnsPerWorker: 8,
     getConfig: () => ({ enabled: true, modules: { promptSuggestions: true } }),
     resolveBin: () => '/usr/local/bin/agy',
     spawnImpl: (bin, args) => {
@@ -1626,9 +1639,8 @@ test('16-B backend: suggestWithMeta returns completed boolean accurately across 
 
   engine.syncState();
   const worker = spawned[0];
-  worker.emitStdout({ event: 'init' });
 
-  // Superseded in queue before warmup finishes -> completed: false
+  // Superseded in queue before init -> completed: false
   const pDrop = engine.suggestWithMeta({
     fingerprint: 'fp-meta-drop',
     conversationId: 'conv-meta-1',
@@ -1643,8 +1655,8 @@ test('16-B backend: suggestWithMeta returns completed boolean accurately across 
   });
   assert.deepEqual(await pDrop, { completed: false, suggestion: '' });
 
-  // Finish warmup -> drains pKeep
-  worker.emitStdout({ event: 'result', result: { response: 'OK' } });
+  // Receive init -> drains pKeep
+  worker.emitStdout({ event: 'init' });
   worker.emitStdout({ event: 'result', result: { response: '继续检查日志' } });
   assert.deepEqual(await pKeep, { completed: true, suggestion: '继续检查日志' });
 
@@ -1715,8 +1727,8 @@ test('16-E backend: turn-limit rotation preserves queued requests for replacemen
   assert.ok(built.includes('</independent_dialogue_snapshot_escaped >'));
   assert.equal(
     (built.match(/<independent_dialogue_snapshot(?=\s|>)/gi) || []).length,
-    2,
-    'only outer wrapper open tag + instruction mention should remain unescaped'
+    1,
+    'only outer wrapper open tag should remain unescaped'
   );
 
   // Turn-limit rotation preserves queued request from Pane B and drains it on replacement worker B
@@ -1738,7 +1750,6 @@ test('16-E backend: turn-limit rotation preserves queued requests for replacemen
   engine.syncState();
   const workerA = spawned[0];
   workerA.emitStdout({ event: 'init' });
-  workerA.emitStdout({ event: 'result', result: { response: 'OK' } });
 
   // Pane A starts turn 1 on Worker A; Pane B queues up while Pane A is in-flight
   const pA = engine.suggestWithMeta({
@@ -1767,15 +1778,14 @@ test('16-E backend: turn-limit rotation preserves queued requests for replacemen
   await wait(10);
   assert.equal(bSettled, false, 'Pane B must stay queued across routine worker rotation');
 
-  // Worker A exits -> Worker B spawns, warms up, and drains Pane B automatically!
+  // Worker A exits -> Worker B spawns, initializes, and drains Pane B automatically!
   workerA.finishExit(0, 'SIGTERM');
   await wait(35);
   assert.equal(spawned.length, 2);
   const workerB = spawned[1];
   workerB.emitStdout({ event: 'init' });
-  workerB.emitStdout({ event: 'result', result: { response: 'OK' } });
-  assert.equal(workerB.written.length, 2, 'Worker B should drain preserved Pane B right after warmup');
-  assert.ok(workerB.written[1].includes('conv-pane-bravo'));
+  assert.equal(workerB.written.length, 1, 'Worker B should drain preserved Pane B right after init');
+  assert.ok(workerB.written[0].includes('conv-pane-bravo'));
   workerB.emitStdout({ event: 'result', result: { response: '验证B的测试' } });
   assert.deepEqual(await pB, { completed: true, suggestion: '验证B的测试' });
 
@@ -1886,7 +1896,7 @@ test('16-B frontend: completed=false or ok=false never locks currentFingerprint,
   h.flushTimers({ maxDelay: 1000 });
   assert.equal(h.requests.length, 1);
 
-  // Daemon reports incomplete (e.g. warmup/dropped/timeout)
+  // Daemon reports incomplete (e.g. first turn/dropped/timeout)
   h.window.__ag_on_prompt_suggestion(h.requests[0].reqId, {
     ok: true,
     completed: false,
@@ -2141,6 +2151,7 @@ test('worker fast-crash circuit breaker captures stderr and stops busy-looping a
 
     const res = await pendingReq;
     assert.deepEqual(res, { completed: false, suggestion: '' });
+    engine.syncState();
     await wait(120);
     assert.equal(spawned.length, 4, 'circuit breaker must stop respawning after 4 consecutive fast crashes');
     assert.ok(
@@ -2153,7 +2164,7 @@ test('worker fast-crash circuit breaker captures stderr and stops busy-looping a
   }
 });
 
-test('hardening: default model is gemini-4-hydrogen-low, --settings denies tools, and English 90-char cap applies', () => {
+test('hardening: default model is gemini-4-hydrogen-low, --settings denies tools, and English 140-char cap applies', () => {
   assert.equal(DEFAULT_PROMPT_SUGGESTION_MODEL, 'gemini-4-hydrogen-low');
   assert.equal(PROMPT_SUGGEST_AGY_SETTINGS.toolPermission, 'strict');
   assert.equal(PROMPT_SUGGEST_AGY_SETTINGS.allowNonWorkspaceAccess, false);
@@ -2164,8 +2175,14 @@ test('hardening: default model is gemini-4-hydrogen-low, --settings denies tools
   const longEn = 'Run the integration test suite and verify the staging deployment logs now';
   assert.ok(longEn.length > 60 && longEn.length <= 90);
   assert.equal(cleanPromptSuggestionText(longEn), longEn);
-  assert.equal(cleanPromptSuggestionText('a'.repeat(91)), '');
-  assert.equal(cleanPromptSuggestionText('中'.repeat(61)), '');
+  for (const value of ['a'.repeat(140), '中'.repeat(72)]) {
+    assert.equal(cleanPromptSuggestionText(JSON.stringify({ suggestion: value })), value);
+  }
+  for (const value of ['{"suggestion":null}', '{"suggestion":42}', '{broken}', 'null', '暂无', '{"suggestion":"NONE"}']) {
+    assert.equal(cleanPromptSuggestionText(value), '');
+  }
+  assert.equal(cleanPromptSuggestionText('a'.repeat(141)), '');
+  assert.equal(cleanPromptSuggestionText('中'.repeat(73)), '');
 });
 
 test('hardening: model-scoped cache re-queries after model switch, tool step aborts worker, and cleans conversation', async () => {
@@ -2177,6 +2194,7 @@ test('hardening: model-scoped cache re-queries after model switch, tool step abo
     modules: { promptSuggestions: true }
   };
   const engine = createPromptSuggestionEngine({
+    maxTurnsPerWorker: 8,
     getConfig: () => cfg,
     resolveBin: () => '/usr/local/bin/agy',
     spawnImpl: (bin, args) => {
@@ -2197,7 +2215,6 @@ test('hardening: model-scoped cache re-queries after model switch, tool step abo
 
   const cid1 = '11111111-2222-3333-4444-555555555555';
   w1.emitStdout({ event: 'init', conversation_id: cid1 });
-  w1.emitStdout({ event: 'result', result: { response: 'OK' } });
 
   // Model A caches genuine NONE
   const p1 = engine.suggestWithMeta({
@@ -2221,7 +2238,6 @@ test('hardening: model-scoped cache re-queries after model switch, tool step abo
   const w2 = spawned[1];
   const cid2 = '66666666-7777-8888-9999-aaaaaaaaaaaa';
   w2.emitStdout({ event: 'init', conversation_id: cid2 });
-  w2.emitStdout({ event: 'result', result: { response: 'OK' } });
 
   const p2 = engine.suggestWithMeta({
     fingerprint: 'fp-shared',
@@ -2230,7 +2246,7 @@ test('hardening: model-scoped cache re-queries after model switch, tool step abo
     lastUser: '推送到 GitHub',
     lastAssistant: '已推送完成。'
   });
-  assert.equal(w2.written.length, 2, 'new model must re-query worker instead of hitting old model cache');
+  assert.equal(w2.written.length, 1, 'new model must re-query worker instead of hitting old model cache');
   w2.emitStdout({ event: 'result', result: { response: '检查一下远端提交记录' } });
   assert.deepEqual(await p2, { completed: true, suggestion: '检查一下远端提交记录' });
 
@@ -2256,8 +2272,7 @@ test('hardening: model-scoped cache re-queries after model switch, tool step abo
   assert.equal(spawned.length, 3);
   const w3 = spawned[2];
   w3.emitStdout({ event: 'init' });
-  w3.emitStdout({ event: 'result', result: { response: 'OK' } });
-  assert.equal(w3.written.length, 2, 'queued request should survive tool-abort rotation');
+  assert.equal(w3.written.length, 1, 'queued request should survive tool-abort rotation');
   w3.emitStdout({ event: 'result', result: { response: '检查服务运行状态' } });
   assert.deepEqual(await pQueued, { completed: true, suggestion: '检查服务运行状态' });
 
@@ -2268,6 +2283,7 @@ test('hardening: model-scoped cache re-queries after model switch, tool step abo
 test('hardening: pane-slot scopeId supersedes stale queued conversations in same pane without dropping split pane', async () => {
   const spawned = [];
   const engine = createPromptSuggestionEngine({
+    maxTurnsPerWorker: 8,
     getConfig: () => ({ enabled: true, modules: { promptSuggestions: true } }),
     resolveBin: () => '/usr/local/bin/agy',
     spawnImpl: (bin, args) => {
@@ -2279,9 +2295,8 @@ test('hardening: pane-slot scopeId supersedes stale queued conversations in same
 
   engine.syncState();
   const w = spawned[0];
-  w.emitStdout({ event: 'init' });
 
-  // Same main:0 slot switches conv-A -> conv-B while warming up; split main:1 queues conv-S
+  // Same main:0 slot switches conv-A -> conv-B while awaiting init; split main:1 queues conv-S
   const pA = engine.suggestWithMeta({
     fingerprint: 'fp-a',
     conversationId: 'conv-A',
@@ -2305,15 +2320,15 @@ test('hardening: pane-slot scopeId supersedes stale queued conversations in same
   });
 
   assert.deepEqual(await pA, { completed: false, suggestion: '' }, 'older conversation in same main:0 slot must be superseded');
-  w.emitStdout({ event: 'result', result: { response: 'OK' } });
+  w.emitStdout({ event: 'init' });
 
-  assert.equal(w.written.length, 2);
-  assert.ok(w.written[1].includes('conv-S'));
+  assert.equal(w.written.length, 1);
+  assert.ok(w.written[0].includes('conv-S'));
   w.emitStdout({ event: 'result', result: { response: '继续检查分屏结果' } });
   assert.deepEqual(await pSplit, { completed: true, suggestion: '继续检查分屏结果' });
 
-  assert.equal(w.written.length, 3);
-  assert.ok(w.written[2].includes('conv-B'));
+  assert.equal(w.written.length, 2);
+  assert.ok(w.written[1].includes('conv-B'));
   w.emitStdout({ event: 'result', result: { response: '验证 B 会话改动' } });
   assert.deepEqual(await pB, { completed: true, suggestion: '验证 B 会话改动' });
 
@@ -2321,7 +2336,7 @@ test('hardening: pane-slot scopeId supersedes stale queued conversations in same
   w.finishExit(0, 'SIGTERM');
 });
 
-test('hardening: warmup transient network error retries once and Windows retirement uses stdin.end + tree kill escalation', async () => {
+test('hardening: first turn transient network error retries once and Windows retirement uses stdin.end + tree kill escalation', async () => {
   const spawned = [];
   const treeKills = [];
   const engine = createPromptSuggestionEngine({
@@ -2360,10 +2375,9 @@ test('hardening: warmup transient network error retries once and Windows retirem
   w1.finishExit(0, null);
 
   await wait(45);
-  assert.equal(spawned.length, 2, 'transient warmup EOF should auto-retry once');
+  assert.equal(spawned.length, 2, 'transient first turn EOF should auto-retry once');
   const w2 = spawned[1];
   w2.emitStdout({ event: 'init' });
-  w2.emitStdout({ event: 'result', result: { status: 'SUCCESS', response: 'OK' } });
   w2.emitStdout({ event: 'result', result: { status: 'SUCCESS', response: '运行校验脚本' } });
   assert.deepEqual(await pReq, { completed: true, suggestion: '运行校验脚本' });
 
@@ -2378,7 +2392,7 @@ test('hardening: warmup transient network error retries once and Windows retirem
 
 test('hardening frontend: head+tail truncation, code-block preview exclusion, paneSlot payload, and Tab failure rollback', () => {
   const h = createPromptSuggestionsHarness();
-  const longAssistant = 'HEAD_PART_' + '前'.repeat(500) + 'MIDDLE_SKIP_' + '中'.repeat(500) + '尾'.repeat(1100) + '_TAIL_END';
+  const longAssistant = 'HEAD_PART_' + '前'.repeat(1100) + 'MIDDLE_SKIP_' + '中'.repeat(500) + '尾'.repeat(2300) + '_TAIL_END';
   const pane = h.makePane({
     cascadeId: 'conv-hard-fe',
     userText: '总结这次改动',
@@ -2407,14 +2421,15 @@ test('hardening frontend: head+tail truncation, code-block preview exclusion, pa
   assert.equal(h.requests.length, 1);
   const req = h.requests[0];
   assert.equal(req.paneSlot, 'main:0');
-  assert.ok(req.lastAssistant.startsWith('HEAD_PART_'), 'must preserve leading 400 chars');
+  assert.ok(req.lastAssistant.startsWith('HEAD_PART_'), 'must preserve leading 1000 chars');
   assert.ok(req.lastAssistant.includes('\n...\n'), 'must join head and tail with ellipsis');
-  assert.ok(req.lastAssistant.endsWith('_TAIL_END'), 'must preserve trailing 1000 chars');
+  assert.ok(req.lastAssistant.endsWith('_TAIL_END'), 'must preserve trailing 2150 chars');
   assert.ok(!req.lastAssistant.includes('fake preview markdown'), 'must exclude markdown-code-block-preview');
 
   // Deliver suggestion, then simulate Lexical failing to accept text (editor stays empty) -> ghost text must restore!
   h.window.__ag_on_prompt_suggestion(req.reqId, { ok: true, completed: true, suggestion: '运行回归测试验证' });
   assert.equal(h.getVisibleOverlayText(pane.host), '运行回归测试验证');
+  assert.equal(pane.host.querySelector('.ag-prompt-ghost-text').title, '运行回归测试验证');
 
   pane.editor.focus();
   const tabEv = h.document.dispatchEvent('keydown', { key: 'Tab' });
@@ -2493,7 +2508,7 @@ test('backend: extractConversationContextFromDb parses multi-turn history, ignor
       null
     );
 
-    // 1) Multi-turn DB (>4 turns) without compaction: extracts initialGoal + last 3 history turns + latest turn, ignores thinking/tool-only steps
+    // 1) Multi-turn DB (5 turns) without compaction: extracts last 4 history turns + latest turn, ignores thinking/tool-only steps
     const cidMulti = '11111111-1111-4111-8111-111111111111';
     createTempConversationDb(tmpDir, cidMulti, [
       { idx: 0, step_type: 14, status: 3, step_payload: makeUserStepPayload('初始总目标：重构登录模块并补齐单测') },
@@ -2513,15 +2528,15 @@ test('backend: extractConversationContextFromDb parses multi-turn history, ignor
     assert.ok(multiCtx);
     assert.equal(multiCtx.justCompacted, false);
     assert.equal(multiCtx.hasPendingUserTurn, false);
-    assert.equal(multiCtx.initialGoal, '初始总目标：重构登录模块并补齐单测');
-    assert.equal(multiCtx.recentHistory.length, 3);
-    assert.equal(multiCtx.recentHistory[0].user, '第二轮：抽取 token 校验');
-    assert.equal(multiCtx.recentHistory[2].assistant, '第四轮异常分支完成');
+    assert.equal(multiCtx.initialGoal, '');
+    assert.equal(multiCtx.recentHistory.length, 4);
+    assert.equal(multiCtx.recentHistory[1].user, '第二轮：抽取 token 校验');
+    assert.equal(multiCtx.recentHistory[3].assistant, '第四轮异常分支完成');
     assert.equal(multiCtx.lastUser, '继续');
     assert.equal(multiCtx.lastAssistant, '第五轮已修复刷新竞态');
 
     const builtMulti = buildPromptSuggestionPrompt({ conversationId: cidMulti, turnSeq: 1, ...multiCtx });
-    assert.ok(builtMulti.includes('【对话初始目标】'));
+    assert.ok(!builtMulti.includes('【对话初始目标】'));
     assert.ok(builtMulti.includes('初始总目标：重构登录模块并补齐单测'));
     assert.ok(builtMulti.includes('【最近历史轮次】'));
     assert.ok(!builtMulti.includes('INTERNAL_THOUGHT_DO_NOT_LEAK'));
@@ -2554,7 +2569,7 @@ test('backend: extractConversationContextFromDb parses multi-turn history, ignor
     const cpCtx = extractConversationContextFromDb(cidCompact, tmpDir, { DatabaseSyncImpl: DatabaseSync });
     assert.ok(cpCtx);
     assert.equal(cpCtx.justCompacted, true);
-    assert.ok(cpCtx.compactionSummary.length <= 1800);
+    assert.ok(cpCtx.compactionSummary.length <= 3400);
     assert.ok(cpCtx.compactionSummary.includes('## 1. Task Overview'));
     assert.ok(cpCtx.compactionSummary.includes('## 6. Next Steps'));
     assert.ok(cpCtx.compactionSummary.includes('编写对账回归测试'));
@@ -2572,6 +2587,7 @@ test('backend: suggestWithMeta uses DB-backed stable cache across DOM fingerprin
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-ps-engine-'));
   const spawned = [];
   const engine = createPromptSuggestionEngine({
+    maxTurnsPerWorker: 8,
     getConfig: () => ({ enabled: true, modules: { promptSuggestions: true } }),
     getDatabaseSync: () => DatabaseSync,
     resolveBin: () => '/usr/local/bin/agy',
@@ -2592,7 +2608,6 @@ test('backend: suggestWithMeta uses DB-backed stable cache across DOM fingerprin
     engine.syncState();
     const w = spawned[0];
     w.emitStdout({ event: 'init' });
-    w.emitStdout({ event: 'result', result: { response: 'OK' } });
 
     // 1) Initial request uses DB context and caches under stable DB revision
     const p1 = engine.suggestWithMeta({
@@ -2602,8 +2617,8 @@ test('backend: suggestWithMeta uses DB-backed stable cache across DOM fingerprin
       lastUser: '修复预测上下文偏离',
       lastAssistant: '已实现 SQLite 上下文读取。'
     });
-    assert.equal(w.written.length, 2);
-    assert.ok(w.written[1].includes('已实现 SQLite 上下文读取'));
+    assert.equal(w.written.length, 1);
+    assert.ok(w.written[0].includes('已实现 SQLite 上下文读取'));
     w.emitStdout({ event: 'result', result: { response: '跑一下回归测试' } });
     assert.deepEqual(await p1, { completed: true, suggestion: '跑一下回归测试' });
 
@@ -2616,7 +2631,7 @@ test('backend: suggestWithMeta uses DB-backed stable cache across DOM fingerprin
       lastAssistant: ''
     });
     assert.deepEqual(p2, { completed: true, suggestion: '跑一下回归测试' });
-    assert.equal(w.written.length, 2, 'stable DB cache must avoid redundant LLM calls');
+    assert.equal(w.written.length, 1, 'stable DB cache must avoid redundant LLM calls');
 
     // 3) force: true bypasses DB cache and updates cache with fresh output
     const pForce = engine.suggestWithMeta({
@@ -2626,7 +2641,7 @@ test('backend: suggestWithMeta uses DB-backed stable cache across DOM fingerprin
       force: true,
       manual: true
     });
-    assert.equal(w.written.length, 3, 'force: true must bypass cache and query worker');
+    assert.equal(w.written.length, 2, 'force: true must bypass cache and query worker');
     w.emitStdout({ event: 'result', result: { response: '部署到本机客户端验证' } });
     assert.deepEqual(await pForce, { completed: true, suggestion: '部署到本机客户端验证' });
 
@@ -2652,9 +2667,9 @@ test('backend: suggestWithMeta uses DB-backed stable cache across DOM fingerprin
       lastUser: '第二轮新问题',
       lastAssistant: '第二轮刚渲染的新答复'
     });
-    assert.equal(w.written.length, 4);
-    assert.ok(w.written[3].includes('第一轮答复'), 'must keep DB prior history');
-    assert.ok(w.written[3].includes('第二轮刚渲染的新答复'), 'must use fresh DOM assistant text when DB lags');
+    assert.equal(w.written.length, 3);
+    assert.ok(w.written[2].includes('第一轮答复'), 'must keep DB prior history');
+    assert.ok(w.written[2].includes('第二轮刚渲染的新答复'), 'must use fresh DOM assistant text when DB lags');
     w.emitStdout({ event: 'result', result: { response: '继续第三轮验证' } });
     assert.deepEqual(await pLag, { completed: true, suggestion: '继续第三轮验证' });
 
@@ -2936,7 +2951,6 @@ test('backend: extractConversationContextFromDb detects running background tool 
     engine.syncState();
     const w = spawned[0];
     w.emitStdout({ event: 'init' });
-    w.emitStdout({ event: 'result', result: { response: 'OK' } });
     const baseWrites = w.written.length;
 
     // Auto request must be skipped without invoking model worker
@@ -2971,4 +2985,139 @@ test('backend: extractConversationContextFromDb detects running background tool 
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('assistant selection ignores progress and keeps an adjacent substantive reply before a short closing', () => {
+  const body = '核对结果'.repeat(40);
+  assert.equal(selectSubstantiveAssistantReply(['终稿']), '终稿');
+  assert.equal(selectSubstantiveAssistantReply(['正在等盲测', '正在跑实测', '盲测通过了']), '盲测通过了');
+  assert.equal(selectSubstantiveAssistantReply(['任务已下发', body, '选哪个？']), body + '\n\n选哪个？');
+  assert.equal(selectSubstantiveAssistantReply([body, '甲'.repeat(120)]), '甲'.repeat(120));
+});
+
+test('compact numbered and Markdown headings preserve nested items and skip global constraints', () => {
+  const raw = [
+    '<summary>', '1. **Task Overview**', '核对订单', '   1. **规则**: 保留这一行',
+    '### Key Findings', '缺少退款流水', '6. **Next Steps**: 核对退款',
+    '7. **Commitments & Constraints**', '重复全局规则', '</summary>'
+  ].join('\n');
+  const summary = summarizeCompactionCheckpoint(raw);
+  assert.match(summary, /核对订单\n   1\. \*\*规则\*\*: 保留这一行/);
+  assert.match(summary, /缺少退款流水/);
+  assert.match(summary, /核对退款/);
+  assert.doesNotMatch(summary, /summary|Commitments|重复全局规则/);
+  assert.match(summarizeCompactionCheckpoint('## 约束\n不可取消'), /不可取消/);
+  const large = raw.replace('缺少退款流水', '记录'.repeat(3000));
+  assert.match(summarizeCompactionCheckpoint(large), /核对退款/);
+});
+
+test('DB reads workspace metadata, budgets eight turns and detects equal-length edits', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-ps-history-'));
+  const cid = 'history-12345678';
+  const read = () => extractConversationContextFromDb(cid, dir, { DatabaseSyncImpl: DatabaseSync });
+  const rows = [];
+  for (let i = 0; i < 11; i++) {
+    rows.push(
+      { idx: i * 3, step_type: 14, status: 3, step_payload: makeUserStepPayload('题'.repeat(1600) + i) },
+      { idx: i * 3 + 1, step_type: 15, status: 3, step_payload: makeModelStepPayload({ response: '正在跑实测' }) },
+      { idx: i * 3 + 2, step_type: 15, status: 3, step_payload: makeModelStepPayload({ response: '答'.repeat(3300) + i }) }
+    );
+  }
+  const db = new DatabaseSync(createTempConversationDb(dir, cid, rows));
+  try {
+    assert.equal(read().projectName, '');
+    db.exec('CREATE TABLE trajectory_metadata_blob (data BLOB)');
+    const fallback = encodeLenField(1, 'workspace file:///tmp/' + encodeURIComponent('淘宝真机采集') + '/ file:///tmp/other');
+    db.prepare('INSERT INTO trajectory_metadata_blob VALUES (?)').run(fallback);
+    assert.equal(read().projectName, '淘宝真机采集');
+    db.prepare('UPDATE trajectory_metadata_blob SET data = ?').run(Buffer.concat([
+      fallback, encodeLenField(7, 'file:///tmp/' + encodeURIComponent('电商运营'))
+    ]));
+    const ctx = read();
+    assert.equal(ctx.projectName, '电商运营');
+    assert.match(buildPromptSuggestionPrompt(ctx), /【所属项目】\n电商运营/);
+    assert.equal(ctx.initialGoal.length, 480);
+    assert.equal(ctx.recentHistory.length, 8);
+    assert.equal(ctx.recentHistory[4].user.length, 320);
+    assert.equal(ctx.recentHistory[4].assistant.length, 445);
+    assert.equal(ctx.recentHistory[5].user.length, 500);
+    assert.equal(ctx.recentHistory[5].assistant.length, 885);
+    assert.equal(ctx.lastUser.length, 1455);
+    assert.equal(ctx.lastAssistant.length, 3155);
+    assert.ok(ctx.lastAssistant.startsWith('答'));
+    assert.equal(read().dbRevision, ctx.dbRevision);
+    db.prepare('UPDATE steps SET step_payload = ? WHERE idx = 32').run(makeModelStepPayload({ response: '答'.repeat(3300) + '11' }));
+    assert.notEqual(read().dbRevision, ctx.dbRevision);
+  } finally {
+    db.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('invalid model result after init overrides streamed DONE and pauses queued requests', async () => {
+  const child = createMockChild();
+  const engine = createPromptSuggestionEngine({
+    getConfig: () => ({ enabled: true, modules: { promptSuggestions: true } }),
+    resolveBin: () => '/mock/agy',
+    spawnImpl: () => child
+  });
+  const one = engine.suggestWithMeta({ conversationId: 'one', lastAssistant: '选哪项？' });
+  child.emitStdout({ event: 'init' });
+  const two = engine.suggestWithMeta({ conversationId: 'two', lastAssistant: '选哪项？' });
+  child.emitStdout({ event: 'step_update', step_update: { step_type: 'agent_response', state: 'DONE', text_delta: '第一项' } });
+  child.emitStdout({ event: 'result', result: { status: 'ERROR', error: 'unknown model' } });
+  for (const result of await Promise.all([one, two])) {
+    assert.equal(result.modelInvalid, true);
+    assert.equal(result.completed, false);
+  }
+  child.finishExit();
+  assert.equal(engine.getStatus().modelInvalid, true);
+  engine.stop();
+});
+
+test('first-turn disconnect retries the same snapshot just once across init events', async () => {
+  const spawned = [];
+  const engine = createPromptSuggestionEngine({
+    getConfig: () => ({ enabled: true, modules: { promptSuggestions: true } }),
+    resolveBin: () => '/mock/agy',
+    spawnImpl: () => {
+      const child = createMockChild();
+      spawned.push(child);
+      return child;
+    },
+    transientStartupRetryDelayMs: 5
+  });
+  const request = engine.suggestWithMeta({ lastAssistant: '退款流水对上了吗？' });
+  spawned[0].emitStdout({ event: 'init' });
+  spawned[0].stderr.emit('data', 'unexpected EOF');
+  spawned[0].finishExit(1);
+  await wait(30);
+  assert.equal(spawned.length, 2);
+  const replacement = spawned[1];
+  replacement.emitStdout({ event: 'init' });
+  assert.equal(replacement.written.length, 1);
+  assert.deepEqual(replacement.written, spawned[0].written);
+  replacement.emitStdout({ event: 'result', result: { status: 'ERROR', error: 'unexpected EOF' } });
+  assert.deepEqual(await request, { completed: false, suggestion: '' });
+  assert.equal(engine.getStatus().cacheSize, 0);
+  engine.stop();
+  replacement.finishExit();
+});
+
+test('DOM fallback keeps the body and short closing without the progress message', () => {
+  const h = createPromptSuggestionsHarness();
+  const pane = h.makePane({ cascadeId: 'conv-dom-body', userText: '核对账单', assistantText: '正在跑实测' });
+  const body = '订单流水已核对。'.repeat(25);
+  pane.view.removeChild(pane.composer);
+  for (const text of [body, '要看明细吗？']) {
+    const part = h.document.createElement('DIV');
+    part.setAttribute('data-markdown-root', '');
+    part.textContent = text;
+    pane.view.appendChild(part);
+  }
+  pane.view.appendChild(pane.composer);
+  h.body.appendChild(pane.view);
+  h.flushTimers({ maxDelay: 1000 });
+  assert.equal(h.requests[0].lastAssistant, body + '\n\n要看明细吗？');
+  for (const fn of h.window.__ag_cleanup_fns) fn();
 });

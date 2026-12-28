@@ -1273,15 +1273,16 @@ export function createCdpManager({
               const paneSlot = /^[a-z]+:\d+$/.test(paneSlotRaw) ? paneSlotRaw : '';
               const targetKey = target && target.id ? `target:${target.id}` : 'target:default';
               const scopeId = paneSlot ? `${targetKey}|${paneSlot}` : conversationId || targetKey;
-              const lastUser = sliceTailUtf16(req?.lastUser, 600);
-              const lastAssistant = sliceTailUtf16(req?.lastAssistant, 1420);
-              const initialGoal = sliceTailUtf16(req?.initialGoal, 360);
-              const rawHistory = Array.isArray(req?.recentHistory) ? req.recentHistory.slice(-3) : [];
+              const lastUser = sliceTailUtf16(req?.lastUser, 1500);
+              const lastAssistant = sliceTailUtf16(req?.lastAssistant, 3200);
+              const initialGoal = sliceTailUtf16(req?.initialGoal, 480);
+              const rawHistory = Array.isArray(req?.recentHistory) ? req.recentHistory.slice(-8) : [];
               const recentHistory = rawHistory
-                .map((item) => {
+                .map((item, i) => {
+                  const near = rawHistory.length - i <= 3;
                   if (!item || typeof item !== 'object') return null;
-                  const u = sliceTailUtf16(item.user, 280);
-                  const a = sliceTailUtf16(item.assistant, 420);
+                  const u = sliceTailUtf16(item.user, near ? 500 : 320);
+                  const a = sliceTailUtf16(item.assistant, near ? 900 : 450);
                   return u || a ? { user: u, assistant: a } : null;
                 })
                 .filter(Boolean);

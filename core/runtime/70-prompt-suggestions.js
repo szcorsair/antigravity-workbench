@@ -42,9 +42,9 @@
       const COMPACT_CMD_RE = /^\/compact(?:\s|$)/i;
       const MAX_DISMISSED_CACHE = 64;
       const MAX_SCOPE_SUGGESTION_CACHE = 32;
-      const ASSISTANT_MAX_CHARS = 1400;
-      const ASSISTANT_HEAD_CHARS = 400;
-      const ASSISTANT_TAIL_CHARS = 1000;
+      const ASSISTANT_MAX_CHARS = 3200;
+      const ASSISTANT_HEAD_CHARS = 1000;
+      const ASSISTANT_TAIL_CHARS = 2150;
       const INFLIGHT_TIMEOUT_MS = 90000;
       const RETRY_BACKOFF_MS = 2500;
       const MANUAL_FEEDBACK_MS = 2600;
@@ -988,6 +988,15 @@
         return Boolean(pane.cascadeId && !hasVisibleHomeGreeting() && fp === buildManualFallbackFingerprint(pane));
       }
 
+      // 与 daemon 的同名函数保持一致，注入脚本不能导入 Node 模块。
+      function selectSubstantiveAssistantReply(parts) {
+        const last = parts.at(-1) ?? '';
+        const prev = parts.at(-2);
+        return prev && last.length < 120 && (prev.length >= 160 || prev.length > last.length * 1.5)
+          ? `${prev}\n\n${last}`
+          : last;
+      }
+
       // Extract lightweight DOM multi-turn fallback context WITHOUT calling getBoundingClientRect()
       function extractDomFallbackContext(pane, lastUserEl, lastAssistantEl) {
         const empty = { initialGoal: '', recentHistory: [] };
@@ -1051,19 +1060,19 @@
         }
 
         const completed = turns.filter((t) => t.assistantParts.length > 0);
-        if (completed.length <= 1) return empty;
-
-        const filtered = completed.filter(
-          (t) => !(lastAssistantEl && t.assistantEl === lastAssistantEl) && !(lastUserEl && t.userEl === lastUserEl && t.assistantParts.length > 0)
-        );
-        const historySource = filtered.length < completed.length ? filtered : completed.slice(0, -1);
-        const recentHistory = historySource.slice(-3).map((t) => ({
-          user: t.user.slice(-260),
-          assistant: truncateHeadTailText(t.assistantParts.join('\n\n'), 380, 120, 260)
-        }));
-        const initialGoal =
-          completed.length > 4 && completed[0].user ? completed[0].user.slice(0, 320) : '';
-        return { initialGoal, recentHistory };
+        const latest = completed.find((t) => t.assistantEl === lastAssistantEl || (lastUserEl && t.userEl === lastUserEl));
+        const history = latest ? completed.slice(0, completed.indexOf(latest)) : completed.slice(0, -1);
+        const recentHistory = history.slice(-8).map((t, i, window) => {
+          const near = window.length - i <= 3;
+          const reply = selectSubstantiveAssistantReply(t.assistantParts);
+          return {
+            user: t.user.slice(near ? -500 : -320),
+            assistant: near ? truncateHeadTailText(reply, 900, 300, 580) : truncateHeadTailText(reply, 450, 150, 290)
+          };
+        });
+        const initialGoal = completed.length > 9 ? completed[0].user.slice(0, 480) : '';
+        const lastAssistant = latest ? truncateAssistantText(selectSubstantiveAssistantReply(latest.assistantParts)) : '';
+        return { initialGoal, recentHistory, lastAssistant };
       }
 
       function extractLatestTurn(pane) {
@@ -1132,13 +1141,13 @@
         }
 
         const lastUser = lastUserEl ? getNodeText(lastUserEl) : '';
-        const fingerprint = `${hashText(pane.scopeKey)}_${hashText(lastUser.slice(-200) + '||' + lastAssistant.slice(-300) + compactSig)}`;
+        const fingerprint = `${hashText(pane.scopeKey)}_${hashText(lastUser + '||' + lastAssistant + compactSig)}`;
         return {
           fingerprint,
           conversationId: pane.conversationId,
           paneSlot: pane.paneSlot || `${pane.kind || 'main'}:0`,
           scopeKey: pane.scopeKey,
-          lastUser: lastUser.slice(-600),
+          lastUser: truncateHeadTailText(lastUser, 1500, 500, 950),
           lastAssistant: truncateAssistantText(lastAssistant),
           justCompacted,
           lastUserEl,
@@ -1350,7 +1359,7 @@
               conversationId: turn.conversationId,
               paneSlot: turn.paneSlot || pane.paneSlot || `${pane.kind || 'main'}:0`,
               lastUser: turn.lastUser,
-              lastAssistant: turn.lastAssistant,
+              lastAssistant: domCtx.lastAssistant || turn.lastAssistant,
               initialGoal: domCtx.initialGoal,
               recentHistory: domCtx.recentHistory,
               justCompacted: Boolean(turn.justCompacted),
@@ -1605,6 +1614,15 @@
 
             const textEl = document.createElement('div');
             textEl.className = 'ag-prompt-ghost-text';
+            // 外层浮层禁用指针事件，灰字单独接收悬停并把点击焦点交还输入框。
+            textEl.style.pointerEvents = 'auto';
+            textEl.style.cursor = 'text';
+            textEl.addEventListener('mousedown', (ev) => {
+              if (ev.button !== 0) return;
+              ev.preventDefault();
+              const liveEditor = host.querySelector('[data-lexical-editor="true"]') || editor;
+              liveEditor.focus();
+            });
 
             const kbd = document.createElement('kbd');
             kbd.className = 'ag-prompt-ghost-kbd';
@@ -1639,6 +1657,7 @@
           const textEl = overlay.querySelector('.ag-prompt-ghost-text');
           if (textEl && textEl.textContent !== activeText) {
             textEl.textContent = activeText;
+            textEl.title = activeText;
           }
 
           overlay.hidden = false;
