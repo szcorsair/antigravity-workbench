@@ -36,7 +36,16 @@ function createMockReduxStore(initialConversationState = {}) {
     },
     dispatch(action) {
       dispatched.push(action);
-      if (action && action.type === 'conversation/setConversationScrollPosition') {
+      if (action && action.type === 'conversation/setCascadeId') {
+        const cid = action.payload && action.payload.cascadeId;
+        state = {
+          ...state,
+          conversation: {
+            ...state.conversation,
+            convoState: cid ? { type: 'active', cascadeId: cid } : { type: 'idle' }
+          }
+        };
+      } else if (action && action.type === 'conversation/setConversationScrollPosition') {
         const p = action.payload || {};
         const cid = p.cascadeId;
         const conv = state.conversation;
@@ -77,6 +86,70 @@ function createMockReduxStore(initialConversationState = {}) {
   return store;
 }
 
+function createMockConversationDom({ cascadeId = 'conv-1', scrollTop = 0, scrollHeight = 2000, clientHeight = 900 } = {}) {
+  const viewportCalls = [];
+  const convView = {
+    cascadeId,
+    getAttribute(name) {
+      if (name === 'data-testid') return 'conversation-view';
+      if (name === 'data-cascade-id') return this.cascadeId;
+      return null;
+    },
+    closest(sel) {
+      if (sel === '[data-testid="conversation-view"]' || sel === '[data-cascade-id]') return convView;
+      return null;
+    },
+    querySelector(sel) {
+      if (sel === '[data-testid="autoscroll-viewport"]') return viewport;
+      return null;
+    }
+  };
+
+  const viewport = {
+    scrollTop,
+    scrollHeight,
+    clientHeight,
+    offsetWidth: 800,
+    clientWidth: 800,
+    viewportCalls,
+    getAttribute(name) {
+      if (name === 'data-testid') return 'autoscroll-viewport';
+      return null;
+    },
+    closest(sel) {
+      if (sel === '[data-testid="autoscroll-viewport"]') return viewport;
+      if (sel === '[data-testid="conversation-view"]' || sel === '[data-cascade-id]') return convView;
+      return null;
+    },
+    scrollTo(opts) {
+      viewportCalls.push(opts);
+      this.scrollTop = opts.top;
+    }
+  };
+
+  const inputBox = {
+    tagName: 'TEXTAREA',
+    isContentEditable: false,
+    getAttribute: () => null,
+    closest(sel) {
+      if (sel === '[data-testid="agent-input-box"]') return inputBox;
+      if (sel === '[data-testid="conversation-view"]' || sel === '[data-cascade-id]') return convView;
+      return null;
+    }
+  };
+
+  const customScrollbarThumb = {
+    tagName: 'DIV',
+    getAttribute: () => null,
+    closest(sel) {
+      if (sel === '[data-testid="conversation-view"]' || sel === '[data-cascade-id]') return convView;
+      return null;
+    }
+  };
+
+  return { convView, viewport, inputBox, customScrollbarThumb, viewportCalls };
+}
+
 function runGuardsBundle({ store, viewport = null, deadlockHealer = true, enabled = true } = {}) {
   const head = fs.readFileSync(path.join(ROOT_DIR, 'core/runtime/00-head.js'), 'utf8');
   const guards = fs.readFileSync(path.join(ROOT_DIR, 'core/runtime/10-guards.js'), 'utf8');
@@ -112,10 +185,22 @@ function runGuardsBundle({ store, viewport = null, deadlockHealer = true, enable
     querySelectorAll: () => [],
     querySelector: (sel) => (sel === '[data-testid="autoscroll-viewport"]' ? viewport : null),
     addEventListener(type, fn) {
-      docListeners.set(type, fn);
+      if (!docListeners.has(type)) docListeners.set(type, new Set());
+      docListeners.get(type).add(fn);
     },
     removeEventListener(type, fn) {
-      if (docListeners.get(type) === fn) docListeners.delete(type);
+      const set = docListeners.get(type);
+      if (set) {
+        set.delete(fn);
+        if (set.size === 0) docListeners.delete(type);
+      }
+    },
+    emit(type, event) {
+      const set = docListeners.get(type);
+      if (!set) return;
+      for (const fn of [...set]) {
+        fn(event);
+      }
     }
   };
 
@@ -165,10 +250,7 @@ function runGuardsBundle({ store, viewport = null, deadlockHealer = true, enable
   });
 
   vm.runInContext(fullCode, ctx);
-  return { win, doc, reInject: (nextBoot) => {
-    ctx.__TEST_BOOT__ = nextBoot;
-    vm.runInContext(fullCode, ctx);
-  }};
+  return { win, doc };
 }
 
 // Simulates official Antigravity ConversationView `storedScrollPosition` computation:
@@ -183,16 +265,12 @@ function officialComputeStoredScrollPosition(scrollPositions, cascadeId, firstSt
 }
 
 test('Heals pre-existing corrupted scrollPositions on mount and rescues pinned-top active viewport once', () => {
-  const viewportCalls = [];
-  const viewport = {
+  const { viewport, viewportCalls } = createMockConversationDom({
+    cascadeId: 'conv-pinned-top',
     scrollTop: 0,
     scrollHeight: 1600,
-    clientHeight: 900,
-    scrollTo(opts) {
-      viewportCalls.push(opts);
-      this.scrollTop = opts.top;
-    }
-  };
+    clientHeight: 900
+  });
 
   const store = createMockReduxStore({
     convoState: { type: 'active', cascadeId: 'conv-pinned-top' },
@@ -228,48 +306,203 @@ test('Heals pre-existing corrupted scrollPositions on mount and rescues pinned-t
 
   const { win } = runGuardsBundle({ store, viewport });
 
-  // Active conversation pinned at top due to corrupted scrollTop=0 entry is rescued once
   assert.equal(viewportCalls.length, 1);
   assert.equal(viewportCalls[0].top, 1600);
   assert.equal(viewport.scrollTop, 1600);
 
   const sp = store.getState().conversation.scrollPositions;
-  assert.equal(
-    officialComputeStoredScrollPosition(sp, 'conv-pinned-top', 0, 160),
-    undefined,
-    'Official ConversationView must compute storedScrollPosition === undefined so initialAutoScroll stays true'
-  );
-  assert.equal(
-    officialComputeStoredScrollPosition(sp, 'conv-mid-stream', 438, 650),
-    undefined,
-    'Paginated conversation with grown step count must also start in auto-scroll bottom mode'
-  );
+  assert.equal(officialComputeStoredScrollPosition(sp, 'conv-pinned-top', 0, 160), undefined);
+  assert.equal(officialComputeStoredScrollPosition(sp, 'conv-mid-stream', 438, 650), undefined);
 
-  // Deleting/notFound conversations must not be endlessly re-dispatched
   const beforeCount = store.dispatched.length;
   store.dispatch({ type: 'other/unrelatedTick' });
   store.dispatch({ type: 'other/unrelatedTick' });
   assert.equal(store.dispatched.length, beforeCount + 2, 'Unrelated Redux actions must incur zero extra dispatches');
 
-  // New unmount write from official client is immediately healed without recursion
+  // Unmount without user midway scroll-up heals immediately so return switch lands on latest message
   store.dispatch({
     type: 'conversation/setConversationScrollPosition',
     payload: {
-      cascadeId: 'conv-newly-switched-away',
+      cascadeId: 'conv-running-at-bottom',
       scrollTop: 0,
       firstStepIndex: 0,
       wasFollowingBottomAtIdle: false,
       totalStepsLength: 52
     }
   });
-  const afterSp = store.getState().conversation.scrollPositions;
   assert.equal(
-    officialComputeStoredScrollPosition(afterSp, 'conv-newly-switched-away', 0, 88),
-    undefined,
-    'Newly saved unmount scroll entry must heal immediately so switching back lands on latest message'
+    officialComputeStoredScrollPosition(store.getState().conversation.scrollPositions, 'conv-running-at-bottom', 0, 88),
+    undefined
   );
 
-  // Cleanup on disable unsubscribes cleanly
+  win.__ag_cleanup_fns.forEach((fn) => fn());
+  assert.equal(store.listeners.size, 0);
+});
+
+test('Preserves genuine midway reading position across switches and resumes bottom-follow once user returns to bottom or submits', () => {
+  const { convView, viewport, inputBox, customScrollbarThumb } = createMockConversationDom({
+    cascadeId: 'conv-long-read',
+    scrollTop: 3100,
+    scrollHeight: 4000,
+    clientHeight: 900
+  });
+
+  const store = createMockReduxStore({
+    convoState: { type: 'active', cascadeId: 'conv-long-read' },
+    scrollPositions: {}
+  });
+
+  const { win, doc } = runGuardsBundle({ store, viewport });
+
+  // 1. User wheels up to read halfway (scrollTop = 1350, distFromBottom = 1750 > 120)
+  doc.emit('wheel', { target: viewport, deltaY: -400 });
+  viewport.scrollTop = 1350;
+  doc.emit('scroll', { target: viewport });
+
+  // Switch away from conv-long-read -> official unmount saves scrollTop = 1350
+  store.dispatch({
+    type: 'conversation/setConversationScrollPosition',
+    payload: {
+      cascadeId: 'conv-long-read',
+      scrollTop: 1350,
+      firstStepIndex: 0,
+      wasFollowingBottomAtIdle: false,
+      totalStepsLength: 180
+    }
+  });
+
+  // Official ConversationView must receive 1350 on switch-back (even if background step count changed)
+  assert.equal(
+    officialComputeStoredScrollPosition(store.getState().conversation.scrollPositions, 'conv-long-read', 0, 180),
+    1350
+  );
+  assert.equal(
+    officialComputeStoredScrollPosition(store.getState().conversation.scrollPositions, 'conv-long-read', 0, 195),
+    1350
+  );
+
+  // 2. Switching back into conv-long-read fires an initial programmatic scroll at 0 while DOM mounts (before V4b restores 1350);
+  //    this transient mount scroll must NOT wipe out the saved 1350 bookmark!
+  viewport.scrollHeight = 950;
+  viewport.scrollTop = 0;
+  doc.emit('scroll', { target: viewport });
+  viewport.scrollHeight = 4000;
+  viewport.scrollTop = 1350;
+  doc.emit('scroll', { target: viewport });
+
+  // Switch away a second time without touching wheel -> bookmark 1350 still preserved!
+  store.dispatch({
+    type: 'conversation/setConversationScrollPosition',
+    payload: {
+      cascadeId: 'conv-long-read',
+      scrollTop: 1350,
+      firstStepIndex: 0,
+      wasFollowingBottomAtIdle: false,
+      totalStepsLength: 180
+    }
+  });
+  assert.equal(
+    officialComputeStoredScrollPosition(store.getState().conversation.scrollPositions, 'conv-long-read', 0, 180),
+    1350
+  );
+
+  // 3. User drags custom scrollbar all the way to the absolute top (scrollTop = 0) of this long chat
+  doc.emit('pointerdown', { target: customScrollbarThumb });
+  viewport.scrollTop = 0;
+  doc.emit('scroll', { target: viewport });
+  doc.emit('pointerup', { target: customScrollbarThumb });
+
+  store.dispatch({
+    type: 'conversation/setConversationScrollPosition',
+    payload: {
+      cascadeId: 'conv-long-read',
+      scrollTop: 0,
+      firstStepIndex: 0,
+      wasFollowingBottomAtIdle: false,
+      totalStepsLength: 180
+    }
+  });
+  assert.equal(
+    officialComputeStoredScrollPosition(store.getState().conversation.scrollPositions, 'conv-long-read', 0, 180),
+    1,
+    'Intentional scroll to very top of a long chat clamps to 1px so V4b restores top rather than falling into bottom follow'
+  );
+
+  // 4. User finishes reading and scrolls back to the bottom (scrollTop = 3080, distFromBottom = 20 <= 120)
+  doc.emit('wheel', { target: viewport, deltaY: 800 });
+  viewport.scrollTop = 3080;
+  doc.emit('scroll', { target: viewport });
+
+  // Now switching away must heal to bottom-follow sentinel (undefined)
+  store.dispatch({
+    type: 'conversation/setConversationScrollPosition',
+    payload: {
+      cascadeId: 'conv-long-read',
+      scrollTop: 3080,
+      firstStepIndex: 0,
+      wasFollowingBottomAtIdle: false,
+      totalStepsLength: 180
+    }
+  });
+  assert.equal(
+    officialComputeStoredScrollPosition(store.getState().conversation.scrollPositions, 'conv-long-read', 0, 185),
+    undefined,
+    'Once user returns to bottom, switching back lands on latest message again'
+  );
+
+  // 5. Scroll halfway again, then press Enter in composer to send a new message -> clears midway bookmark
+  doc.emit('wheel', { target: viewport, deltaY: -500 });
+  viewport.scrollTop = 1500;
+  doc.emit('scroll', { target: viewport });
+  doc.emit('keydown', {
+    key: 'Enter',
+    shiftKey: false,
+    altKey: false,
+    ctrlKey: false,
+    metaKey: false,
+    isComposing: false,
+    target: inputBox
+  });
+  store.dispatch({
+    type: 'conversation/setConversationScrollPosition',
+    payload: {
+      cascadeId: 'conv-long-read',
+      scrollTop: 1500,
+      firstStepIndex: 0,
+      wasFollowingBottomAtIdle: false,
+      totalStepsLength: 181
+    }
+  });
+  assert.equal(
+    officialComputeStoredScrollPosition(store.getState().conversation.scrollPositions, 'conv-long-read', 0, 190),
+    undefined,
+    'Submitting a new message in composer resets conversation back to follow-latest mode'
+  );
+
+  // Multi-chat check: switch convView to conv-other and park at 820
+  convView.cascadeId = 'conv-other';
+  doc.emit('wheel', { target: viewport, deltaY: -300 });
+  viewport.scrollTop = 820;
+  doc.emit('scroll', { target: viewport });
+  store.dispatch({
+    type: 'conversation/setConversationScrollPosition',
+    payload: {
+      cascadeId: 'conv-other',
+      scrollTop: 820,
+      firstStepIndex: 0,
+      wasFollowingBottomAtIdle: false,
+      totalStepsLength: 90
+    }
+  });
+  assert.equal(
+    officialComputeStoredScrollPosition(store.getState().conversation.scrollPositions, 'conv-other', 0, 90),
+    820
+  );
+  assert.equal(
+    officialComputeStoredScrollPosition(store.getState().conversation.scrollPositions, 'conv-long-read', 0, 190),
+    undefined
+  );
+
   win.__ag_cleanup_fns.forEach((fn) => fn());
   assert.equal(store.listeners.size, 0);
 });

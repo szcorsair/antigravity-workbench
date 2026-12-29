@@ -42,9 +42,15 @@
   // `wasFollowingBottomAtIdle: isFollowing && isIdle` and restores old `scrollTop` (often 0)
   // whenever `!wasFollowingBottomAtIdle || saved.totalStepsLength !== currentSteps`, disabling
   // `initialAutoScroll` and pinning switched chats to the top or a stale mid-stream offset.
-  // Marking cached entries with a sentinel `firstStepIndex` causes `ConversationView` to resolve
-  // `storedScrollPosition` as `undefined` on switch-in so native `AutoScroll` starts at bottom
-  // while keeping manual scroll-up inside the active conversation untouched.
+  //
+  // Smart Scroll Position Healer:
+  // 1. Tracks genuine user mid-conversation reading per cascadeId (wheel/touch/keyboard/scrollbar/nav
+  //    interactions that leave `[data-testid="autoscroll-viewport"]` >120px above the bottom).
+  // 2. If the user parked mid-conversation, preserves that exact scrollTop across chat switches
+  //    (clamping genuine top-of-long-chat reading to 1px so native restore engages cleanly).
+  // 3. Otherwise (user was at bottom, chat was running/short/unloaded, or user scrolled back to
+  //    bottom / sent a new message), marks the entry with a sentinel `firstStepIndex` so switching
+  //    back always lands at the latest message with native `AutoScroll` follow-bottom active.
   if (typeof window.__ag_scroll_healer_cleanup === 'function') {
     try {
       window.__ag_scroll_healer_cleanup();
@@ -55,12 +61,42 @@
   if (MODULES.deadlockHealer !== false) {
     const SCROLL_SENTINEL_FIRST_STEP_INDEX = Number.MAX_SAFE_INTEGER;
     const SCROLL_ACTION_TYPE = 'conversation/setConversationScrollPosition';
+    const MIDWAY_BOTTOM_THRESHOLD_PX = 120;
+    const USER_SCROLL_INTENT_WINDOW_MS = 1800;
+    const MAX_TRACKED_READING_STATES = 200;
+    const NAV_SCROLL_KEYS = new Set([
+      'PageUp',
+      'PageDown',
+      'ArrowUp',
+      'ArrowDown',
+      'Home',
+      'End',
+      ' '
+    ]);
+
     let unsubscribeStore = null;
     let attachTimer = null;
     let attachAttempts = 0;
     let isSanitizing = false;
     let lastSeenScrollPositions = null;
     let didInitialActiveRescue = false;
+    let activePointerViewport = null;
+
+    // cascadeId -> { scrollTop: number, updatedAt: number }
+    const readingStates = new Map();
+    const intentUntilByViewport = new WeakMap();
+
+    const setReadingState = (cid, scrollTop) => {
+      if (!cid) return;
+      const clampedTop = Math.max(1, Math.round(Number(scrollTop) || 1));
+      if (readingStates.has(cid)) readingStates.delete(cid);
+      readingStates.set(cid, { scrollTop: clampedTop, updatedAt: Date.now() });
+      while (readingStates.size > MAX_TRACKED_READING_STATES) {
+        const oldestKey = readingStates.keys().next().value;
+        if (oldestKey === undefined) break;
+        readingStates.delete(oldestKey);
+      }
+    };
 
     const isConversationReduxStore = (store) => {
       if (
@@ -154,6 +190,224 @@
       return null;
     };
 
+    const getActiveCascadeIdFromStore = (store) => {
+      const s = store || resolveConversationReduxStore();
+      if (!s) return '';
+      try {
+        const conv = s.getState() && s.getState().conversation;
+        return conv && conv.convoState && conv.convoState.type === 'active'
+          ? String(conv.convoState.cascadeId || '')
+          : '';
+      } catch (e) {
+        return '';
+      }
+    };
+
+    const resolveViewportCascadeId = (vp, store) => {
+      if (vp && typeof vp.closest === 'function') {
+        const host = vp.closest('[data-cascade-id]');
+        if (host && typeof host.getAttribute === 'function') {
+          const attrCid = String(host.getAttribute('data-cascade-id') || '').trim();
+          if (attrCid) return attrCid;
+        }
+      }
+      return getActiveCascadeIdFromStore(store);
+    };
+
+    const findViewportForTarget = (target) => {
+      if (!target || typeof target.closest !== 'function') return null;
+      if (target.closest('[data-testid="agent-input-box"]')) return null;
+      const directVp = target.closest('[data-testid="autoscroll-viewport"]');
+      if (directVp) return directVp;
+      const convView = target.closest('[data-testid="conversation-view"]');
+      if (convView && typeof convView.querySelector === 'function') {
+        return convView.querySelector('[data-testid="autoscroll-viewport"]');
+      }
+      return null;
+    };
+
+    const markViewportUserIntent = (vp, durationMs = USER_SCROLL_INTENT_WINDOW_MS) => {
+      if (!vp || typeof vp !== 'object') return;
+      intentUntilByViewport.set(vp, Date.now() + durationMs);
+    };
+
+    const isEditableElement = (el) => {
+      if (!el || typeof el !== 'object') return false;
+      const tag = String(el.tagName || '').toUpperCase();
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+      if (el.isContentEditable === true) return true;
+      if (typeof el.getAttribute === 'function' && el.getAttribute('contenteditable') === 'true') {
+        return true;
+      }
+      if (typeof el.closest === 'function' && el.closest('[data-testid="agent-input-box"]')) {
+        return true;
+      }
+      return false;
+    };
+
+    const dispatchSentinelForCascade = (store, cid) => {
+      if (!store || !cid || isSanitizing) return;
+      let st;
+      try {
+        st = store.getState();
+      } catch (e) {
+        return;
+      }
+      const conv = st && st.conversation;
+      const sp = conv && conv.scrollPositions;
+      if (!sp || !Object.prototype.hasOwnProperty.call(sp, cid)) return;
+      const deletingCounts = (conv && conv.deletingCascadeCounts) || {};
+      const notFoundIds = Array.isArray(conv && conv.notFoundCascadeIds) ? conv.notFoundCascadeIds : [];
+      if ((deletingCounts[cid] || 0) > 0 || notFoundIds.includes(cid)) return;
+      const entry = sp[cid];
+      if (entry && entry.firstStepIndex === SCROLL_SENTINEL_FIRST_STEP_INDEX) return;
+
+      isSanitizing = true;
+      try {
+        store.dispatch({
+          type: SCROLL_ACTION_TYPE,
+          payload: {
+            cascadeId: cid,
+            scrollTop: 0,
+            firstStepIndex: SCROLL_SENTINEL_FIRST_STEP_INDEX,
+            wasFollowingBottomAtIdle: true,
+            totalStepsLength: 0
+          }
+        });
+      } catch (e) {
+      } finally {
+        try {
+          const nextSt = store.getState();
+          lastSeenScrollPositions =
+            (nextSt && nextSt.conversation && nextSt.conversation.scrollPositions) || sp;
+        } catch (e) {
+          lastSeenScrollPositions = sp;
+        }
+        isSanitizing = false;
+      }
+    };
+
+    const clearReadingStateAndHeal = (cid) => {
+      if (!cid || !readingStates.has(cid)) return;
+      readingStates.delete(cid);
+      const store = resolveConversationReduxStore();
+      if (store) {
+        dispatchSentinelForCascade(store, cid);
+      }
+    };
+
+    const onWheelCapture = (e) => {
+      if (MODULES.deadlockHealer === false) return;
+      const vp = findViewportForTarget(e && e.target);
+      if (vp) markViewportUserIntent(vp);
+    };
+
+    const onTouchMoveCapture = (e) => {
+      if (MODULES.deadlockHealer === false) return;
+      const vp = findViewportForTarget(e && e.target);
+      if (vp) markViewportUserIntent(vp);
+    };
+
+    const onPointerDownCapture = (e) => {
+      if (MODULES.deadlockHealer === false) return;
+      const target = e && e.target;
+      if (!target || typeof target.closest !== 'function') return;
+      if (target.closest('[data-testid="agent-input-box"]')) return;
+      const convView = target.closest('[data-testid="conversation-view"]');
+      if (!convView || typeof convView.querySelector !== 'function') return;
+      const vp = convView.querySelector('[data-testid="autoscroll-viewport"]');
+      if (!vp) return;
+      // Clicking custom scrollbar, navigator rail, jump-to-top/bottom buttons, or native scrollbar gutter
+      const isOutsideStepContent = !target.closest('[data-step-list]');
+      const isViewportGutter = target === vp && Number(vp.offsetWidth || 0) > Number(vp.clientWidth || 0);
+      if (isOutsideStepContent || isViewportGutter) {
+        activePointerViewport = vp;
+        markViewportUserIntent(vp, 2500);
+      }
+    };
+
+    const onPointerEndCapture = () => {
+      if (activePointerViewport) {
+        markViewportUserIntent(activePointerViewport, 800);
+        activePointerViewport = null;
+      }
+    };
+
+    const onKeyDownCapture = (e) => {
+      if (MODULES.deadlockHealer === false || !e) return;
+      const target = e.target;
+      if (
+        e.key === 'Enter' &&
+        !e.shiftKey &&
+        !e.altKey &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.isComposing &&
+        target &&
+        typeof target.closest === 'function' &&
+        target.closest('[data-testid="agent-input-box"]')
+      ) {
+        const convView = target.closest('[data-testid="conversation-view"]');
+        const vp = convView && convView.querySelector ? convView.querySelector('[data-testid="autoscroll-viewport"]') : null;
+        const cid = resolveViewportCascadeId(vp, null);
+        if (cid) clearReadingStateAndHeal(cid);
+        return;
+      }
+      if (!NAV_SCROLL_KEYS.has(e.key)) return;
+      if (isEditableElement(target)) return;
+      const vp =
+        findViewportForTarget(target) ||
+        (typeof document !== 'undefined' && document.querySelector
+          ? document.querySelector('[data-testid="autoscroll-viewport"]')
+          : null);
+      if (vp) markViewportUserIntent(vp);
+    };
+
+    const onScrollCapture = (e) => {
+      if (MODULES.deadlockHealer === false || !e) return;
+      const vp = e.target;
+      if (
+        !vp ||
+        typeof vp.getAttribute !== 'function' ||
+        vp.getAttribute('data-testid') !== 'autoscroll-viewport'
+      ) {
+        return;
+      }
+      const cid = resolveViewportCascadeId(vp, null);
+      if (!cid) return;
+
+      const scrollTop = Math.max(0, Number(vp.scrollTop) || 0);
+      const scrollHeight = Math.max(0, Number(vp.scrollHeight) || 0);
+      const clientHeight = Math.max(0, Number(vp.clientHeight) || 0);
+      const maxScroll = Math.max(0, scrollHeight - clientHeight);
+      const distFromBottom = Math.max(0, maxScroll - scrollTop);
+      const now = Date.now();
+      const hasUserIntent =
+        activePointerViewport === vp || (intentUntilByViewport.get(vp) || 0) >= now;
+      const existing = readingStates.get(cid);
+
+      if (hasUserIntent) {
+        if (maxScroll > MIDWAY_BOTTOM_THRESHOLD_PX && distFromBottom > MIDWAY_BOTTOM_THRESHOLD_PX) {
+          setReadingState(cid, scrollTop);
+        } else {
+          clearReadingStateAndHeal(cid);
+        }
+        return;
+      }
+
+      if (existing) {
+        // Only clear an existing midway reading bookmark without direct user scroll intent when
+        // the rendered content is already tall enough to have surpassed the saved offset AND the
+        // viewport has genuinely been scrolled back to the bottom (e.g. programmatic scroll-to-bottom).
+        if (
+          distFromBottom <= MIDWAY_BOTTOM_THRESHOLD_PX &&
+          maxScroll >= Math.max(MIDWAY_BOTTOM_THRESHOLD_PX + 1, existing.scrollTop)
+        ) {
+          clearReadingStateAndHeal(cid);
+        }
+      }
+    };
+
     const rescuePinnedTopActiveViewportOnce = (conv) => {
       if (didInitialActiveRescue) return;
       didInitialActiveRescue = true;
@@ -162,7 +416,7 @@
           conv && conv.convoState && conv.convoState.type === 'active'
             ? conv.convoState.cascadeId
             : '';
-        if (!activeCid) return;
+        if (!activeCid || readingStates.has(activeCid)) return;
         const entry = conv.scrollPositions && conv.scrollPositions[activeCid];
         if (!entry || typeof entry !== 'object') return;
         const wasCorruptedTop =
@@ -201,7 +455,7 @@
 
       const deletingCounts = (conv && conv.deletingCascadeCounts) || {};
       const notFoundIds = Array.isArray(conv && conv.notFoundCascadeIds) ? conv.notFoundCascadeIds : [];
-      const pendingIds = [];
+      const patches = [];
       const keys = Object.keys(sp);
       for (let i = 0; i < keys.length; i++) {
         const cid = keys[i];
@@ -209,12 +463,42 @@
         if ((deletingCounts[cid] || 0) > 0) continue;
         if (notFoundIds.includes(cid)) continue;
         const entry = sp[cid];
-        if (entry && typeof entry === 'object' && entry.firstStepIndex !== SCROLL_SENTINEL_FIRST_STEP_INDEX) {
-          pendingIds.push(cid);
+        if (!entry || typeof entry !== 'object') continue;
+
+        const savedRead = readingStates.get(cid);
+        if (savedRead) {
+          const desiredTop = Math.max(1, Math.round(savedRead.scrollTop || entry.scrollTop || 1));
+          const desiredFirstStep =
+            entry.firstStepIndex === SCROLL_SENTINEL_FIRST_STEP_INDEX
+              ? 0
+              : Math.max(0, Number(entry.firstStepIndex) || 0);
+          const desiredTotalSteps = Math.max(0, Number(entry.totalStepsLength) || 0);
+          const alreadyPreserved =
+            Number(entry.scrollTop || 0) > 0 &&
+            entry.firstStepIndex === desiredFirstStep &&
+            entry.wasFollowingBottomAtIdle === false &&
+            Math.abs(Number(entry.scrollTop || 0) - desiredTop) <= 1;
+          if (!alreadyPreserved) {
+            patches.push({
+              cascadeId: cid,
+              scrollTop: desiredTop,
+              firstStepIndex: desiredFirstStep,
+              wasFollowingBottomAtIdle: false,
+              totalStepsLength: desiredTotalSteps
+            });
+          }
+        } else if (entry.firstStepIndex !== SCROLL_SENTINEL_FIRST_STEP_INDEX) {
+          patches.push({
+            cascadeId: cid,
+            scrollTop: 0,
+            firstStepIndex: SCROLL_SENTINEL_FIRST_STEP_INDEX,
+            wasFollowingBottomAtIdle: true,
+            totalStepsLength: 0
+          });
         }
       }
 
-      if (pendingIds.length === 0) {
+      if (patches.length === 0) {
         lastSeenScrollPositions = sp;
         return 0;
       }
@@ -222,16 +506,10 @@
       isSanitizing = true;
       let healed = 0;
       try {
-        for (let i = 0; i < pendingIds.length; i++) {
+        for (let i = 0; i < patches.length; i++) {
           store.dispatch({
             type: SCROLL_ACTION_TYPE,
-            payload: {
-              cascadeId: pendingIds[i],
-              scrollTop: 0,
-              firstStepIndex: SCROLL_SENTINEL_FIRST_STEP_INDEX,
-              wasFollowingBottomAtIdle: true,
-              totalStepsLength: 0
-            }
+            payload: patches[i]
           });
           healed++;
         }
@@ -271,6 +549,16 @@
       }
     };
 
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      document.addEventListener('wheel', onWheelCapture, { capture: true, passive: true });
+      document.addEventListener('touchmove', onTouchMoveCapture, { capture: true, passive: true });
+      document.addEventListener('pointerdown', onPointerDownCapture, { capture: true, passive: true });
+      document.addEventListener('pointerup', onPointerEndCapture, { capture: true, passive: true });
+      document.addEventListener('pointercancel', onPointerEndCapture, { capture: true, passive: true });
+      document.addEventListener('keydown', onKeyDownCapture, true);
+      document.addEventListener('scroll', onScrollCapture, { capture: true, passive: true });
+    }
+
     const cleanupScrollHealer = () => {
       if (attachTimer) {
         clearInterval(attachTimer);
@@ -285,7 +573,16 @@
       if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
         document.removeEventListener('pointerdown', onUserInteractionRetry, true);
         document.removeEventListener('keydown', onUserInteractionRetry, true);
+        document.removeEventListener('wheel', onWheelCapture, true);
+        document.removeEventListener('touchmove', onTouchMoveCapture, true);
+        document.removeEventListener('pointerdown', onPointerDownCapture, true);
+        document.removeEventListener('pointerup', onPointerEndCapture, true);
+        document.removeEventListener('pointercancel', onPointerEndCapture, true);
+        document.removeEventListener('keydown', onKeyDownCapture, true);
+        document.removeEventListener('scroll', onScrollCapture, true);
       }
+      activePointerViewport = null;
+      readingStates.clear();
       lastSeenScrollPositions = null;
       isSanitizing = false;
     };
