@@ -43,7 +43,7 @@ if [[ -e $file ]]; then
     "${ctl[@]}" daemon-reload
   fi
 fi
-modules=(family-cli-agent family-reporter family-scanner protobuf usage-analytics quota-client)
+modules=(family-cli-agent family-reporter family-scanner family-chat-scanner protobuf usage-analytics quota-client)
 if $uninstall; then
   if [[ -f $dest/.family-install ]]; then
     for mod in "${modules[@]}"; do rm -f -- "$dest/core/daemon/$mod.mjs"; done
