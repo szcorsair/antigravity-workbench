@@ -320,7 +320,7 @@ test('宿主动作、开工绑定、交接、变更账本、状态脱敏与停�
   assert.equal(rpc[0][1].prompt[0].text.split('\n').length,2);
   assert.equal(calls.at(-1).body.note_kind,'progress');
   assert.equal((await act('submitHandoff',{taskId,summary:'核对完毕'})).ok,true);
-  assert.deepEqual(calls.at(-2).body,{note_kind:'handoff',content:'待老板验收：核对完毕'});
+  assert.deepEqual(calls.at(-2).body,{note_kind:'handoff',content:'待验收：核对完毕'});
   assert.deepEqual(calls.at(-1).body,{status:'done'});
   assert.equal((await act('listRecentChanges')).changes.length,1);
   assert.match(calls.at(-1).endpoint,/entry_kind=change/);
@@ -1096,7 +1096,7 @@ test('CLI 任务列表、改动、详情、查重、创建、更新、交单、�
     'tasks','tasks/T','tasks/T/notes','tasks/T','tasks/T/archive','tasks/T/notes']);
   assert.deepEqual(calls.slice(3).map(c=>c.body),[{title:'标题',days:30,limit:10},
     {entry_kind:'change',owner_code:'m',title:'标题',before_snapshot:{a:1},summary:'说明',dedup_checked:true,force_create:true},
-    {after_snapshot:{a:2},status:'done'},{note_kind:'handoff',content:'待老板验收：完成'},
+    {after_snapshot:{a:2},status:'done'},{note_kind:'handoff',content:'待验收：完成'},
     {status:defaults.handoffStatus},{reason:'核验通过'},{note_kind:'remark',content:'说明'}]);
 });
 
@@ -1119,7 +1119,7 @@ test('CLI 错误按参数和运行失败区分退出码，拒绝地址覆盖和�
   await run(['me'],1);
 });
 
-test('双平台协同入口按安装情况生成，老板只保留交单，同版升级原子刷新',async t=>{
+test('双平台协同入口按安装情况生成，不下发模式只保留交单，同版升级原子刷新',async t=>{
   const dirs = workspace(t);
   const {client,store,responses,calls} = setup(t);
   store.c = creds;
@@ -1182,7 +1182,7 @@ test('诊断商品串、店码限定、盘中 SKU 布尔值和查库行数遵循
   assert.equal(calls.length,6);
 });
 
-test('创建和更新支持证据、老板决策、锁定和全部可编辑的快照关联字段',async t=>{
+test('创建和更新支持证据、审批决策、锁定和全部可编辑的快照关联字段',async t=>{
   const {run,calls,responses}=cliFixture(t);
   const create=['tasks','create','--kind','task','--title','核对','--owner','m'];
   const update=['tasks','update','--task','T'];
@@ -1240,7 +1240,7 @@ test('脱敏保留型号、普通英文和业务编号，交单和备注拒绝�
   for (const [cmd,flag] of [['handoff','--summary'],['note','--content']]) {
     const args=['tasks',cmd,'--task','T',flag];
     await run([...args,handoffText]);
-    assert.equal(calls[cmd==='handoff'?0:2].body.content,(cmd==='handoff'?'待老板验收：':'')+handoffText);
+    assert.equal(calls[cmd==='handoff'?0:2].body.content,(cmd==='handoff'?'待验收：':'')+handoffText);
     for (const bad of [creds.collab_key,creds.device_secret,'Bearer eyJ123456789','Basic '+'z'.repeat(16),
       'Token '+'z'.repeat(16),'sk-proj-'+'x'.repeat(20),'password=xxx','api_key: xxx','token=xxx',
       'secret=xxx','authorization: xxx','set-cookie: session=xxx']) await run([...args,bad],2);
@@ -1258,7 +1258,11 @@ test('旧 task-cli 的交单和备注保留业务标识，敏感参数退出 2',
     'export const createKeystore=()=>({loadCredentials:async()=>('+JSON.stringify(creds)+'),',
     'loadPendingPairing:async()=>null,deviceInfo:async()=>('+JSON.stringify(device)+')});',
     'globalThis.fetch=async(url,opts)=>{',
-    'if (url.pathname.endsWith("/notes") && !JSON.parse(opts.body).content.endsWith('+JSON.stringify(handoffText)+')) throw Error();',
+    'if (url.pathname.endsWith("/notes")) {',
+    '  const body=JSON.parse(opts.body);',
+    '  const expected=(body.note_kind==="handoff"?"待验收：":"")+'+JSON.stringify(handoffText)+';',
+    '  if (body.content!==expected) throw Error();',
+    '}',
     'return Response.json({});};'
   ].join('\n'));
   for (const [cmd,flag] of [['handoff','--summary'],['note','--content']]) {
@@ -1288,4 +1292,49 @@ test('图片文件头与规范化 MIME 必须一致，五种格式均按声明�
     assert.deepEqual(await client.getMedia('item',hash(bytes)),{buffer:bytes,contentType:mime});
     await assert.rejects(client.getMedia('item',hash(bytes)),{message:sanitizeError()});
   }
+});
+
+test('验收摘要兼容剥离新前缀与历史旧称谓前缀，且客户端协同目录零残留',async t=>{
+  const dirs = workspace(t);
+  const {store,responses} = setup(t);
+  store.c = { ...creds, member_code:'boss' };
+  const pkg = release(dirs.extDir,'compat');
+  const ext = createExtension({ broadcast:()=>{} },{ ...dirs, keystore:store });
+  t.mock.method(globalThis,'setInterval',()=>({ unref(){ return this; } }));
+  t.mock.method(globalThis,'clearInterval',()=>{});
+  const doneRows = [
+    { ...row, task_id:'T-NEW', title:'新单', status:'done' },
+    { ...row, task_id:'T-OLD-1', title:'旧单1', status:'done' },
+    { ...row, task_id:'T-OLD-2', title:'旧单2', status:'done' }
+  ];
+  const oldPrefixA = '\u5f85\u8001\u677f\u9a8c\u6536\uff1a';
+  const oldPrefixB = '\u5f85\u5408\u4f19\u4eba\u9a8c\u6536: ';
+  responses.push(
+    pkg.manifest, pkg.response(),
+    [], doneRows,
+    { ...doneRows[0], notes:[{ note_kind:'handoff', content:'待验收：新单核对完毕' }] },
+    { ...doneRows[1], notes:[{ note_kind:'handoff', content:oldPrefixA + '老单核对完毕' }] },
+    { ...doneRows[2], notes:[{ note_kind:'handoff', content:oldPrefixB + '历史老单已改' }] }
+  );
+  await ext.start();
+  t.after(()=>ext.stop());
+  const state = await ext.handleAction('getState');
+  assert.deepEqual(
+    state.reviewTasks.map(item => [item.taskId, item.handoffSummary]),
+    [
+      ['T-NEW', '新单核对完毕'],
+      ['T-OLD-1', '老单核对完毕'],
+      ['T-OLD-2', '历史老单已改']
+    ]
+  );
+  const forbidden = new RegExp('\u8001\u677f|\u5408\u4f19\u4eba');
+  const collabRoot = new URL('../core/collab/', import.meta.url);
+  const scan = dir => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes:true })) {
+      const next = new URL(entry.name + (entry.isDirectory() ? '/' : ''), dir);
+      if (entry.isDirectory()) scan(next);
+      else assert.doesNotMatch(fs.readFileSync(next, 'utf8'), forbidden, next.pathname);
+    }
+  };
+  scan(collabRoot);
 });

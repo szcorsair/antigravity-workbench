@@ -248,7 +248,7 @@ export function createCollabClient({ serverUrl, keystore = createKeystore(), onR
         key_store_mode:mode, apply_note:note },{});
     } catch (err) {
       if (err.status === 403) return fail('APPLY_DENIED','停止重试，请核对网络和短码。');
-      return fail('APPLY_UNKNOWN','申请结果未确认，请先联系老板核对，勿连续申请。');
+      return fail('APPLY_UNKNOWN','申请结果未确认，请先联系管理员核对，勿连续申请。');
     }
     const { pairing_id, device_id, member_code, claim_token } = data;
     if (data.status !== 'pending' || ![pairing_id,device_id,member_code,claim_token].every(valid)) throw invalid();
@@ -258,7 +258,7 @@ export function createCollabClient({ serverUrl, keystore = createKeystore(), onR
       await keystore.savePendingPairing(entry,entry);
       if (!isDeepStrictEqual(await keystore.loadPendingPairing(),entry)) throw invalid();
     } catch {
-      return fail('PENDING_STORE_FAILED','申请已提交但暂存失败，请老板作废申请并检查密钥库后重新配对。');
+      return fail('PENDING_STORE_FAILED','申请已提交但暂存失败，请联系管理员作废申请并检查密钥库后重新配对。');
     }
     pending = entry;
     status = 'pending';
@@ -274,7 +274,7 @@ export function createCollabClient({ serverUrl, keystore = createKeystore(), onR
       pending = null;
       await keystore.clearCredentials();
       await keystore.clearPendingPairing();
-      return { ...fail('PAIRING_ENDED',status === 'claimed' ? '已领取但本机未保存，请老板停用原设备并重新配对。'
+      return { ...fail('PAIRING_ENDED',status === 'claimed' ? '已领取但本机未保存，请联系管理员停用原设备并重新配对。'
         : '申请已过期或作废，请重新配对。'), status };
     }
     return { ok:true,...state() };
@@ -308,7 +308,7 @@ export function createCollabClient({ serverUrl, keystore = createKeystore(), onR
       status = 'pending';
       let result;
       try { result = await pollPairing(); }
-      catch { return fail('CLAIM_UNKNOWN','领取结果未知，请先查询状态并联系老板核对，勿重复领取。'); }
+      catch { return fail('CLAIM_UNKNOWN','领取结果未知，请先查询状态并联系管理员核对，勿重复领取。'); }
       return result.ok ? fail('CLAIM_FAILED','领取未完成，请核对审批、网络与密钥库。') : result;
     }
     credentials = record;

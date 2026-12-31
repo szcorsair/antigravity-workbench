@@ -201,7 +201,7 @@ async function execute({cmd,body,runId,format,task},client,config,tmp,stdin) {
     case 'tasks update': return client.updateTask(task,body);
     case 'tasks handoff':
       requireArg(client.sanitizePayload(body.summary) === body.summary);
-      await client.addNote(task,{note_kind:'handoff',content:'待老板验收：'+body.summary});
+      await client.addNote(task,{note_kind:'handoff',content:'待验收：'+body.summary});
       await client.updateTask(task,{status:config.handoffStatus});
       return {action:'handoff',task_id:task,status:config.handoffStatus};
     case 'tasks accept':

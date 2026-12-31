@@ -76,7 +76,8 @@ export function createExtension(hostCtx, { keystore = hostCtx.keystore, pluginsD
           for (let i = notes.length - 1; i >= 0; i--) {
             const n = notes[i];
             if (!item.handoffSummary && n?.note_kind === 'handoff' && typeof n.content === 'string') {
-              item.handoffSummary = client.safeText(n.content.replace(/^待老板验收[：:]\s*/, '')).slice(0, 200);
+              // 兼容剥离新前缀与历史旧称谓前缀，避免影响老单摘要显示。
+              item.handoffSummary = client.safeText(n.content.replace(/^待(?:\u8001\u677f|\u5408\u4f19\u4eba)?验收[：:]\s*/, '')).slice(0, 200);
             }
             if (!item.conversationId && typeof n?.content === 'string') {
               const m = /对话\s+([0-9a-f-]{8,}|rc~[\w.:~-]+)/i.exec(n.content);
@@ -150,7 +151,7 @@ export function createExtension(hostCtx, { keystore = hostCtx.keystore, pluginsD
   async function submitHandoff({taskId,summary}) {
     if (typeof summary !== 'string' || !summary.trim() || client.safeText(summary) !== summary)
       return fail('请填写不含敏感信息的完工小结。');
-    await client.addNote(taskId,{ note_kind:'handoff',content:'待老板验收：'+summary.trim() });
+    await client.addNote(taskId,{ note_kind:'handoff',content:'待验收：'+summary.trim() });
     try { await client.updateTask(taskId,{status:config.handoffStatus}); }
     catch { return fail('交接备注已提交，任务状态未确认，请核对账本。'); }
     tasks = tasks.filter(task => task.taskId !== taskId);

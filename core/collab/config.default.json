@@ -6,7 +6,7 @@
   "pairingPollIntervalMs": 10000,
   "rulesSyncIntervalMs": 300000,
   "tasksPollIntervalMs": 45000,
-  "任务说明": "红点统计本人未完工任务。服务端无验收状态，以 done 和 handoff 备注标记待老板验收。",
+  "任务说明": "红点统计本人未完工任务。服务端无验收状态，以 done 和 handoff 备注标记待验收。",
   "todoStatuses": [
     "open",
     "in_progress"

@@ -148,9 +148,11 @@ test('无 TPM 必须手动勾选，保留前导零，待审批自动轮询，领
   await submit.onclick();
   assert.ok(!ui.calls.some(c=>c.name==='applyPairing'));
   const box = ui.find('label').children[0];
+  assert.match(ui.find('label').textContent,/提交管理员审批核对/);
   box.checked=true;
   await box.onchange();
   await submit.click();
+  assert.match(ui.drawer.textContent,/等待管理员审批/);
   const request = ui.calls.find(c=>c.name==='applyPairing');
   assert.equal(request.payload.pairingCode,'001234');
   assert.equal(request.payload.explicitFallbackConsent,true);
@@ -202,6 +204,7 @@ test('四个页签、规则技能查看、交单、只读改动、自动切窗�
   await area.oninput();
   await ui.button('确认交单').click();
   assert.equal(ui.calls.find(c=>c.name==='submitHandoff').payload.summary,'库存已核对');
+  assert.match(ui.drawer.textContent,/已交单，待验收。/);
   await ui.button('待办').click();
   await ui.button('开工').click();
   const request = ui.calls.find(c=>c.name==='startTask');
@@ -221,7 +224,7 @@ test('领钥失联后停止自动轮询，不回显异常与令牌',async () => 
   await flush();
   await ui.pill.click();
   await ui.button('查询审批').click();
-  assert.match(ui.drawer.textContent,/领钥结果未知/);
+  assert.match(ui.drawer.textContent,/领钥结果未知，请联系管理员核对设备，勿重复领取。/);
   assert.ok(ui.button('重新配对'));
   assert.equal(ui.timers.size,0);
   ui.safe();

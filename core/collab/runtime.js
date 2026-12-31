@@ -214,7 +214,7 @@
       await action();
     } catch {
       paused = true;
-      message = claimed && !state.bound ? '领钥结果未知，请老板核对设备，勿重复领取。' : '操作结果未确认，请检查网络后核对。';
+      message = claimed && !state.bound ? '领钥结果未知，请联系管理员核对设备，勿重复领取。' : '操作结果未确认，请检查网络后核对。';
     } finally {
       busy = false;
       if (alive) { render(); schedule(); }
@@ -237,7 +237,7 @@
     if (!result.ok) {
       paused = true;
       message = result.code === 'CHECK_FAILED' ? '已保存凭据，请恢复网络后刷新，勿重新领取。'
-        : '领钥未确认，请老板核对并停用失联设备后重新配对。';
+        : '领钥未确认，请联系管理员核对并停用失联设备后重新配对。';
       await reload();
       return;
     }
@@ -249,7 +249,7 @@
     const result = await call('pollPairing');
     if (!result.ok) {
       paused = true;
-      message = result.status === 'claimed' ? '设备已领钥，请老板停用原设备后重新配对。'
+      message = result.status === 'claimed' ? '设备已领钥，请联系管理员停用原设备后重新配对。'
         : result.status === 'expired' ? '配对码已过期，请重新配对。'
         : result.status === 'revoked' ? '申请已作废，请重新配对。' : '查询失败，请检查网络后手动查询。';
       if (result.status) accept(result);
@@ -323,8 +323,8 @@
       return;
     }
     const pending = ['pending','ready','stored'].includes(status);
-    const tip = {pending:'申请已提交，等待老板审批。',ready:'审批通过，正在安全领钥。',stored:'凭据已保存，请重启以清理临时状态。',
-      revoked:'协同已停用，请核对固定 IP 和授权。',expired:'申请已过期，请重新配对。',claimed:'已领钥但本机缺少凭据，请老板停用原设备。'};
+    const tip = {pending:'申请已提交，等待管理员审批。',ready:'审批通过，正在安全领钥。',stored:'凭据已保存，请重启以清理临时状态。',
+      revoked:'协同已停用，请核对固定 IP 和授权。',expired:'申请已过期，请重新配对。',claimed:'已领钥但本机缺少凭据，请联系管理员停用原设备。'};
     if (tip[status] && !(paused && status === 'ready')) drawer.append(el('p',tip[status]));
     if (pending) {
       if (!claimed && status === 'pending') drawer.append(button('查询审批',check));
@@ -341,7 +341,7 @@
     consent.type = 'checkbox';
     if (capability === false) {
       const label = el('label',null,'cc-warning');
-      label.append(consent,el('span','已知晓本机无可用安全芯片，同意降级为 Win11 本机加密锁并交老板审批核对'));
+      label.append(consent,el('span','已知晓本机无可用安全芯片，同意降级为 Win11 本机加密锁并提交管理员审批核对'));
       drawer.append(label);
     } else if (capability === null) drawer.append(button('重新检测安全芯片',detect));
     else if (capability === undefined) drawer.append(el('p','正在检测本机密钥库…'));
@@ -541,7 +541,7 @@
           const result = await call('submitHandoff',{taskId:selected,summary:draft.trim()});
           if (!result.ok) { message = '交单未确认，请先核对账本，勿重复提交。'; return; }
           selected = draft = '';
-          message = '已交单，待老板验收。';
+          message = '已交单，待验收。';
           await refresh();
         },'cc-primary'));
         list.append(select,area,actions,el('small','提示：干完活直接在聊天里回“确认交单”即可由 AI 自动回传'));

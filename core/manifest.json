@@ -5,12 +5,12 @@
   "fullMetricsNodeVersion": "22.13.0",
   "files": {
     "collab/config.default.json": {
-      "sha256": "2d04db5142cef657b406b24b671e7abde72724979fe1b1785df598fd7c0e4f5a",
-      "bytes": 1494
+      "sha256": "3dcec36772cd6be912f42481545336ce02d52e67a01e91052da25106f6e62d3b",
+      "bytes": 1488
     },
     "collab/daemon.mjs": {
-      "sha256": "b37378405a9b1d541ff22ffaba0b8c8f3785abe65ee8eb8d460429fd53616c65",
-      "bytes": 12622
+      "sha256": "5605930278804c5f98c853ace5742facd492e5e1623b0ccb50fea2d1e7236fd0",
+      "bytes": 12745
     },
     "collab/hooks/ego-guard.mjs": {
       "sha256": "a6d81f9d5fa0ba21250bfc7a3e5c9ea9a4598b26a357af42a7cb8f7832cd2a5d",
@@ -21,8 +21,8 @@
       "bytes": 1243
     },
     "collab/lib/collab-client.mjs": {
-      "sha256": "3cf8ecf9d7d60a5e4d999dd062dc881402b5f9bbbfc275ce46081dbcb4990dcd",
-      "bytes": 18499
+      "sha256": "d1ed47a3077441e11b05ebb8ab0668b6dcc2731496e691789dd59d88d08fc78b",
+      "bytes": 18523
     },
     "collab/lib/config.mjs": {
       "sha256": "b03a51274b7bfe81d8c00f8f87fded4bce9fade8a2358321ad057dc15c51e3b2",
@@ -49,16 +49,16 @@
       "bytes": 4598
     },
     "collab/runtime.js": {
-      "sha256": "2dfbdfa8a8f9a2bfc91de13b8c087affd0f74a5049dcd438762235ce247dec74",
-      "bytes": 27858
+      "sha256": "6d61914600119a5ffd1b78820d67b1f711dbb86cb973e03fb7056920a67adc39",
+      "bytes": 27897
     },
     "collab/scripts/collab-cli.mjs": {
-      "sha256": "cdffd4dac98a2200a90ca79a387641a580773bcb8e71e2f961bfaaf761e0c1e0",
-      "bytes": 12374
+      "sha256": "781f4c42ee8d841c70123fd13d0c50be181d996be4f2447134013505a0c294fe",
+      "bytes": 12368
     },
     "collab/scripts/task-cli.mjs": {
-      "sha256": "0dc61ab48089e887d3f4b798086fe5f2d3d2b4a48b0ebd6861fccf37c56d74a4",
-      "bytes": 3376
+      "sha256": "9039bf7822ef2f2a953131f0835b558c0f089858f4d8e8dc37afbe533a5ce567",
+      "bytes": 3370
     },
     "daemon.mjs": {
       "sha256": "bcf363c554b75050fcd4d901093d7b5a731be6a37594526628af60a20ecd8020",

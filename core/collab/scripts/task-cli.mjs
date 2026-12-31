@@ -67,7 +67,7 @@ async function main() {
       console.error('请提供不含敏感信息的简短完工小结（--summary）。');
       process.exit(2);
     }
-    await client.addNote(taskId, { note_kind: 'handoff', content: '待老板验收：' + summary });
+    await client.addNote(taskId, { note_kind: 'handoff', content: '待验收：' + summary });
     await client.updateTask(taskId, { status: config.handoffStatus });
     print({ ok: true, action: 'handoff', task_id: taskId, status: config.handoffStatus });
     return;
