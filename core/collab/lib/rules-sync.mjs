@@ -129,7 +129,8 @@ export async function buildAutoLoadRule(dir, extDir, nodeBin, { minimal = false,
       `- 交单：\`${cmd} handoff --task <任务编号> --summary "<简短完工小结>"\``,
       `- 验收归档：\`${cmd} accept --task <任务编号>\``,
       `- 追加备注：\`${cmd} note --task <任务编号> --content "<备注>"\``,
-      `- 查看待办：\`${cmd} list\``
+      `- 查看待办：\`${cmd} list\``,
+      `- 新建改动留痕（自动查重脱敏，仅新增不改旧账）：\`${cmd} change --shop <店码> --title "<标题>" --summary "<摘要>" [--detail "<明细>"] [--item <商品编号>] [--campaign <计划编号>] [--before-json '<改前JSON>'] [--after-json '<改后JSON>'] [--evidence-refs-json '["截图名"]'] [--due-date YYYY-MM-DD]\``
     ].join('\n'));
   }
   const cli = path.resolve(extDir,'scripts/collab-cli.mjs');

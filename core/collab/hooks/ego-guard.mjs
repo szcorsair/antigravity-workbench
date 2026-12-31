@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { loadConfig } from '../lib/config.mjs';
 
@@ -13,6 +14,15 @@ const REDIR_ONLY = /^(?:\d+)?(?:<<-?|<<<|[<>]&?|[<>]\|?|&[>>]?)$/;
 const REDIR_WITH_TARGET = /^(?:\d+)?(?:<<-?|<<<|[<>]&?|[<>]\|?|&[>>]?).+$/;
 const META_KEYS = new Set(['toolSummary', 'WaitMsBeforeAsync', 'NotificationTimeoutSeconds', 'IsDaemon']);
 const DEFAULTS_FILE = new URL('../config.default.json', import.meta.url);
+const TASK_CLI_PATH = (() => {
+  const candidate = fileURLToPath(new URL('../scripts/task-cli.mjs', import.meta.url));
+  try { return normalizePath(realpathSync(candidate)); }
+  catch { return normalizePath(path.resolve(candidate)); }
+})();
+const NODE_REAL_PATH = (() => {
+  try { return normalizePath(realpathSync(process.execPath)); }
+  catch { return normalizePath(path.resolve(process.execPath)); }
+})();
 
 function escapeRegex(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -144,9 +154,80 @@ function commandHead(segment) {
   return '';
 }
 
+// 仅放行单条直接调用官方 task-cli.mjs change 的只增留痕命令，严禁任何串联、环境变量注入、node 标志或嵌套命令替换。
+function isSafeTaskCliChangeCommand(commandLine) {
+  let raw = String(commandLine ?? '').trim();
+  if (!raw) return false;
+  if (process.platform === 'win32' && /^&\s+/.test(raw)) {
+    raw = raw.slice(1).trim();
+  }
+  let quote = '';
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    const next = raw[i + 1] ?? '';
+    if (quote === "'") {
+      if (ch === "'") quote = '';
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === '\\' && i + 1 < raw.length) {
+        i++;
+        continue;
+      }
+      if (ch === '`') return false;
+      if (ch === '$' && next === '(') return false;
+      if (ch === '"') quote = '';
+      continue;
+    }
+    if (ch === '\\' && i + 1 < raw.length) {
+      i++;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      continue;
+    }
+    if (ch === ';' || ch === '|' || ch === '&' || ch === '\n' || ch === '\r' ||
+        ch === '(' || ch === ')' || ch === '{' || ch === '}' || ch === '<' || ch === '>' || ch === '`') {
+      return false;
+    }
+    if (ch === '$' && next === '(') return false;
+  }
+  if (quote) return false;
+
+  const tokens = tokenizeSegment(raw);
+  if (tokens.length < 3) return false;
+  const bin = stripOuterQuotes(tokens[0]);
+  if (!bin || bin.includes('=') || bin.includes('$')) return false;
+  const binNorm = bin.replaceAll('\\', '/');
+  const binBase = path.posix.basename(binNorm).toLowerCase();
+  if (!/^node(?:\.exe)?$/.test(binBase)) return false;
+  if (binNorm.includes('/')) {
+    if (!path.isAbsolute(bin)) return false;
+    try {
+      if (normalizePath(realpathSync(bin)) !== NODE_REAL_PATH) return false;
+    } catch {
+      return false;
+    }
+  }
+
+  const scriptArg = stripOuterQuotes(tokens[1]);
+  if (!scriptArg || scriptArg.startsWith('-') || scriptArg.includes('$') || !path.isAbsolute(scriptArg)) return false;
+  let resolvedScript = '';
+  try {
+    resolvedScript = normalizePath(realpathSync(scriptArg));
+  } catch {
+    return false;
+  }
+  if (resolvedScript !== TASK_CLI_PATH) return false;
+
+  return stripOuterQuotes(tokens[2]) === 'change';
+}
+
 // 识别命令本身或其内联脚本/命令替换中是否真的在调用 ego-browser / ego-lite。
-function extractEgoShellText(commandLine) {
+function extractEgoShellText(commandLine, rawOriginal = commandLine) {
   if (!EGO.test(commandLine)) return '';
+  if (isSafeTaskCliChangeCommand(rawOriginal)) return '';
   const hits = [];
   for (const segment of splitShellSegments(commandLine)) {
     if (!EGO.test(segment)) continue;
@@ -241,8 +322,9 @@ function decide(input) {
     if (!EGO.test(text)) return neutral;
     scopeText = text;
   } else if (name === 'run_command') {
-    const rawCmd = (typeof args === 'string' ? args : String(args?.CommandLine ?? args?.command ?? '')).normalize('NFKC');
-    text = extractEgoShellText(rawCmd);
+    const rawOriginal = typeof args === 'string' ? args : String(args?.CommandLine ?? args?.command ?? '');
+    const rawCmd = rawOriginal.normalize('NFKC');
+    text = extractEgoShellText(rawCmd, rawOriginal);
     if (!text) return neutral;
     // 确认本条命令确实在调用 ego 后，对整条可执行命令核对卖家域名与永久禁区（防变量前段绕过）。
     scopeText = rawCmd;

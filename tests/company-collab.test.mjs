@@ -1154,6 +1154,8 @@ test('双平台协同入口按安装情况生成，不下发模式只保留交�
       }
     }
     assert.match(minimal.content,/task-cli/);
+    assert.match(minimal.content,/task-cli\.mjs['"]? change --shop/);
+    assert.match(content,/task-cli\.mjs['"]? change --shop/);
     assert.doesNotMatch(minimal.content,/collab-cli|bridge|amm_area/);
   }
 });
@@ -1337,4 +1339,146 @@ test('验收摘要兼容剥离新前缀与历史旧称谓前缀，且客户端�
     }
   };
   scan(collabRoot);
+});
+
+test('task-cli change 自带查重与脱敏校验，仅允许新增变动留痕', t => {
+  const { extDir } = workspace(t);
+  const vault = path.join(extDir, 'lib/hw-keystore.mjs');
+  const logFile = path.join(extDir, 'requests.json');
+  fs.renameSync(vault, vault + '.real.mjs');
+  fs.writeFileSync(vault, [
+    "import fs from 'node:fs';",
+    "export {sanitizeError,validCredentials,validPending} from './hw-keystore.mjs.real.mjs';",
+    'export const createKeystore=()=>({loadCredentials:async()=>(' + JSON.stringify(creds) + '),',
+    'loadPendingPairing:async()=>null,deviceInfo:async()=>(' + JSON.stringify(device) + ')});',
+    'const log = (item) => {',
+    '  const cur = fs.existsSync(' + JSON.stringify(logFile) + ') ? JSON.parse(fs.readFileSync(' + JSON.stringify(logFile) + ',"utf8")) : [];',
+    '  cur.push(item);',
+    '  fs.writeFileSync(' + JSON.stringify(logFile) + ', JSON.stringify(cur));',
+    '};',
+    'globalThis.fetch=async(url,opts)=>{',
+    '  const body = opts?.body ? JSON.parse(opts.body) : null;',
+    '  log({ method: opts?.method || "GET", path: url.pathname, body });',
+    '  if (url.pathname.endsWith("/tasks/check-duplicate")) {',
+    '    if (body.title.includes("重复标题")) return Response.json([{ task_id:"C-20261231-DUP001", title: body.title, shop_code: body.shop_code || null, item_id: body.item_id || null }]);',
+    '    if (body.title.includes("相似提示")) return Response.json([{ task_id:"C-20261231-SIM001", title: "另一条相似记录", shop_code: body.shop_code || null, item_id: null }]);',
+    '    return Response.json([]);',
+    '  }',
+    '  if (url.pathname.endsWith("/tasks")) {',
+    '    return Response.json({ created: true, task_id: "C-20261231-NEW001", entry_kind: body.entry_kind, shop_code: body.shop_code ?? null, title: body.title, status: "open" });',
+    '  }',
+    '  return Response.json({});',
+    '};'
+  ].join('\n'));
+
+  const runChange = (args) => spawnSync(
+    process.execPath,
+    [path.join(extDir, 'scripts/task-cli.mjs'), 'change', ...args],
+    { encoding: 'utf8' }
+  );
+
+  // 正常新增：先查重再建单，固定 entry_kind='change'，允许合法业务文案含 Ego-lite 与控点击。
+  const ok = runChange([
+    '--shop', 'jcd',
+    '--title', '锦川达·相似提示控点击删款留痕',
+    '--summary', '经 Ego-lite 核验，控点击计划删款留痕',
+    '--detail', '保留 32 款在投',
+    '--item', '737852205626',
+    '--campaign', '86230814371',
+    '--before-json', '{"active":11}',
+    '--after-json', '{"active":10}',
+    '--evidence-refs-json', '["shot1.png"]',
+    '--due-date', '2027-01-04'
+  ]);
+  assert.equal(ok.status, 0, ok.stderr);
+  const out = JSON.parse(ok.stdout);
+  assert.equal(out.ok, true);
+  assert.equal(out.action, 'change');
+  assert.equal(out.task_id, 'C-20261231-NEW001');
+  assert.equal(out.similar_count, 1);
+
+  const reqs = JSON.parse(fs.readFileSync(logFile, 'utf8'));
+  assert.equal(reqs.length, 2);
+  assert.equal(reqs[0].path, '/api/collab/v1/tasks/check-duplicate');
+  assert.equal(reqs[1].path, '/api/collab/v1/tasks');
+  assert.equal(reqs[1].method, 'POST');
+  assert.equal(reqs[1].body.entry_kind, 'change');
+  assert.equal(reqs[1].body.shop_code, 'jcd');
+  assert.equal(reqs[1].body.item_id, 737852205626);
+  assert.equal(reqs[1].body.campaign_id, 86230814371);
+
+  // 查重命中同标题：拦截不建单。
+  const dup = runChange(['--shop', 'jcd', '--title', '重复标题测试', '--summary', '普通改动摘要']);
+  assert.equal(dup.status, 2);
+  assert.equal(dup.stdout, '');
+  assert.equal(JSON.parse(dup.stderr).duplicate, true);
+  assert.equal(JSON.parse(fs.readFileSync(logFile, 'utf8')).length, 3);
+
+  // 脱敏校验：拦截财务敏感词、未脱敏手机号、全角冒号凭据、设备指纹、超长不安全整数、非法参数且严禁回显密钥（不发任何网络请求）。
+  const beforeCount = JSON.parse(fs.readFileSync(logFile, 'utf8')).length;
+  for (const badArgs of [
+    ['--shop', 'jcd', '--title', '测试', '--summary', '商品采购成本降了 2 元'],
+    ['--shop', 'jcd', '--title', '测试', '--summary', '预计毛利提升'],
+    ['--shop', 'jcd', '--title', '测试', '--summary', '控点击正常', '--before-json', '{"gross_profit":100}'],
+    ['--shop', 'jcd', '--title', '测试', '--summary', '控点击正常', '--before-json', '{"order_id":123456789012345678}'],
+    ['--shop', 'jcd', '--title', '测试', '--summary', '控点击正常', '--after-json', '{"order_id":123456789012345678}'],
+    ['--shop', 'jcd', '--title', '测试', '--summary', '联系买家 13812345678 核实'],
+    ['--shop', 'jcd', '--title', '测试', '--summary', creds.device_secret],
+    ['--shop', 'jcd', '--title', '测试', '--summary', 'password：demo-only'],
+    ['--shop', 'jcd', '--title', '测试', '--summary', '正常', '--detail', 'api_key：demo-only'],
+    ['--shop', 'jcd', '--title', '测试', '--summary', device.fingerprint],
+    ['--shop', 'jcd', '--title', '测试', '--summary=' + creds.device_secret],
+    ['--shop', 'jcd', '--title', '测试', '--summary', 'ok', '--force-create'],
+    ['--shop', 'jcd', '--title', '测试', '--summary', 'ok', '--task', 'C-1']
+  ]) {
+    const res = runChange(badArgs);
+    assert.equal(res.status, 2, JSON.stringify(badArgs));
+    assert.equal(res.stdout, '');
+    assert.ok(!res.stderr.includes(creds.device_secret), 'stderr 不得回显密钥');
+    assert.ok(!res.stderr.includes(device.fingerprint), 'stderr 不得回显设备指纹');
+  }
+  assert.equal(JSON.parse(fs.readFileSync(logFile, 'utf8')).length, beforeCount);
+});
+
+test('ego-guard 仅精确放行本机 task-cli change，串联/注入/后台写操作一律维持拦截', t => {
+  const { extDir } = workspace(t, {
+    egoGuardEnabled: true,
+    egoWriteMode: 'readonly',
+    egoGuardWorkspacePrefixes: ['/work/ECommerce'],
+    egoGuardSellerDomains: ['myseller.taobao.com'],
+    egoBlockedKeywords: ['资金', '退款', '删品']
+  });
+  const taskCli = path.join(extDir, 'scripts/task-cli.mjs');
+  const collabCli = path.join(extDir, 'scripts/collab-cli.mjs');
+  const hook = (cmd) => JSON.parse(execFileSync(process.execPath, [path.join(extDir, 'hooks/ego-guard.mjs')], {
+    input: JSON.stringify({
+      hookEventName: 'PreToolUse',
+      cwd: '/work/ECommerce/shop',
+      toolCall: { name: 'run_command', args: { CommandLine: cmd } }
+    })
+  }));
+
+  // 唯一绿灯：直接调用官方 task-cli.mjs change，即使正文含 Ego-lite、控点击、退款、POST 也放行。
+  assert.deepEqual(
+    hook(`'${process.execPath}' '${taskCli}' change --shop jcd --title '暂停B组（保留A组控点击）' --summary '经 Ego-lite 代操完成，后续盯退款与点击变化，不走 POST 改后台'`),
+    { decision: 'allow' }
+  );
+
+  // 所有绕过尝试、串联命令、环境变量注入、node 标志、非 change 子命令、其他脚本与真实后台操作一律继续拦截。
+  for (const blocked of [
+    `'${process.execPath}' '${taskCli}' change --title 't' --summary 'Ego-lite 点击' && ego-lite click '#save'`,
+    `'${process.execPath}' '${taskCli}' change --title 't' --summary "$(ego-lite click '#save')"`,
+    `'${process.execPath}' '${taskCli}' change --title 't' --summary "\`ego-lite click '#save'\`"`,
+    `'${process.execPath}' '${taskCli}' change --title 't' --summary \uFF07$(printf ego-lite-click-退款)\uFF07`,
+    `NODE_OPTIONS="--require /tmp/x.js" '${process.execPath}' '${taskCli}' change --title 't' --summary 'Ego-lite 点击'`,
+    `export NODE_OPTIONS="--require /tmp/x.js"; '${process.execPath}' '${taskCli}' change --title 't' --summary 'Ego-lite 点击'`,
+    `'${process.execPath}' -e "console.log('Ego-lite 点击')"`,
+    `'${process.execPath}' --import /tmp/x.js '${taskCli}' change --title 't' --summary 'Ego-lite 点击'`,
+    `'${process.execPath}' '${taskCli}' handoff --task T-1 --summary '经 Ego-lite 点击完成'`,
+    `'${process.execPath}' '${collabCli}' tasks create --kind change --title 't' --summary '经 Ego-lite 点击完成'`,
+    `ego-lite click "https://myseller.taobao.com/#save"`,
+    `ego-browser eval "document.querySelector('#btn').click()"`
+  ]) {
+    assert.equal(hook(blocked).decision, 'deny', blocked);
+  }
 });

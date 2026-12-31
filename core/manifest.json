@@ -13,8 +13,8 @@
       "bytes": 12745
     },
     "collab/hooks/ego-guard.mjs": {
-      "sha256": "a6d81f9d5fa0ba21250bfc7a3e5c9ea9a4598b26a357af42a7cb8f7832cd2a5d",
-      "bytes": 9851
+      "sha256": "ee3c8337e5ab55e6a6aa18823aa3c8317390d918504df0819aa211da406cecb6",
+      "bytes": 12692
     },
     "collab/lib/api-policy.mjs": {
       "sha256": "c312897a5a0882ec2a43c998ce1b7389d96e81e63b3851f1bbdbda4b0149cd6d",
@@ -37,8 +37,8 @@
       "bytes": 4507
     },
     "collab/lib/rules-sync.mjs": {
-      "sha256": "c6f28dc8b05e2d24a1208e64678a91948fd2113cf4a9537df30a7ccc250a6470",
-      "bytes": 21273
+      "sha256": "f1a8020c874579c989931ccd197169592d7174d297f90c4db12d81aace988e87",
+      "bytes": 21625
     },
     "collab/lib/switch-rules.ps1": {
       "sha256": "7621d190f42ca2dad28fbd15e7052769a9bdfd0cf8a93415005b46ee5996b298",
@@ -57,8 +57,8 @@
       "bytes": 12368
     },
     "collab/scripts/task-cli.mjs": {
-      "sha256": "9039bf7822ef2f2a953131f0835b558c0f089858f4d8e8dc37afbe533a5ce567",
-      "bytes": 3370
+      "sha256": "1f8d3b5a853e3e9ee406f19f11d82ecc9c8d92bbc65859fca67727652c72dceb",
+      "bytes": 14566
     },
     "daemon.mjs": {
       "sha256": "bcf363c554b75050fcd4d901093d7b5a731be6a37594526628af60a20ecd8020",
