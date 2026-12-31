@@ -1403,7 +1403,7 @@ export function createCdpManager({
               const conversationsDir = endpoint.conversationsDir || '';
               const fetchRemoteContext =
                 quotaClient && typeof quotaClient.fetchHostConversationPromptContext === 'function'
-                  ? (cid) => quotaClient.fetchHostConversationPromptContext(cid)
+                  ? (cid, opts) => quotaClient.fetchHostConversationPromptContext(cid, opts)
                   : null;
               void (async () => {
                 let out;

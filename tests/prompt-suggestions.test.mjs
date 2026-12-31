@@ -19,6 +19,7 @@ import {
   createPromptSuggestionEngine,
   extractConversationContextFromDb,
   extractConversationContextFromLsPayload,
+  isTurnTextConsistent,
   selectSubstantiveAssistantReply,
   summarizeCompactionCheckpoint
 } from '../core/daemon/prompt-suggest.mjs';
@@ -3497,5 +3498,255 @@ test('backend: remote device (rc~...) without local SQLite fetches multi-turn hi
     w.finishExit(0, 'SIGTERM');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('backend: isTurnTextConsistent matches Markdown/DOM rendering and rejects different turns sharing boilerplate', () => {
+  assert.equal(
+    isTurnTextConsistent(
+      '修复总结\n1. 已修复 quota-client.mjs 的分页逻辑\n2. 运行 npm test 全部通过\nbashCopy\nnpm test',
+      '### 修复总结\n1. 已修复 `quota-client.mjs` 的分页逻辑\n2. 运行 `npm test` 全部通过\n```bash\nnpm test\n```'
+    ),
+    true
+  );
+  // Multi-part DB reply containing DOM's final visible paragraph
+  assert.equal(
+    isTurnTextConsistent(
+      '已定位到原因，是缓存键没有区分远端版本，已经修好并部署了。',
+      '我先检查一下配置文件和日志...\n\n已定位到原因，是缓存键没有区分远端版本，已经修好并部署了。'
+    ),
+    true
+  );
+  // Different turns that end with the exact same closing phrase must NOT falsely match
+  assert.equal(
+    isTurnTextConsistent(
+      '已把 A 款优惠券改为满 100 减 20 并重新保存，库存核对正常。本阶段已落档收尾，建议归档并新开对话再做下一步，避免越聊越偏。',
+      '已核查完 3 个商品的促销配置，发现 A 款优惠券还没生效。本阶段已落档收尾，建议归档并新开对话再做下一步，避免越聊越偏。'
+    ),
+    false
+  );
+  assert.equal(isTurnTextConsistent('好的', '好的，已重启服务'), false);
+  assert.equal(isTurnTextConsistent('继续', '继续'), true);
+});
+
+test('backend: remote device (rc~...) lagging LS snapshot (1+ full turns behind DOM) never repeats old cached prediction and merges fresh DOM turns', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-ps-remote-stale-'));
+  const rcCid = 'rc~Office-Mac~aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+  // Remote LS stays stuck on Turn 1 even after the user completes Turn 2 & Turn 3 in DOM
+  const staleRemoteSteps = [
+    {
+      type: 'CORTEX_STEP_TYPE_USER_INPUT',
+      status: 'CORTEX_STEP_STATUS_DONE',
+      userInput: { userResponse: '检查远端店铺 A 的优惠券设置' }
+    },
+    {
+      type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+      status: 'CORTEX_STEP_STATUS_DONE',
+      plannerResponse: { response: '已核查完店铺 A，优惠券尚未生效，需要重新保存。' }
+    }
+  ];
+
+  const fetchedHints = [];
+  const quotaClient = createQuotaClient({
+    discoverProcessesFn: async () => [{ pid: 88, ports: [24567] }],
+    resolveCredentialFn: async () => ({ pid: 88, port: 24567, csrf: 'tok', source: 'ls-daemon-json' }),
+    streamFrameFn: async () => ({
+      update: {
+        status: 'CASCADE_RUN_STATUS_IDLE',
+        fullyIdle: true,
+        mainTrajectoryUpdate: { stepsUpdate: { totalLength: staleRemoteSteps.length } }
+      }
+    }),
+    rpcFn: async (_srv, method, body) => {
+      assert.equal(method, 'GetCascadeTrajectorySteps');
+      return { steps: staleRemoteSteps.slice(body.stepOffset) };
+    }
+  });
+
+  const spawned = [];
+  const engine = createPromptSuggestionEngine({
+    maxTurnsPerWorker: 8,
+    getConfig: () => ({ enabled: true, modules: { promptSuggestions: true } }),
+    getDatabaseSync: () => DatabaseSync,
+    fetchRemoteContext: (id, opts) => {
+      fetchedHints.push({ id, force: Boolean(opts?.force), cacheHint: opts?.cacheHint || '' });
+      return quotaClient.fetchHostConversationPromptContext(id, opts);
+    },
+    resolveBin: () => '/usr/local/bin/agy',
+    spawnImpl: (bin, args) => {
+      const c = createMockChild(bin, args);
+      spawned.push(c);
+      return c;
+    }
+  });
+
+  try {
+    engine.syncState();
+    const w = spawned[0];
+    w.emitStdout({ event: 'init' });
+
+    // Turn 1: DOM matches LS -> cached under ls2 revision
+    const p1 = engine.suggestWithMeta({
+      fingerprint: 'fp-turn-1',
+      conversationId: rcCid,
+      conversationsDir: tmpDir,
+      lastUser: '检查远端店铺 A 的优惠券设置',
+      lastAssistant: '已核查完店铺 A，优惠券尚未生效，需要重新保存。'
+    });
+    await wait(15);
+    assert.equal(w.written.length, 1);
+    w.emitStdout({ event: 'result', result: { response: '把店铺 A 优惠券重新保存一下' } });
+    assert.deepEqual(await p1, { completed: true, suggestion: '把店铺 A 优惠券重新保存一下' });
+
+    // Turn 2: DOM already rendered Turn 2, while remote LS is STILL stuck on completed Turn 1!
+    // Must NOT hit Turn 1's ls2 cache and must predict from Turn 2's fresh DOM content.
+    const p2 = engine.suggestWithMeta({
+      fingerprint: 'fp-turn-2',
+      conversationId: rcCid,
+      conversationsDir: tmpDir,
+      recentHistory: [
+        {
+          user: '检查远端店铺 A 的优惠券设置',
+          assistant: '已核查完店铺 A，优惠券尚未生效，需要重新保存。'
+        }
+      ],
+      lastUser: '把店铺 A 优惠券重新保存一下，再查一下库存',
+      lastAssistant: '优惠券已保存生效，但发现 SKU-02 库存只剩 3 件，建议补货。'
+    });
+    await wait(15);
+    assert.equal(w.written.length, 2, 'must NOT hit stale Turn 1 cache when DOM moved to Turn 2');
+    assert.ok(w.written[1].includes('SKU-02 库存只剩 3 件'), 'must send fresh DOM Turn 2 assistant reply');
+    assert.ok(w.written[1].includes('优惠券尚未生效'), 'must keep Turn 1 in history');
+    w.emitStdout({ event: 'result', result: { response: '给 SKU-02 补货 200 件' } });
+    assert.deepEqual(await p2, { completed: true, suggestion: '给 SKU-02 补货 200 件' });
+
+    // Turn 3 (LS still stuck on Turn 1, 2 turns behind!): must preserve Turn 1 + Turn 2 in history and predict from Turn 3
+    const p3 = engine.suggestWithMeta({
+      fingerprint: 'fp-turn-3',
+      conversationId: rcCid,
+      conversationsDir: tmpDir,
+      recentHistory: [
+        {
+          user: '检查远端店铺 A 的优惠券设置',
+          assistant: '已核查完店铺 A，优惠券尚未生效，需要重新保存。'
+        },
+        {
+          user: '把店铺 A 优惠券重新保存一下，再查一下库存',
+          assistant: '优惠券已保存生效，但发现 SKU-02 库存只剩 3 件，建议补货。'
+        }
+      ],
+      lastUser: '给 SKU-02 补货 200 件',
+      lastAssistant: '已把 SKU-02 库存补到 203 件，前后台显示一致。'
+    });
+    await wait(15);
+    assert.equal(w.written.length, 3, 'must NOT repeat Turn 1 or Turn 2 on Turn 3');
+    assert.ok(w.written[2].includes('SKU-02 库存只剩 3 件'), 'must merge intermediate Turn 2 from DOM history');
+    assert.ok(w.written[2].includes('已把 SKU-02 库存补到 203 件'), 'must predict based on latest Turn 3');
+    w.emitStdout({ event: 'result', result: { response: '顺手把直通车预算恢复到 500' } });
+    assert.deepEqual(await p3, { completed: true, suggestion: '顺手把直通车预算恢复到 500' });
+
+    assert.deepEqual(
+      fetchedHints.map((x) => x.cacheHint),
+      ['fp-turn-1', 'fp-turn-2', 'fp-turn-3']
+    );
+
+    quotaClient.stop();
+    engine.stop();
+    w.finishExit(0, 'SIGTERM');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('backend: fetchHostConversationPromptContext does not truncate steps beyond stale stream totalLength, overlays stream tail steps, bypasses cache on new hint, and never returns stale cache on RPC error', async () => {
+  const rcCid = 'rc~Office-Mac~12345678-1234-4234-8234-1234567890ab';
+  let phase = 1;
+  let streamCalls = 0;
+  const rehydrationFlags = [];
+
+  const baseSteps = [
+    { type: 'CORTEX_STEP_TYPE_USER_INPUT', status: 'CORTEX_STEP_STATUS_DONE', userInput: { userResponse: '第一轮问题' } },
+    { type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', status: 'CORTEX_STEP_STATUS_DONE', plannerResponse: { response: '第一轮答复' } }
+  ];
+  const turn2Steps = [
+    ...baseSteps,
+    { type: 'CORTEX_STEP_TYPE_USER_INPUT', status: 'CORTEX_STEP_STATUS_DONE', userInput: { userResponse: '第二轮问题' } },
+    { type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', status: 'CORTEX_STEP_STATUS_DONE', plannerResponse: { response: '第二轮最新答复' } }
+  ];
+
+  const quotaClient = createQuotaClient({
+    discoverProcessesFn: async () => [{ pid: 99, ports: [25678] }],
+    resolveCredentialFn: async () => ({ pid: 99, port: 25678, csrf: 'tok', source: 'ls-daemon-json' }),
+    streamFrameFn: async (_srv, _method, body) => {
+      streamCalls += 1;
+      rehydrationFlags.push(Boolean(body.disableRehydration));
+      if (phase === 1) {
+        // Stream reports stale totalLength=2, while GetCascadeTrajectorySteps already has 4 steps (Turn 2)
+        return {
+          update: {
+            status: 'CASCADE_RUN_STATUS_IDLE',
+            fullyIdle: true,
+            mainTrajectoryUpdate: { stepsUpdate: { totalLength: 2 } }
+          }
+        };
+      }
+      if (phase === 2) {
+        // Stream has fresh tail steps (index 2, 3), while GetCascadeTrajectorySteps lags at 2 steps
+        return {
+          update: {
+            status: 'CASCADE_RUN_STATUS_IDLE',
+            fullyIdle: true,
+            mainTrajectoryUpdate: {
+              stepsUpdate: {
+                totalLength: 4,
+                indices: [2, 3],
+                steps: turn2Steps.slice(2)
+              }
+            }
+          }
+        };
+      }
+      throw new Error('transient remote timeout');
+    },
+    rpcFn: async (_srv, method, body) => {
+      if (phase === 1) {
+        assert.equal(method, 'GetCascadeTrajectorySteps');
+        return { steps: turn2Steps.slice(body.stepOffset) };
+      }
+      if (phase === 2) {
+        if (method === 'GetCascadeTrajectorySteps') {
+          return { steps: baseSteps.slice(body.stepOffset) };
+        }
+        return { trajectory: { steps: baseSteps } };
+      }
+      throw new Error('transient rpc error');
+    }
+  });
+
+  try {
+    // Phase 1: stale stream totalLength=2 MUST NOT chop off steps 2 & 3 returned by GetCascadeTrajectorySteps
+    const ctx1 = await quotaClient.fetchHostConversationPromptContext(rcCid, { cacheHint: 'hint-1' });
+    assert.equal(ctx1.totalSteps, 4);
+    assert.equal(ctx1.steps.length, 4);
+    assert.equal(ctx1.steps[3].assistantText, '第二轮最新答复');
+
+    // Phase 2: different cacheHint within 1500ms MUST bypass TTL cache and overlay fresher stream tail steps
+    phase = 2;
+    const ctx2 = await quotaClient.fetchHostConversationPromptContext(rcCid, { cacheHint: 'hint-2' });
+    assert.equal(streamCalls, 2, 'new cacheHint must bypass 1500ms TTL cache');
+    assert.equal(ctx2.totalSteps, 4);
+    assert.equal(ctx2.steps[3].assistantText, '第二轮最新答复');
+
+    // Force on rc~ must request disableRehydration=false directly
+    const ctxForce = await quotaClient.fetchHostConversationPromptContext(rcCid, { force: true, cacheHint: 'hint-force' });
+    assert.equal(ctxForce.steps[3].assistantText, '第二轮最新答复');
+    assert.equal(rehydrationFlags.at(-1), false, 'force on rc~ must rehydrate immediately');
+
+    // Phase 3: transient RPC error must return null (NEVER silently return stale cached payload)
+    phase = 3;
+    const ctxErr = await quotaClient.fetchHostConversationPromptContext(rcCid, { cacheHint: 'hint-3' });
+    assert.equal(ctxErr, null);
+  } finally {
+    quotaClient.stop();
   }
 });

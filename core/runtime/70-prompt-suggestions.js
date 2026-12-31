@@ -1707,7 +1707,7 @@
             if (pane.turn === undefined || pane.generating === undefined) {
               evaluatePane(pane);
             }
-            const scopeMatches = !state.scopeKey || state.scopeKey === pane.scopeKey;
+            const scopeMatches = !state.scopeKey || isSamePaneScopeKey(state.scopeKey, pane.scopeKey);
             const fpMatches = isMatchingTurnFingerprint(pane, state.currentFingerprint);
             if (!pane.generating && scopeMatches && fpMatches) {
               activeText = state.currentSuggestion;
@@ -1898,7 +1898,7 @@
         if (
           pane.generating ||
           !isMatchingTurnFingerprint(pane, state.currentFingerprint) ||
-          (state.scopeKey && state.scopeKey !== pane.scopeKey)
+          (state.scopeKey && !isSamePaneScopeKey(state.scopeKey, pane.scopeKey))
         ) {
           reconcilePaneState(pane, state);
           syncOverlays(panes);

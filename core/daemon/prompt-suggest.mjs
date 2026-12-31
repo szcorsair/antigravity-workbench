@@ -491,6 +491,94 @@ function turnHash(user, assistant) {
   return (hash >>> 0).toString(16);
 }
 
+function normalizeTurnCompareText(text) {
+  let s = String(text || '');
+  if (!s) return '';
+  s = s.replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1');
+  s = s.replace(/\n\.\.\.\n/g, ' ');
+  return s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+}
+
+function buildNgramSet(normStr, n) {
+  const sample = normStr.length <= 1200 ? normStr : `${normStr.slice(0, 600)}${normStr.slice(-600)}`;
+  const set = new Set();
+  for (let i = 0; i <= sample.length - n; i++) {
+    set.add(sample.slice(i, i + n));
+  }
+  return set;
+}
+
+export function isTurnTextConsistent(domText, dbText) {
+  const a = normalizeTurnCompareText(domText);
+  const b = normalizeTurnCompareText(dbText);
+  if (!a && !b) return true;
+  if (!a || !b) return false;
+  if (a === b) return true;
+
+  const shorter = a.length <= b.length ? a : b;
+  const longer = a.length <= b.length ? b : a;
+  if (shorter.length < 8) return false;
+  if (shorter.length >= 16 && longer.includes(shorter)) return true;
+
+  const n = shorter.length >= 24 ? 3 : 2;
+  const threshold = shorter.length >= 24 ? 0.65 : 0.75;
+  const setA = buildNgramSet(a, n);
+  const setB = buildNgramSet(b, n);
+  const denom = Math.min(setA.size, setB.size);
+  if (denom <= 0) return false;
+  let overlap = 0;
+  const [small, large] = setA.size <= setB.size ? [setA, setB] : [setB, setA];
+  for (const g of small) {
+    if (large.has(g)) overlap += 1;
+  }
+  return overlap / denom >= threshold;
+}
+
+function mergeLaggingHistory(dbCtx, domRecentHistory) {
+  const merged = [...(dbCtx.recentHistory || [])];
+  if (dbCtx.lastAssistant) {
+    merged.push({ user: dbCtx.lastUser, assistant: dbCtx.lastAssistant });
+  }
+  if (!Array.isArray(domRecentHistory) || domRecentHistory.length === 0) {
+    return formatHistory(merged.slice(-8));
+  }
+  const lastKnown = merged.length > 0 ? merged[merged.length - 1] : null;
+  let matchIdx = -1;
+  if (lastKnown && lastKnown.assistant) {
+    for (let i = domRecentHistory.length - 1; i >= 0; i--) {
+      const h = domRecentHistory[i];
+      if (!h || !h.assistant) continue;
+      if (
+        isTurnTextConsistent(h.assistant, lastKnown.assistant) &&
+        (!h.user || !lastKnown.user || isTurnTextConsistent(h.user, lastKnown.user))
+      ) {
+        matchIdx = i;
+        break;
+      }
+    }
+  }
+  const extraDomTurns =
+    matchIdx >= 0
+      ? domRecentHistory.slice(matchIdx + 1)
+      : domRecentHistory.filter(
+          (h) =>
+            h &&
+            h.assistant &&
+            !merged.some(
+              (m) =>
+                m &&
+                isTurnTextConsistent(h.assistant, m.assistant) &&
+                (!h.user || !m.user || isTurnTextConsistent(h.user, m.user))
+            )
+        );
+  for (const t of extraDomTurns) {
+    if (t && (t.user || t.assistant)) {
+      merged.push({ user: t.user || '', assistant: t.assistant || '' });
+    }
+  }
+  return formatHistory(merged.slice(-8));
+}
+
 export function extractConversationContextFromDb(
   conversationId,
   conversationsDir,
@@ -1992,7 +2080,10 @@ export function createPromptSuggestionEngine({
     const effectiveFetchRemote = callFetchRemoteContext || fetchRemoteContext;
     if (!dbCtx && conversationId && typeof effectiveFetchRemote === 'function') {
       try {
-        const lsPayload = await effectiveFetchRemote(conversationId);
+        const lsPayload = await effectiveFetchRemote(conversationId, {
+          force: Boolean(force || manual),
+          cacheHint: String(fingerprint || '').trim()
+        });
         if (lsPayload) {
           dbCtx = extractConversationContextFromLsPayload(lsPayload);
         }
@@ -2014,27 +2105,43 @@ export function createPromptSuggestionEngine({
       if (!manual && (dbCtx.hasActiveSteps || (justCompacted && !dbCtx.justCompacted))) {
         return { completed: false, suggestion: '' };
       }
+      const domMatchesDbLast = Boolean(
+        domLastAssistant &&
+          dbCtx.lastAssistant &&
+          isTurnTextConsistent(domLastAssistant, dbCtx.lastAssistant) &&
+          (!domLastUser || !dbCtx.lastUser || isTurnTextConsistent(domLastUser, dbCtx.lastUser))
+      );
+      const domMatchesDbHistory = Boolean(
+        domLastAssistant &&
+          !domMatchesDbLast &&
+          Array.isArray(dbCtx.recentHistory) &&
+          dbCtx.recentHistory.some(
+            (h) =>
+              h &&
+              isTurnTextConsistent(domLastAssistant, h.assistant) &&
+              (!domLastUser || !h.user || isTurnTextConsistent(domLastUser, h.user))
+          )
+      );
+      const domAheadOfDb = Boolean(
+        domLastAssistant && !justCompacted && !domMatchesDbLast && !domMatchesDbHistory
+      );
       const dbLagsBehindDom = Boolean(
         domLastAssistant &&
-          (dbCtx.hasPendingUserTurn || (!dbCtx.lastAssistant && !dbCtx.justCompacted))
+          (dbCtx.hasPendingUserTurn || (!dbCtx.lastAssistant && !dbCtx.justCompacted) || domAheadOfDb)
       );
       const baseSrc = dbCtx.source === 'ls' ? 'ls' : 'db';
       ctxSource = dbLagsBehindDom ? `${baseSrc}+dom` : baseSrc;
       effectiveInitialGoal = dbCtx.initialGoal || domInitialGoal;
       effectiveCompactionSummary = dbCtx.compactionSummary || '';
       if (dbLagsBehindDom) {
-        // Preserve DB full history/compaction summary while using freshly rendered DOM final turn
-        const mergedHistory = [...(dbCtx.recentHistory || [])];
-        if (dbCtx.lastAssistant) {
-          mergedHistory.push({ user: dbCtx.lastUser, assistant: dbCtx.lastAssistant });
-        }
-        effectiveRecentHistory = formatHistory(mergedHistory);
+        // Preserve DB/LS full history & compaction summary while using freshly rendered DOM final turn
+        effectiveRecentHistory = mergeLaggingHistory(dbCtx, domRecentHistory);
         effectiveLastUser = domLastUser || dbCtx.latestUserText || dbCtx.lastUser;
         effectiveLastAssistant = domLastAssistant;
         effectiveJustCompacted = false;
-        if (fingerprint) {
-          cacheFingerprint = `${fingerprint}|${dbCtx.dbRevision}`;
-        }
+        cacheFingerprint = fingerprint
+          ? `${fingerprint}|${dbCtx.dbRevision}`
+          : `dom:${conversationId}:${turnHash(effectiveLastUser, effectiveLastAssistant)}|${dbCtx.dbRevision}`;
       } else {
         effectiveRecentHistory = dbCtx.recentHistory || [];
         effectiveLastUser = dbCtx.lastUser || domLastUser;

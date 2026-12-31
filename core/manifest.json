@@ -65,8 +65,8 @@
       "bytes": 9647
     },
     "daemon/cdp-bridge.mjs": {
-      "sha256": "7dfe7e50de36657808edce049f7ba6fed712796c2d9dd5a8396d41f3c0dc2318",
-      "bytes": 88957
+      "sha256": "1849c11afd277f9767bf5a08efe9d56d517a3b1e31b6fb4672a17d743051b8c0",
+      "bytes": 88969
     },
     "daemon/cdp-relaunch.mjs": {
       "sha256": "8cc26a2c519a329245c2fa3744dbd99b0807c171196ae76c7f7cb349e9788b3b",
@@ -101,16 +101,16 @@
       "bytes": 26752
     },
     "daemon/prompt-suggest.mjs": {
-      "sha256": "329fac147f1c09ac31d609696151b55985dba4950137589ede93288a4e89a836",
-      "bytes": 79113
+      "sha256": "500ad0c5db5b3b0ffb46e5ace514ce2e081b1ab90787a012182dae062d92c5dc",
+      "bytes": 82843
     },
     "daemon/protobuf.mjs": {
       "sha256": "878b9d86e612852e00f8b0fbbcacc307f4f2471d03e7a6ba94d4e3c76a4c6db9",
       "bytes": 9026
     },
     "daemon/quota-client.mjs": {
-      "sha256": "623d24b94a646d927007884fd03a35db7ccd61b8b67c0e58a95c14916989b5da",
-      "bytes": 81020
+      "sha256": "6ce8abdfaa9fff00c231789977b9871093b6a48668789644845b17ae17026f8a",
+      "bytes": 84376
     },
     "daemon/sqlite-metrics.mjs": {
       "sha256": "c76cf0f95f8afcd426ccd932e3e6af7b614ea2f7052188117e2803b2e09a9e62",
@@ -201,8 +201,8 @@
       "bytes": 125032
     },
     "runtime/70-prompt-suggestions.js": {
-      "sha256": "6aa1ff6f2e079d938921def9f96e63b7cfae4e52a2d6cf613b28ffdc0ac536d1",
-      "bytes": 89643
+      "sha256": "81b9d017be14d4e4e6a5c3b6cc4180540aa23c04e5496555eb1907407ac9a066",
+      "bytes": 89678
     },
     "runtime/75-settings-ui.js": {
       "sha256": "6a5f7bee883d96e99d365b598a7ee2b7f4b3856d7d1a62ad034994985d2fb793",

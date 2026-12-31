@@ -1829,15 +1829,17 @@ export function createQuotaClient({
     return task;
   }
 
-  async function fetchHostConversationPromptContext(conversationId, { force = false } = {}) {
+  async function fetchHostConversationPromptContext(conversationId, { force = false, cacheHint = '' } = {}) {
     const cid = normalizeConversationId(conversationId);
     if (!cid) return null;
+    const hint = String(cacheHint || '').trim();
     const now = nowFn();
     const cached = hostPromptCtxCache.get(cid);
     if (cached) setHostMetricsEntry(hostPromptCtxCache, cid, cached);
-    if (!force && cached && now - cached.at < 1500) return cached.value;
-    if (hostPromptCtxPending.has(cid)) return hostPromptCtxPending.get(cid);
-    if (!force && !cached && hostPromptCtxFailedAt.has(cid) && now - hostPromptCtxFailedAt.get(cid) < 3000) return null;
+    if (!force && cached && (!hint || cached.hint === hint) && now - cached.at < 1500) return cached.value;
+    const pendingEntry = hostPromptCtxPending.get(cid);
+    if (!force && pendingEntry && (!hint || pendingEntry.hint === hint)) return pendingEntry.promise;
+    if (!force && !cached && !hint && hostPromptCtxFailedAt.has(cid) && now - hostPromptCtxFailedAt.get(cid) < 3000) return null;
 
     const extractLsUserText = (ui) => {
       if (!ui || typeof ui !== 'object') return '';
@@ -1881,29 +1883,43 @@ export function createQuotaClient({
       return out;
     };
 
+    const hasRicherPromptFields = (nextStep, prevStep) => {
+      if (!prevStep) return true;
+      if (nextStep.userText && !prevStep.userText) return true;
+      if (nextStep.assistantText && (!prevStep.assistantText || nextStep.assistantText.length > prevStep.assistantText.length)) {
+        return true;
+      }
+      if (nextStep.checkpointSummary && !prevStep.checkpointSummary) return true;
+      if (nextStep.status && !prevStep.status) return true;
+      return false;
+    };
+
+    const entry = { hint, promise: null };
     const task = (async () => {
       let server = await discover(false);
-      if (!server) return cached?.value ?? null;
+      if (!server) return null;
+      const isRemote = cid.startsWith('rc~');
+      const initialDisableRehydration = !(force && isRemote);
       const probe = (disableRehydration = true) =>
         streamFrameFn(
           server,
           'StreamAgentStateUpdates',
           {
             conversationId: cid,
-            initialStepsPageBounds: { startIndex: -12 },
+            initialStepsPageBounds: { startIndex: -20 },
             trajectoryVerbosity: 1,
             disableRehydration
           },
-          { timeoutMs: 5000, waitForContextMs: cid.startsWith('rc~') ? 350 : 0 }
+          { timeoutMs: 5000, waitForContextMs: isRemote ? 350 : 0 }
         );
       let frame;
       try {
-        frame = await probe(true);
+        frame = await probe(initialDisableRehydration);
       } catch (err) {
         if (!invalidateIfEndpointLost(server, err)) throw err;
         server = await discover(true);
-        if (!server) return cached?.value ?? null;
-        frame = await probe(true);
+        if (!server) return null;
+        frame = await probe(initialDisableRehydration);
       }
 
       const readSummary = (rawFrame) => {
@@ -1912,13 +1928,25 @@ export function createQuotaClient({
         const pCtx = parseHostContextUsage(rawFrame);
         const sLen = safeTokenCount(sUpd?.totalLength);
         const sCountFromCtx = pCtx?.lastStepIndex != null ? pCtx.lastStepIndex + 1 : null;
-        const total = Math.max(sLen ?? 0, sCountFromCtx ?? 0);
-        const hasAny = Boolean(pCtx || total > 0 || (Array.isArray(sUpd?.steps) && sUpd.steps.length > 0));
-        return { upd, total, hasAny };
+        const rawTailSteps = Array.isArray(sUpd?.steps) ? sUpd.steps : [];
+        const rawTailIndices = Array.isArray(sUpd?.indices) ? sUpd.indices : null;
+        let maxTailIdx = -1;
+        if (rawTailIndices) {
+          for (let i = 0; i < rawTailIndices.length; i++) {
+            const idx = Number(rawTailIndices[i]);
+            if (Number.isInteger(idx) && idx > maxTailIdx) maxTailIdx = idx;
+          }
+        }
+        const total = Math.max(sLen ?? 0, sCountFromCtx ?? 0, maxTailIdx >= 0 ? maxTailIdx + 1 : 0);
+        const tailIndices = rawTailIndices
+          ? rawTailIndices
+          : rawTailSteps.map((_, i) => Math.max(0, total - rawTailSteps.length) + i);
+        const hasAny = Boolean(pCtx || total > 0 || rawTailSteps.length > 0);
+        return { upd, total, hasAny, rawTailSteps, tailIndices };
       };
 
       let summary = readSummary(frame);
-      if (!summary.hasAny && (force || cid.startsWith('rc~'))) {
+      if (!summary.hasAny && initialDisableRehydration && (force || isRemote)) {
         const rehydrated = await probe(false).catch(() => null);
         if (rehydrated) {
           const nextSum = readSummary(rehydrated);
@@ -1929,41 +1957,64 @@ export function createQuotaClient({
         }
       }
 
-      const totalSteps = summary.total;
+      const streamTotalSteps = summary.total;
       const runStatus = summary.upd?.status || '';
       const fullyIdle = summary.upd?.fullyIdle === true;
-      if (totalSteps <= 0) return null;
+      if (streamTotalSteps <= 0) return null;
 
-      const TAIL_WINDOW = 80;
-      const startOffset = Math.max(0, totalSteps - TAIL_WINDOW);
-      const slimSteps = [];
-      let offset = startOffset;
-      for (let page = 0; page < 5 && offset < totalSteps; page++) {
+      const TAIL_WINDOW = 160;
+      const MAX_PAGES = 10;
+      const MAX_BATCH_STEPS = 2000;
+      const initialStartOffset = Math.max(0, streamTotalSteps - TAIL_WINDOW);
+      const stepByIdx = new Map();
+      let effectiveTotalSteps = streamTotalSteps;
+      let offset = initialStartOffset;
+      let reachedEnd = false;
+
+      for (let page = 0; page < MAX_PAGES; page++) {
         try {
           const res = await rpcFn(server, 'GetCascadeTrajectorySteps', { cascadeId: cid, stepOffset: offset }, { timeoutMs: 6000 });
           const batch = res?.steps;
-          if (!Array.isArray(batch) || batch.length === 0) break;
-          const limit = Math.min(batch.length, totalSteps - offset);
-          for (let i = 0; i < limit; i++) {
-            const slim = slimPromptStep(batch[i], offset + i);
-            if (slim) slimSteps.push(slim);
+          if (!Array.isArray(batch) || batch.length === 0) {
+            if (offset >= effectiveTotalSteps) reachedEnd = true;
+            break;
           }
-          offset += limit;
+          const batchLen = Math.min(batch.length, MAX_BATCH_STEPS);
+          for (let i = 0; i < batchLen; i++) {
+            const stepIdx = offset + i;
+            const slim = slimPromptStep(batch[i], stepIdx);
+            if (slim) stepByIdx.set(stepIdx, slim);
+          }
+          offset += batchLen;
+          if (offset > effectiveTotalSteps) {
+            effectiveTotalSteps = offset;
+            // Stream totalLength lagged behind actual steps; probe once more only if this looked like a full page
+            if (batchLen < 20) {
+              reachedEnd = true;
+              break;
+            }
+          } else if (offset >= effectiveTotalSteps) {
+            reachedEnd = true;
+            break;
+          }
         } catch (err) {
           invalidateIfEndpointLost(server, err);
           break;
         }
       }
 
-      if (slimSteps.length === 0) {
+      if (stepByIdx.size === 0 || (!reachedEnd && offset < effectiveTotalSteps)) {
         try {
           const fullRes = await rpcFn(server, 'GetCascadeTrajectory', { cascadeId: cid }, { timeoutMs: 8000 });
           const allSteps = fullRes?.trajectory?.steps;
           if (Array.isArray(allSteps) && allSteps.length > 0) {
+            if (allSteps.length > effectiveTotalSteps) effectiveTotalSteps = allSteps.length;
             const sliceStart = Math.max(0, allSteps.length - TAIL_WINDOW);
             for (let i = sliceStart; i < allSteps.length; i++) {
               const slim = slimPromptStep(allSteps[i], i);
-              if (slim) slimSteps.push(slim);
+              if (slim && hasRicherPromptFields(slim, stepByIdx.get(i))) {
+                stepByIdx.set(i, slim);
+              }
             }
           }
         } catch (err) {
@@ -1971,7 +2022,24 @@ export function createQuotaClient({
         }
       }
 
-      if (slimSteps.length === 0) return null;
+      // Overlay fresh tail steps delivered by StreamAgentStateUpdates (guards against stale/incomplete GetCascadeTrajectorySteps)
+      for (let i = 0; i < summary.rawTailSteps.length; i++) {
+        const idx = Number(summary.tailIndices[i]);
+        if (!Number.isInteger(idx) || idx < 0) continue;
+        if (idx + 1 > effectiveTotalSteps) effectiveTotalSteps = idx + 1;
+        const slim = slimPromptStep(summary.rawTailSteps[i], idx);
+        if (slim && hasRicherPromptFields(slim, stepByIdx.get(idx))) {
+          stepByIdx.set(idx, slim);
+        }
+      }
+
+      if (stepByIdx.size === 0) return null;
+
+      const sortedIndices = [...stepByIdx.keys()].sort((a, b) => a - b);
+      const trimmedIndices = sortedIndices.length > TAIL_WINDOW ? sortedIndices.slice(-TAIL_WINDOW) : sortedIndices;
+      const slimSteps = trimmedIndices.map((idx) => stepByIdx.get(idx));
+      const startOffset = trimmedIndices[0];
+      const totalSteps = effectiveTotalSteps;
 
       let firstUserText = '';
       const hasCheckpointInTail = slimSteps.some((s) => Boolean(s.checkpointSummary && !s.intentOnly));
@@ -1995,24 +2063,25 @@ export function createQuotaClient({
       }
 
       const value = { cid, runStatus, fullyIdle, totalSteps, startOffset, firstUserText, steps: slimSteps };
-      if (hostPromptCtxPending.get(cid) === task) {
-        setHostMetricsEntry(hostPromptCtxCache, cid, { value, at: nowFn() });
+      if (hostPromptCtxPending.get(cid) === entry) {
+        setHostMetricsEntry(hostPromptCtxCache, cid, { value, hint, at: nowFn() });
         hostPromptCtxFailedAt.delete(cid);
       }
       return value;
     })()
-      .catch(() => cached?.value ?? null)
+      .catch(() => null)
       .then((val) => {
-        if (hostPromptCtxPending.get(cid) === task && !val) {
+        if (hostPromptCtxPending.get(cid) === entry && !val) {
           setHostMetricsEntry(hostPromptCtxFailedAt, cid, nowFn());
         }
         return val;
       })
       .finally(() => {
-        if (hostPromptCtxPending.get(cid) === task) hostPromptCtxPending.delete(cid);
+        if (hostPromptCtxPending.get(cid) === entry) hostPromptCtxPending.delete(cid);
       });
 
-    setHostMetricsEntry(hostPromptCtxPending, cid, task);
+    entry.promise = task;
+    setHostMetricsEntry(hostPromptCtxPending, cid, entry);
     return task;
   }
 
