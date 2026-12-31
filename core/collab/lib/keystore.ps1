@@ -81,11 +81,13 @@ $record.data = [Convert]::ToBase64String($result)
 if (!$save) { $record | ConvertTo-Json -Compress; exit }
 [IO.Directory]::CreateDirectory($dir) | Out-Null
 $user = [Security.Principal.WindowsIdentity]::GetCurrent().User
-$acl = [Security.AccessControl.DirectorySecurity]::new()
-$acl.SetOwner($user)
+$acl = [IO.Directory]::GetAccessControl($dir,[Security.AccessControl.AccessControlSections]::Access)
 $acl.SetAccessRuleProtection($true,$false)
+foreach ($rule in @($acl.GetAccessRules($true,$false,[Security.Principal.SecurityIdentifier]))) {
+    $null = $acl.RemoveAccessRuleSpecific($rule)
+}
 $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($user,'FullControl','ContainerInherit,ObjectInherit','None','Allow'))
-Set-Acl -LiteralPath $dir -AclObject $acl
+[IO.Directory]::SetAccessControl($dir,$acl)
 $tmp = Join-Path $dir ([IO.Path]::GetRandomFileName())
 [IO.File]::WriteAllText($tmp,($record | ConvertTo-Json -Compress))
 if ([IO.File]::Exists($file)) { [IO.File]::Replace($tmp,$file,$null) }

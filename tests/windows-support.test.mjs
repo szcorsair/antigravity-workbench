@@ -411,3 +411,13 @@ int main() {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('Windows keystore.ps1 locks directory DACL without Set-Acl or SetOwner (works at Medium integrity)', () => {
+  const script = fs.readFileSync(path.join(ROOT_DIR, 'core', 'collab', 'lib', 'keystore.ps1'), 'utf8');
+  assert.ok(!/\bSet-Acl\b/i.test(script), 'Set-Acl requires SeSecurityPrivilege when paired with new DirectorySecurity/SetOwner');
+  assert.ok(!/\.SetOwner\s*\(/i.test(script), 'SetOwner requires elevated privilege under UAC Medium integrity');
+  assert.ok(script.includes('[IO.Directory]::GetAccessControl($dir,[Security.AccessControl.AccessControlSections]::Access)'));
+  assert.ok(script.includes('[IO.Directory]::SetAccessControl($dir,$acl)'));
+  assert.ok(script.includes('$acl.SetAccessRuleProtection($true,$false)'));
+  assert.ok(script.includes('$acl.RemoveAccessRuleSpecific($rule)'));
+});
