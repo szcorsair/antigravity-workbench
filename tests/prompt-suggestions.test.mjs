@@ -3645,9 +3645,13 @@ test('backend: remote device (rc~...) lagging LS snapshot (1+ full turns behind 
     w.emitStdout({ event: 'result', result: { response: '顺手把直通车预算恢复到 500' } });
     assert.deepEqual(await p3, { completed: true, suggestion: '顺手把直通车预算恢复到 500' });
 
-    assert.deepEqual(
-      fetchedHints.map((x) => x.cacheHint),
-      ['fp-turn-1', 'fp-turn-2', 'fp-turn-3']
+    assert.ok(
+      fetchedHints.some((x) => x.cacheHint === 'fp-turn-2' && x.force === true),
+      'must automatically trigger a forced remote rehydration retry when non-forced LS lags behind DOM'
+    );
+    assert.ok(
+      fetchedHints.some((x) => x.cacheHint === 'fp-turn-3' && x.force === true),
+      'must also trigger forced remote rehydration on Turn 3 when LS remains stale'
     );
 
     quotaClient.stop();
@@ -3730,10 +3734,11 @@ test('backend: fetchHostConversationPromptContext does not truncate steps beyond
     assert.equal(ctx1.steps.length, 4);
     assert.equal(ctx1.steps[3].assistantText, '第二轮最新答复');
 
-    // Phase 2: different cacheHint within 1500ms MUST bypass TTL cache and overlay fresher stream tail steps
+    // Phase 2: different cacheHint within 1500ms MUST bypass TTL cache, auto-rehydrate when totalSteps did not advance, and overlay fresher stream tail steps
     phase = 2;
     const ctx2 = await quotaClient.fetchHostConversationPromptContext(rcCid, { cacheHint: 'hint-2' });
-    assert.equal(streamCalls, 2, 'new cacheHint must bypass 1500ms TTL cache');
+    assert.equal(streamCalls, 3, 'new cacheHint must bypass 1500ms TTL cache and auto-rehydrate when stream totalSteps did not advance');
+    assert.deepEqual(rehydrationFlags, [true, true, false]);
     assert.equal(ctx2.totalSteps, 4);
     assert.equal(ctx2.steps[3].assistantText, '第二轮最新答复');
 

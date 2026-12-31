@@ -1946,11 +1946,19 @@ export function createQuotaClient({
       };
 
       let summary = readSummary(frame);
-      if (!summary.hasAny && initialDisableRehydration && (force || isRemote)) {
+      const staleSameTotalOnNewTurn = Boolean(
+        isRemote &&
+          hint &&
+          cached?.value &&
+          cached.hint !== hint &&
+          summary.total > 0 &&
+          summary.total <= Number(cached.value.totalSteps || 0)
+      );
+      if ((!summary.hasAny || staleSameTotalOnNewTurn) && initialDisableRehydration && (force || isRemote)) {
         const rehydrated = await probe(false).catch(() => null);
         if (rehydrated) {
           const nextSum = readSummary(rehydrated);
-          if (nextSum.hasAny) {
+          if (nextSum.hasAny && (!summary.hasAny || nextSum.total >= summary.total)) {
             frame = rehydrated;
             summary = nextSum;
           }
@@ -1988,14 +1996,16 @@ export function createQuotaClient({
           offset += batchLen;
           if (offset > effectiveTotalSteps) {
             effectiveTotalSteps = offset;
-            // Stream totalLength lagged behind actual steps; probe once more only if this looked like a full page
             if (batchLen < 20) {
               reachedEnd = true;
               break;
             }
           } else if (offset >= effectiveTotalSteps) {
-            reachedEnd = true;
-            break;
+            // On remote sessions, streamTotalSteps can lag while a full page lands exactly on it; probe once more only for large pages
+            if (!isRemote || batchLen < 20 || page >= MAX_PAGES - 1) {
+              reachedEnd = true;
+              break;
+            }
           }
         } catch (err) {
           invalidateIfEndpointLost(server, err);

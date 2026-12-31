@@ -101,16 +101,16 @@
       "bytes": 26752
     },
     "daemon/prompt-suggest.mjs": {
-      "sha256": "500ad0c5db5b3b0ffb46e5ace514ce2e081b1ab90787a012182dae062d92c5dc",
-      "bytes": 82843
+      "sha256": "4fc212066dd0b8ca9b4cfb87c602c00c07e7f62a164f256b3a49269d2fa94d44",
+      "bytes": 83465
     },
     "daemon/protobuf.mjs": {
       "sha256": "878b9d86e612852e00f8b0fbbcacc307f4f2471d03e7a6ba94d4e3c76a4c6db9",
       "bytes": 9026
     },
     "daemon/quota-client.mjs": {
-      "sha256": "6ce8abdfaa9fff00c231789977b9871093b6a48668789644845b17ae17026f8a",
-      "bytes": 84376
+      "sha256": "18c71785a1e860a28d7249380f2cbbfd759efe42f7cbacfbc3083a6a55e4bc23",
+      "bytes": 84820
     },
     "daemon/sqlite-metrics.mjs": {
       "sha256": "c76cf0f95f8afcd426ccd932e3e6af7b614ea2f7052188117e2803b2e09a9e62",

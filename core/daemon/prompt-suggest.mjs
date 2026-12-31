@@ -2077,18 +2077,52 @@ export function createPromptSuggestionEngine({
       conversationId && conversationsDir && DatabaseSyncImpl
         ? extractConversationContextFromDb(conversationId, conversationsDir, { DatabaseSyncImpl })
         : null;
+    const isDomAheadOfDbCtx = (ctx) => {
+      if (!ctx || !domLastAssistant || justCompacted) return false;
+      const domMatchesDbLast = Boolean(
+        ctx.lastAssistant &&
+          isTurnTextConsistent(domLastAssistant, ctx.lastAssistant) &&
+          (!domLastUser || !ctx.lastUser || isTurnTextConsistent(domLastUser, ctx.lastUser))
+      );
+      if (domMatchesDbLast) return false;
+      const domMatchesDbHistory = Boolean(
+        Array.isArray(ctx.recentHistory) &&
+          ctx.recentHistory.some(
+            (h) =>
+              h &&
+              isTurnTextConsistent(domLastAssistant, h.assistant) &&
+              (!domLastUser || !h.user || isTurnTextConsistent(domLastUser, h.user))
+          )
+      );
+      return !domMatchesDbHistory;
+    };
+
     const effectiveFetchRemote = callFetchRemoteContext || fetchRemoteContext;
+    const remoteCacheHint = String(fingerprint || '').trim();
     if (!dbCtx && conversationId && typeof effectiveFetchRemote === 'function') {
       try {
         const lsPayload = await effectiveFetchRemote(conversationId, {
           force: Boolean(force || manual),
-          cacheHint: String(fingerprint || '').trim()
+          cacheHint: remoteCacheHint
         });
         if (lsPayload) {
           dbCtx = extractConversationContextFromLsPayload(lsPayload);
         }
       } catch {
         dbCtx = null;
+      }
+      // If non-forced remote LS snapshot lags behind rendered DOM, force one rehydration sync before falling back to ls+dom
+      if (dbCtx && dbCtx.source === 'ls' && !force && !manual && isDomAheadOfDbCtx(dbCtx)) {
+        try {
+          const freshPayload = await effectiveFetchRemote(conversationId, {
+            force: true,
+            cacheHint: remoteCacheHint
+          });
+          if (freshPayload) {
+            const freshCtx = extractConversationContextFromLsPayload(freshPayload);
+            if (freshCtx) dbCtx = freshCtx;
+          }
+        } catch {}
       }
     }
 
@@ -2098,33 +2132,14 @@ export function createPromptSuggestionEngine({
     let effectiveLastUser = domLastUser;
     let effectiveLastAssistant = domLastAssistant;
     let effectiveJustCompacted = Boolean(justCompacted);
-    let cacheFingerprint = String(fingerprint || '').trim();
+    let cacheFingerprint = remoteCacheHint;
     let ctxSource = 'dom';
 
     if (dbCtx) {
       if (!manual && (dbCtx.hasActiveSteps || (justCompacted && !dbCtx.justCompacted))) {
         return { completed: false, suggestion: '' };
       }
-      const domMatchesDbLast = Boolean(
-        domLastAssistant &&
-          dbCtx.lastAssistant &&
-          isTurnTextConsistent(domLastAssistant, dbCtx.lastAssistant) &&
-          (!domLastUser || !dbCtx.lastUser || isTurnTextConsistent(domLastUser, dbCtx.lastUser))
-      );
-      const domMatchesDbHistory = Boolean(
-        domLastAssistant &&
-          !domMatchesDbLast &&
-          Array.isArray(dbCtx.recentHistory) &&
-          dbCtx.recentHistory.some(
-            (h) =>
-              h &&
-              isTurnTextConsistent(domLastAssistant, h.assistant) &&
-              (!domLastUser || !h.user || isTurnTextConsistent(domLastUser, h.user))
-          )
-      );
-      const domAheadOfDb = Boolean(
-        domLastAssistant && !justCompacted && !domMatchesDbLast && !domMatchesDbHistory
-      );
+      const domAheadOfDb = isDomAheadOfDbCtx(dbCtx);
       const dbLagsBehindDom = Boolean(
         domLastAssistant &&
           (dbCtx.hasPendingUserTurn || (!dbCtx.lastAssistant && !dbCtx.justCompacted) || domAheadOfDb)
