@@ -85,7 +85,7 @@ function mount(initial,actions={}) {
     const fields = body.all().map(n=>[n.content,n.attrs,n.value,n.className]);
     assert.doesNotMatch(JSON.stringify([fields,logs]),/mock-(key|secret|claim)|collab_key|claim_token|device_secret|001234|sk-unsafe/);
   };
-  return {calls,nav,timers,pill,drawer,button,find,safe,event:data=>listener('state',data),
+  return {context,calls,nav,timers,pill,drawer,button,find,safe,event:data=>listener('state',data),
     stop:()=>{
       cleanup();
       assert.equal(listeners.size+timers.size,0);
@@ -284,5 +284,113 @@ test('抽屉热切到预览时只读展开技能与规则，保留待办、交�
   await ui.button('待办').click();
   assert.ok(ui.button('开工'));
   ui.safe();
+  ui.stop();
+});
+
+const topics = ['盯主力单品','盘中异动追因','全店体检止血','竞品与大促咨询','退货快递与聊天排查'];
+const cards = topics.map((title,i)=>({title,kind:'skill',isMain:true,path:'skills/'+i+'/SKILL.md',
+  examples:['今天怎么样？','跟昨天比呢？','先看哪里？','下一步做什么？'].map(q=>title+'，'+q)}));
+
+async function cardUI(mode,previewOnly=false) {
+  const ui = mount({...bound,collabSyncRules:!previewOnly},{
+    listSharedAssets:()=>({ok:true,installed:!previewOnly,previewOnly,items:cards,skillsCount:5,rulesCount:0})
+  });
+  const {context}=ui;
+  const {document}=context;
+  const events=[];
+  const paragraph = new Element('p');
+  paragraph.content='\u200b \ufeff';
+  const editor = new Element('div');
+  editor.append(paragraph);
+  editor.focus=()=>{document.activeElement=editor;};
+  editor.querySelector=()=>paragraph;
+  editor.getBoundingClientRect=()=>({width:200,height:50});
+  editor.dispatchEvent=e=>{
+    events.push(e.type);
+    if (mode===e.type) paragraph.content=e.data ?? e.clipboardData.value;
+  };
+  const hidden = {getBoundingClientRect:()=>({width:200,height:0})};
+  document.querySelectorAll=sel=>sel.includes('lexical')?[editor,hidden,{closest:()=>true}]:[];
+  document.createRange=()=>({selectNodeContents:n=>events.push(n===paragraph?'p':'wrong'),collapse:v=>events.push(v)});
+  context.window.getSelection=()=>({removeAllRanges(){},addRange(){}});
+  context.InputEvent=context.ClipboardEvent=class {constructor(type,opts){this.type=type;Object.assign(this,opts);}};
+  context.DataTransfer=class {setData(type,value){this.value=value;}};
+  context.requestAnimationFrame=fn=>setImmediate(fn);
+  context.navigator={clipboard:{writeText:v=>events.push('copy '+v)}};
+  document.execCommand=(cmd,_,value)=>{events.push(cmd);if(mode===cmd) paragraph.content=value;};
+  await flush();
+  await ui.pill.click();
+  await ui.button('规则技能').click();
+  assert.equal(ui.button('发任务'),undefined);
+  return {ui,events,editor,paragraph};
+}
+
+test('五组各四问完整展示，无 main 时优先写 Lexical，保护草稿和只读预览',async()=>{
+  for (const preview of [false,true]) {
+    const {ui,events,editor,paragraph}=await cardUI('beforeinput',preview);
+    const articles=ui.drawer.all().filter(n=>n.tag==='article');
+    assert.equal(articles.length,5);
+    cards.forEach(({title,examples},i)=>{
+      assert.ok(articles[i].textContent.includes(title));
+      assert.equal(articles[i].all().filter(n=>n.className==='cc-example-btn').length,preview?0:4);
+      for (const q of examples) {
+        assert.ok(articles[i].textContent.includes(q));
+        assert.equal(!!ui.button(q),!preview);
+      }
+    });
+    assert.deepEqual(events,[]);
+    if (!preview) {
+      const q=cards[4].examples[3];
+      paragraph.content='我的草稿';
+      await ui.button(q).click();
+      assert.equal(editor.textContent,'我的草稿');
+      assert.equal(ui.drawer.hidden,false);
+      assert.match(ui.drawer.textContent,/已有草稿/);
+      assert.deepEqual(events,['copy '+q]);
+      paragraph.content='\u200d ';
+      await ui.button(q).click();
+      assert.deepEqual(events.slice(1),['p',false,'beforeinput']);
+      assert.equal(editor.textContent,q);
+      assert.equal(ui.drawer.hidden,true);
+    }
+    ui.stop();
+  }
+});
+test('Lexical 逐帧回退粘贴、插入、剪贴板，保留原段落节点',async()=>{
+  for (const mode of ['paste','insertText','none']) {
+    const {ui,events,editor,paragraph}=await cardUI(mode);
+    const q=cards[0].examples[0];
+    await ui.button(q).click();
+    assert.equal(editor.children[0],paragraph);
+    assert.deepEqual(events,['p',false,'beforeinput','paste',...(mode==='paste'?[]:['insertText']),
+      ...(mode==='none'?['copy '+q]:[])]);
+    assert.equal(ui.drawer.hidden,mode!=='none');
+    if (mode!=='none') assert.equal(editor.textContent,q);
+    ui.stop();
+  }
+});
+
+test('主会话优先于三种副窗，段落获焦和无尺寸接口可写，只有副窗时仍可回退',async()=>{
+  for (const pane of ['side-question-tab-composer','subagent-tab-composer','subagent-conversation-pane']) {
+    const {ui,editor,paragraph,events}=await cardUI('beforeinput');
+    const {document}=ui.context;
+    delete editor.getBoundingClientRect;
+    editor.focus=()=>{document.activeElement=paragraph;};
+    const side=new Element('div');
+    side.closest=selector=>selector.includes(pane)?side:null;
+    side.focus=()=>{document.activeElement=side;};
+    side.dispatchEvent=e=>{side.content=e.data;};
+    document.querySelectorAll=()=>[editor,side];
+    const q=cards[1].examples[0];
+    await ui.button(q).click();
+    assert.equal(editor.textContent,q);
+    assert.equal(side.textContent,'');
+    assert.deepEqual(events,['p',false,'beforeinput']);
+    ui.stop();
+  }
+  const {ui,editor}=await cardUI('beforeinput');
+  editor.closest=selector=>selector.includes('subagent-conversation-pane')?editor:null;
+  await ui.button(cards[2].examples[0]).click();
+  assert.equal(editor.textContent,cards[2].examples[0]);
   ui.stop();
 });

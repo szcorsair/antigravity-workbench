@@ -36,22 +36,60 @@
     if (!text) return false;
     let draftBlocked = false;
     try {
-      const scope = (typeof document.querySelector === 'function' && document.querySelector('main')) || document;
-      const candidates = typeof scope.querySelectorAll === 'function'
-        ? Array.from(scope.querySelectorAll('textarea, [contenteditable="true"], [role="textbox"]'))
-            .filter(n => !drawer.contains(n) && !n.disabled && !n.readOnly
-              && !n.closest?.('[role="dialog"], aside, header, nav')
-              && (typeof n.getBoundingClientRect !== 'function' || n.getBoundingClientRect().width > 0))
-        : [];
-      const target = candidates[candidates.length - 1];
+      const visible = selector => Array.from(document.querySelectorAll(selector)).filter(n => {
+        if (drawer.contains(n) || n.disabled || n.readOnly || n.closest?.('[role="dialog"], aside, header, nav')) return false;
+        if (typeof n.getBoundingClientRect !== 'function') return true;
+        const rect = n.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0;
+      });
+      const editors = visible('[data-lexical-editor="true"]');
+      const secondary = '[data-testid="side-question-tab-composer"], [data-testid="subagent-tab-composer"], [data-testid="subagent-conversation-pane"]';
+      const lexical = editors.findLast(n => !n.closest?.(secondary)) || editors.at(-1);
+      const target = lexical || visible('textarea, [contenteditable="true"], [role="textbox"]').at(-1);
       if (target) {
         const isTextarea = target.tagName === 'TEXTAREA' || target.tag === 'textarea';
-        const existing = String(isTextarea ? (target.value ?? '') : (target.textContent ?? '')).trim();
-        if (existing && existing !== text) {
+        const compact = value => String(value ?? '').replace(/[\s\u200b-\u200d\ufeff]+/g,'');
+        const current = () => compact(isTextarea ? target.value : target.textContent);
+        if (current() === compact(text)) return true;
+        if (current()) {
           draftBlocked = true;
         } else {
           target.focus?.();
-          if (isTextarea) {
+          if (lexical) {
+            const selection = window.getSelection?.();
+            if (selection) {
+              const range = document.createRange();
+              range.selectNodeContents(target.querySelector('p') || target);
+              range.collapse(false);
+              selection.removeAllRanges();
+              selection.addRange(range);
+            }
+            const attempts = [
+              () => target.dispatchEvent(new InputEvent('beforeinput',{
+                inputType:'insertText',data:text,bubbles:true,cancelable:true
+              })),
+              () => {
+                const clipboardData = new DataTransfer();
+                clipboardData.setData('text/plain',text);
+                target.dispatchEvent(new ClipboardEvent('paste',{clipboardData,bubbles:true,cancelable:true}));
+              },
+              () => document.execCommand?.('insertText',false,text)
+            ];
+            for (const attempt of attempts) {
+              const focused = document.activeElement;
+              if (!alive || target.isConnected === false ||
+                  (focused && focused !== target && !target.contains?.(focused))) break;
+              try { attempt(); }
+              catch { continue; } // 部分客户端不支持构造剪贴板事件。
+              await new Promise(resolve => typeof requestAnimationFrame === 'function'
+                ? requestAnimationFrame(resolve) : setTimeout(resolve,0));
+              if (current()) {
+                if (current() === compact(text)) return true;
+                draftBlocked = true;
+                break;
+              }
+            }
+          } else if (isTextarea) {
             const setter = Object.getOwnPropertyDescriptor(globalThis.HTMLTextAreaElement?.prototype || {}, 'value')?.set;
             if (setter) setter.call(target, text);
             else target.value = text;
@@ -367,7 +405,7 @@
       if (!assets) {
         list.append(el('p',busy ? '读取中…' : '暂未读取到共享规则与技能'));
       } else {
-        const preview = assets.previewOnly;
+        const preview = state.collabSyncRules === false || assets.previewOnly;
         const statusText = preview
           ? '队友端版本 ' + assets.versionLabel + ' · ' + assets.rulesCount + ' 份规则 · ' + assets.skillsCount + ' 套技能' +
             (assets.hooksReady ? ' · 本机安全护栏已启用' : ' · 本机安全护栏未就绪') +

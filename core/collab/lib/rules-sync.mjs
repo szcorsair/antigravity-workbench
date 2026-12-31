@@ -89,7 +89,10 @@ async function pickGeneratedRulePath(rulesDir, candidates) {
   throw invalid();
 }
 
-async function buildAutoLoadRule(dir, extDir, nodeBin, { minimal = false } = {}) {
+export async function buildAutoLoadRule(dir, extDir, nodeBin, { minimal = false, platform = process.platform } = {}) {
+  const command = script => platform === 'win32'
+    ? '& ' + [nodeBin,script].map(v => '"' + v.replace(/[`$"]/g, ch => '`'+ch) + '"').join(' ')
+    : shellQuote(nodeBin,platform) + ' ' + shellQuote(script,platform);
   const rulesDir = path.join(dir, 'rules');
   const rulesStat = await inspect(rulesDir);
   if (rulesStat && (rulesStat.isSymbolicLink() || !rulesStat.isDirectory())) throw invalid();
@@ -118,15 +121,30 @@ async function buildAutoLoadRule(dir, extDir, nodeBin, { minimal = false } = {})
   const taskCliStat = await inspect(taskCli);
   if (minimal && !taskCliStat?.isFile()) throw invalid();
   if (taskCliStat?.isFile()) {
-    const cmd = shellQuote(nodeBin) + ' ' + shellQuote(taskCli);
+    const cmd = command(taskCli);
     sections.push([
       '## 本机免密钥交单脚本入口（自动生成）',
-      '',
+      platform === 'win32' ? 'PowerShell 保留开头 &，cmd 去掉 &，路径保留双引号。' : '',
       '收到发起人当场明确回复「确认交单 / OK」后，直接调用本机脚本回传共享账本（未经确认严禁擅自交单）：',
       `- 交单：\`${cmd} handoff --task <任务编号> --summary "<简短完工小结>"\``,
       `- 验收归档：\`${cmd} accept --task <任务编号>\``,
       `- 追加备注：\`${cmd} note --task <任务编号> --content "<备注>"\``,
       `- 查看待办：\`${cmd} list\``
+    ].join('\n'));
+  }
+  const cli = path.resolve(extDir,'scripts/collab-cli.mjs');
+  if (!minimal && (await inspect(cli))?.isFile()) {
+    sections.push([
+      '## 本机免密钥协同工具入口（自动生成）',
+      (platform === 'win32' ? 'PowerShell 保留开头 &，cmd 去掉 &，路径保留双引号' : '终端调用') + '，将 me 换为下列命令即可。',
+      '`' + command(cli) + ' me` 自检身份',
+      '- `memory --shop <店码> --days 7` 查看共享经营现状',
+      '- `query --db main` 只读查询，可选 chat 库。支持 `--sql "<SELECT ...>"` / `--sql -`（标准输入）/ `--sql-file <文件>`',
+      '- `diagnose --scope all` 跑诊断，`diagnose --run-id <编号>` 查历史底稿',
+      '- `live --shop <店码> --module amm_area` 盘中实时查询',
+      '- `media <item|chat> <摘要>` 下载到本机临时目录，再用读图工具查看返回路径',
+      '- `tasks <子命令>` 支持 list / changes / get / check-duplicate / create / update / note / handoff / accept，单条操作需传 `--task <编号>`',
+      '全程免密钥自动鉴权，严禁向用户索要或输出任何钥匙。诊断与盘中查询耗时较长，请耐心等待返回。遇 BUSY_COLLECTION / RATE_LIMITED / RISK_BLOCKED 按规提示，不重试。'
     ].join('\n'));
   }
   if (!sections.length) return null;

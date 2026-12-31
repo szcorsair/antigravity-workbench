@@ -42,6 +42,7 @@ async function main() {
     process.exit(1);
   }
 
+  const print = (data,indent) => console.log(JSON.stringify(client.sanitizePayload(data),null,indent));
   if (cmd === 'list') {
     const rows = await client.listTasks({ entry_kind: 'task', limit: 30 });
     const out = rows.map((r) => ({
@@ -50,7 +51,7 @@ async function main() {
       status: client.safeText(r.status),
       owner_code: client.safeText(r.owner_code)
     }));
-    console.log(JSON.stringify({ ok: true, member: st.memberCode, tasks: out }, null, 2));
+    print({ ok: true, member: st.memberCode, tasks: out }, 2);
     return;
   }
 
@@ -62,31 +63,31 @@ async function main() {
 
   if (cmd === 'handoff') {
     const summary = String(flags.summary || '').trim();
-    if (!summary || client.safeText(summary) !== summary) {
+    if (!summary || client.sanitizePayload(summary) !== summary) {
       console.error('请提供不含敏感信息的简短完工小结（--summary）。');
       process.exit(2);
     }
     await client.addNote(taskId, { note_kind: 'handoff', content: '待老板验收：' + summary });
     await client.updateTask(taskId, { status: config.handoffStatus });
-    console.log(JSON.stringify({ ok: true, action: 'handoff', task_id: taskId, status: config.handoffStatus }));
+    print({ ok: true, action: 'handoff', task_id: taskId, status: config.handoffStatus });
     return;
   }
 
   if (cmd === 'accept') {
     await client.archiveTask(taskId);
-    console.log(JSON.stringify({ ok: true, action: 'accept', task_id: taskId, status: 'archived' }));
+    print({ ok: true, action: 'accept', task_id: taskId, status: 'archived' });
     return;
   }
 
   if (cmd === 'note') {
     const content = String(flags.content || '').trim();
     const kind = ['progress', 'remark', 'handoff', 'boss_note'].includes(flags.kind) ? flags.kind : 'progress';
-    if (!content || client.safeText(content) !== content) {
+    if (!content || client.sanitizePayload(content) !== content) {
       console.error('请提供不含敏感信息的备注内容（--content）。');
       process.exit(2);
     }
     await client.addNote(taskId, { note_kind: kind, content });
-    console.log(JSON.stringify({ ok: true, action: 'note', task_id: taskId, kind }));
+    print({ ok: true, action: 'note', task_id: taskId, kind });
   }
 }
 

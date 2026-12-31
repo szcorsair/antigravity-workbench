@@ -4,11 +4,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createKeystore, sanitizeError } from '../core/collab/lib/hw-keystore.mjs';
 import { createCollabClient } from '../core/collab/lib/collab-client.mjs';
-import { previewRemoteAssets, syncRules, listInstalledAssets, resolveNodeBinary } from '../core/collab/lib/rules-sync.mjs';
+import { runCollabCli } from '../core/collab/scripts/collab-cli.mjs';
+import { buildAutoLoadRule, previewRemoteAssets, syncRules, listInstalledAssets, resolveNodeBinary } from '../core/collab/lib/rules-sync.mjs';
 import { createExtensionHost, loadExtensionClientAssets } from '../core/daemon/extensions.mjs';
 import { createExtension } from '../core/collab/daemon.mjs';
 
@@ -819,7 +820,7 @@ test('同版热切换清理团队规则技能，主机预览只读、脱敏并�
     assert.deepEqual(fs.readdirSync(path.join(target,'rules')),['AGENTS.md']);
     assert.equal(JSON.parse(fs.readFileSync(path.join(target,'.release.json'))).mode,'minimal');
     assert.match(fs.readFileSync(bridge,'utf8'),/task-cli\.mjs/);
-    assert.doesNotMatch(fs.readFileSync(bridge,'utf8'),/team/);
+    assert.doesNotMatch(fs.readFileSync(bridge,'utf8'),/team|collab-cli|amm_area/);
   };
   checkMinimal();
   assert.equal((await listInstalledAssets(pluginsDir)).mode,'minimal');
@@ -891,5 +892,400 @@ test('未配置地址的内置协同热更新下发偏好并保留抽屉',async 
     assert.deepEqual(await host.reconcileBuiltinCollab(),{changed:false,started:true});
     assert.equal((await host.handleAction(collab,'getState')).data.collabSyncRules,collabSyncRules);
     assert.equal(assets().scripts.length,1);
+  }
+});
+
+test('取数接口按路由鉴权、超时分层、拒绝越界参数，任务列表支持完整筛选',async t=>{
+  const {client,store,calls,responses} = setup(t);
+  store.c = creds;
+  await client.restore();
+  const times = [];
+  t.mock.method(AbortSignal,'timeout',ms=>{times.push(ms);return new AbortController().signal;});
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64');
+  const sha = hash(png);
+  responses.push({}, {}, {}, {}, {}, {}, {}, {}, {}, {},new Response(png,{headers:{'Content-Type':'image/png'}}),[]);
+  await client.getMemory({shop_code:'A B',item_id:123456789012,days:90,limit:100});
+  await client.queryReadonly({sql:'select 1',limit:500});
+  await client.diagnose({shops:['a'],layer:1});
+  await client.getDiagnose('A_b-1');
+  await client.liveQuery({shop:'s',module:'amm_area'});
+  await client.liveQuery({shop:'all',module:'sycm'});
+  await client.liveQuery({shop:'all',module:'orders',timeout_sec:120});
+  await client.liveQuery({shop:'all',module:'orders',timeout_sec:15});
+  await client.diagnose({},{timeoutMs:1});
+  await client.liveQuery({shop:'s',module:'items'},{timeoutMs:999999});
+  assert.deepEqual(await client.getMedia('chat',sha),{buffer:png,contentType:'image/png'});
+  await client.listTasks({status:'open',entry_kind:'change',owner_code:'a',shop_code:'b',item_id:12,q:'a+b',include_archived:true,limit:5});
+  assert.deepEqual(times,[20000,30000,240000,30000,105000,200000,320000,180000,1000,360000,45000,15000]);
+  assert.deepEqual(calls.map(c=>c.method+' '+c.endpoint),[
+    'GET memory?shop_code=A+B&item_id=123456789012&days=90&limit=100','POST query/readonly','POST diagnose',
+    'GET diagnose/A_b-1',...Array(4).fill('POST live/query'),'POST diagnose','POST live/query','GET media/chat/'+sha,
+    'GET tasks?status=open&entry_kind=change&owner_code=a&shop_code=b&item_id=12&q=a%2Bb&include_archived=true&limit=5']);
+  assert.deepEqual(calls[1].body,{db:'main',sql:'select 1',limit:500});
+  for (const {headers} of calls) {
+    assert.deepEqual(['collab-key','device-id','device-secret','device-fingerprint'].map(k=>headers['x-'+k]),
+      [creds.collab_key,creds.device_id,creds.device_secret,device.fingerprint]);
+  }
+  for (const bad of [{shop_code:' '},{shop_code:'x'.repeat(65)},{days:91},{limit:101},{item_id:0},{days:2.1}])
+    assert.throws(()=>client.getMemory(bad));
+  for (const bad of [{db:'other',sql:'x'},{sql:' '},{sql:'x',limit:501}]) assert.throws(()=>client.queryReadonly(bad));
+  for (const k of ['role','member_code','conn_mod','other']) assert.throws(()=>client.diagnose({[k]:null}));
+  for (const bad of ['../x','x'.repeat(65),'']) assert.throws(()=>client.getDiagnose(bad));
+  for (const bad of [[],null,{shop:' ',module:'items'},{shop:'s',module:'x'},{shop:'s',module:'orders',timeout_sec:121}])
+    assert.throws(()=>client.liveQuery(bad));
+  assert.throws(()=>client.getMedia('other',sha));
+  assert.throws(()=>client.getMedia('chat',sha.toUpperCase()));
+  assert.equal(calls.length,12);
+});
+
+test('嵌套 JSON、SQL 列、真实凭据编码与业务错误脱敏，业务拒绝不撤销绑定',async t=>{
+  const {client,store,responses} = setup(t);
+  store.c = {...creds,collab_key:'mock-key+/='};
+  store.p = pending;
+  await client.restore();
+  const keep = {run_id:'1b'.repeat(16),sha256:hash('image'),item_id:123456789012,plan:'001235',
+    order:'123456789012345678',date:'2026-12-30',report_md:'主力单品转化下降，建议查看计划',sql:'SELECT item_id, task_id FROM tasks'};
+  const encoded = Buffer.from(store.c.collab_key).toString('base64');
+  const leak = [store.c.collab_key,encodeURIComponent(store.c.collab_key),encoded,creds.device_secret,
+    pending.claim_token,device.fingerprint,'Bearer hideMe123456','password=hideMe','X-DC-Live-Token: hideMe',
+    'sk-proj-hideMe1234567890123456','ghp_hideMe1234567890123456','github_pat_hideMe1234567890123456','xoxb-hideMe1234','Authorization: Basic hideMe','Cookie: hideMe'];
+  responses.push({keep,nested:[{...store.c,claim_token:'hideMe',pairing_code:'001234',leak}],
+    columns:['password','item_id'],rows:[['hideMe',12]]});
+  const data = await client.me();
+  assert.deepEqual(data.keep,keep);
+  const inline = client.sanitizePayload('password=hideMe 计划 123456，订单 123456789012345678，Bearer hideMe123456 诊断正常');
+  assert.doesNotMatch(inline,/hideMe|password|Bearer/);
+  assert.match(inline,/计划 123456，订单 123456789012345678，.*诊断正常/);
+  assert.deepEqual(data.columns,['【已脱敏】','item_id']);
+  assert.deepEqual(data.rows,[['【已脱敏】',12]]);
+  noLeak(data);
+  assert.doesNotMatch(JSON.stringify(data),/hideMe|Bearer|password|Authorization|Cookie|a{64}/i);
+  assert.ok(!JSON.stringify(data).includes(encoded));
+  for (const [status,code] of [[403,'FORBIDDEN_FINANCE_LIVE'],[429,'RATE_LIMITED'],[429,'BUSY_COLLECTION'],[503,'RISK_BLOCKED']]) {
+    responses.push(Response.json({code,error:leak.join('\n'),retry_after_sec:7,extra:'hideMe'},{status}));
+    await assert.rejects(client.liveQuery({shop:'s',module:'amm_balance'}),err=>{
+      assert.equal(err.message,sanitizeError());
+      assert.equal(err.status,status);
+      assert.equal(err.serverCode,code);
+      assert.equal(err.retryAfterSec,7);
+      assert.ok(err.serverError.length <= 200);
+      noLeak(err);
+      assert.doesNotMatch(JSON.stringify(err),/hideMe|a{64}/);
+      return true;
+    });
+    assert.equal(client.state().bound,true);
+  }
+  responses.push(Response.json({code:'DENIED',error:'x'.repeat(65536)},{status:403}),
+    Object.assign(Error('mock-secret'),{name:'TimeoutError'}));
+  await assert.rejects(client.queryReadonly({sql:'select 1'}),err=>err.status===403 && !err.serverCode);
+  await assert.rejects(client.getMemory(),{code:'CLIENT_TIMEOUT',message:sanitizeError()});
+});
+
+function cliFixture(t) {
+  const {userDir} = workspace(t);
+  const {store,calls,responses} = setup(t);
+  store.c = creds;
+  async function run(argv,expected=0,stdin='') {
+    let out='',err='';
+    const exit = await runCollabCli(argv,{config:{...defaults,serverUrl},keystore:store,tmpdir:userDir,stdin,
+      stdout:{write:v=>{out+=v;}},stderr:{write:v=>{err+=v;}}});
+    noLeak([out,err]);
+    assert.doesNotMatch(out+err,/hideMe|a{64}|Bearer|Error:|\n +at /);
+    assert.equal(exit,expected,err);
+    assert.equal(exit ? out : err,'');
+    const result = JSON.parse(out || err);
+    assert.equal(result.ok,!exit);
+    return result;
+  }
+  return {run,userDir,calls,responses};
+}
+
+test('CLI 身份、共享现状、三种 SQL 来源、诊断格式和盘中参数合并',async t=>{
+  const {run,userDir,calls,responses} = cliFixture(t);
+  const sql = "select '中文' as name";
+  const query = {db:'chat',row_count:1,columns:['name'],rows:[['中文']]};
+  const report = {run_id:'ab'.repeat(16),report_json:{title:'底稿',password:'hideMe',nested:[creds.device_secret]},
+    report_md:'诊断正文',role_view:'ops_b',redaction_verified:true,created_at:'2026-12-31'};
+  responses.push({...creds,role:'ops_b',extra:'hideMe'},{items:[1]},query,query,query,report,report,report,{items:[2]});
+  assert.deepEqual(await run(['me']),{ok:true,role:'ops_b',device_id:'device1',member_code:'ops_b'});
+  assert.deepEqual((await run(['memory','--shop','s','--item','12','--days','7','--limit','2'])).items,[1]);
+  assert.equal(calls.at(-1).endpoint,'memory?shop_code=s&item_id=12&days=7&limit=2');
+  const file = path.join(userDir,'q.sql');
+  fs.writeFileSync(file,sql);
+  for (const flags of [['--sql',sql],['--sql','-'],['--sql-file',file]]) {
+    assert.deepEqual(await run(['query','--db','chat',...flags,'--limit','2'],0,sql),{ok:true,...query});
+    assert.deepEqual(calls.at(-1).body,{db:'chat',sql,limit:2});
+  }
+  const md = await run(['diagnose','--json','{"layer":1,"scope":"shop"}','--layer','2','--shops','a,b','--deep-items','123,456']);
+  assert.deepEqual(calls.at(-1).body,{scope:'shop',layer:2,shops:['a','b'],deep_items:'123,456'});
+  assert.equal(md.report_md,report.report_md);
+  assert.equal(md.report_json,undefined);
+  assert.equal(md.report_json_path,path.join(userDir,'ag-collab-cache','diagnose-'+report.run_id+'.json'));
+  const saved = fs.readFileSync(md.report_json_path,'utf8');
+  noLeak(saved);
+  assert.doesNotMatch(saved,/hideMe/);
+  assert.equal(JSON.parse(saved).title,'底稿');
+  checkPrivate(md.report_json_path);
+  for (const format of ['json','full']) {
+    const data = await run(['diagnose',...(format==='full'?['get']:[]),'--run-id',report.run_id,'--format',format]);
+    assert.equal(calls.at(-1).endpoint,'diagnose/'+report.run_id);
+    assert.deepEqual(data.report_json,JSON.parse(saved));
+    assert.equal(data.report_md,format==='full'?report.report_md:undefined);
+  }
+  await run(['live','--json','{"shop":"s","module":"orders","status":"open"}','--shop','all','--module','amm_area',
+    '--campaign','123,456','--sections','a,b','--max-pages','2','--only-spent','--min-bid','1.2','--timeout','120']);
+  assert.deepEqual(calls.at(-1).body,{shop:'all',module:'amm_area',status:'open',campaign:['123','456'],
+    sections:['a','b'],max_pages:2,only_spent:true,min_bid:1.2,timeout_sec:120});
+});
+function checkPrivate(file) {
+  if (process.platform === 'win32') return;
+  assert.equal(fs.statSync(file).mode & 0o777,0o600);
+  assert.equal(fs.statSync(path.dirname(file)).mode & 0o777,0o700);
+}
+
+test('CLI 看图验证类型、摘要、私有权限与缓存复用，损坏后重新校验',async t=>{
+  const {run,calls,responses,userDir} = cliFixture(t);
+  // 1x1 GIF89a，图像描述符前插入合法注释块。
+  const gif = Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==','base64');
+  const withComment = value => Buffer.concat([gif.subarray(0,19),Buffer.from([0x21,0xfe,Buffer.byteLength(value)]),
+    Buffer.from(value),Buffer.from([0]),gif.subarray(19)]);
+  const bytes = withComment('XMP Basic model SK-01 token=metadata');
+  const sha = hash(bytes);
+  const image = (mime,data=bytes)=>new Response(data,{headers:{'Content-Type':mime}});
+  responses.push(image('text/html'),image('image/gif',gif),image('IMAGE/GIF ; charset=binary'),image('image/gif'));
+  const args = ['media','item',sha];
+  await run(args,1);
+  await run(args,1);
+  assert.equal(calls.length,2);
+  assert.deepEqual(fs.readdirSync(path.join(userDir,'ag-collab-media/item')),[]);
+  const data = await run(args);
+  assert.deepEqual(data,{ok:true,kind:'item',sha256:sha,bytes:bytes.length,content_type:'image/gif',
+    path:path.join(userDir,'ag-collab-media/item',sha+'.gif')});
+  checkPrivate(data.path);
+  assert.deepEqual(await run(['media','--kind','item','--sha256',sha]),data);
+  assert.equal(calls.length,3);
+  fs.writeFileSync(data.path,'bad');
+  await run(args);
+  assert.deepEqual(fs.readFileSync(data.path),bytes);
+  assert.equal(calls.length,4);
+  for (const raw of [withComment(creds.device_secret),withComment(device.fingerprint),
+    'Bearer hideMe123456','<html>错误页</html>','{"error":"bad"}']) {
+    responses.push(image('image/gif',raw));
+    await run(['media','chat',hash(raw)],1);
+  }
+  assert.deepEqual(fs.readdirSync(path.join(userDir,'ag-collab-media/chat')),[]);
+});
+
+test('CLI 任务列表、改动、详情、查重、创建、更新、交单、验收与备注',async t=>{
+  const {run,calls,responses} = cliFixture(t);
+  const task = (...args)=>run(['tasks',...args]);
+  responses.push([row],[],{...row,notes:[1],audits:[2]}, {},row,row,{},row,row,{});
+  assert.deepEqual((await task('list','--kind','task','--owner','m','--q','q','--include-archived')).tasks,[row]);
+  await task('changes','--shop','s','--item','12','--limit','3');
+  const detail = await task('get','--task','T');
+  assert.deepEqual([detail.notes,detail.audits],[[1],[2]]);
+  await task('check-duplicate','--title','标题','--days','30','--limit','10');
+  await task('create','--kind','change','--owner','m','--title','标题','--before-json','{"a":1}',
+    '--json','{"summary":"说明"}','--dedup-checked','--force-create');
+  await task('update','--task','T','--after-json','{"a":2}','--status','done');
+  await task('handoff','--task','T','--summary','完成');
+  await task('accept','--task','T','--reason','核验通过');
+  await task('note','--task','T','--content','说明','--kind','remark');
+  assert.deepEqual(calls.map(c=>c.endpoint),['tasks?entry_kind=task&owner_code=m&q=q&include_archived=true',
+    'tasks?entry_kind=change&shop_code=s&item_id=12&limit=3','tasks/T','tasks/check-duplicate',
+    'tasks','tasks/T','tasks/T/notes','tasks/T','tasks/T/archive','tasks/T/notes']);
+  assert.deepEqual(calls.slice(3).map(c=>c.body),[{title:'标题',days:30,limit:10},
+    {entry_kind:'change',owner_code:'m',title:'标题',before_snapshot:{a:1},summary:'说明',dedup_checked:true,force_create:true},
+    {after_snapshot:{a:2},status:'done'},{note_kind:'handoff',content:'待老板验收：完成'},
+    {status:defaults.handoffStatus},{reason:'核验通过'},{note_kind:'remark',content:'说明'}]);
+});
+
+test('CLI 错误按参数和运行失败区分退出码，拒绝地址覆盖和凭据回显',async t=>{
+  const {run,responses,calls} = cliFixture(t);
+  for (const args of [['me','--server-url',serverUrl],['me','--user-dir','x'],['query','--sql','-','--sql-file','a'],
+    ['memory','--days','91'],['diagnose','--json','{"role":"boss"}'],['diagnose','get'],['live','--json','[]'],
+    ['media','item','bad'],['tasks','handoff','--task','T','--summary','mock-secret'],['tasks','handoff','--task','T']])
+    await run(args,2);
+  assert.equal(calls.length,0);
+  for (const status of [400,403,404,429,503]) {
+    responses.push(Response.json({code:'BUSY_COLLECTION',error:'等待 mock-key Bearer hideMe123456',retry_after_sec:10},{status}));
+    const error = await run(['memory'],1);
+    assert.equal(error.status,status);
+    assert.equal(error.code,'BUSY_COLLECTION');
+    assert.equal(error.retry_after_sec,10);
+  }
+  responses.push(Object.assign(Error('hideMe'),{name:'AbortError'}),Error('mock-secret'));
+  assert.equal((await run(['me'],1)).code,'CLIENT_TIMEOUT');
+  await run(['me'],1);
+});
+
+test('双平台协同入口按安装情况生成，老板只保留交单，同版升级原子刷新',async t=>{
+  const dirs = workspace(t);
+  const {client,store,responses,calls} = setup(t);
+  store.c = creds;
+  await client.restore();
+  const pkg = release(dirs.extDir,'bridge');
+  const script = path.join(dirs.extDir,'scripts/collab-cli.mjs');
+  fs.renameSync(script,script+'.old');
+  responses.push(pkg.manifest,pkg.response(),pkg.manifest,pkg.manifest);
+  await syncRules(client,dirs);
+  const file = path.join(dirs.target,'rules/AGENTS.md');
+  assert.doesNotMatch(fs.readFileSync(file,'utf8'),/collab-cli/);
+  const original = fs.statSync(file).ino;
+  fs.renameSync(script+'.old',script);
+  assert.equal((await syncRules(client,dirs)).updated,true);
+  assert.notEqual(fs.statSync(file).ino,original);
+  assert.match(fs.readFileSync(file,'utf8'),/collab-cli/);
+  assert.equal((await syncRules(client,dirs)).updated,false);
+  assert.equal(calls.filter(c=>c.endpoint.includes('bundle')).length,1);
+  const real = fs.realpathSync(dirs.target);
+  for (const platform of ['darwin','win32']) {
+    const node = platform==='win32' ? 'C:\\Program Files\\node.exe' : '/opt/homebrew/bin/node';
+    const {content} = await buildAutoLoadRule(real,dirs.extDir,node,{platform});
+    for (const term of ['task-cli.mjs','collab-cli.mjs',' me','memory','query','diagnose --run-id','amm_area',
+      'media','tasks','check-duplicate','BUSY_COLLECTION','RATE_LIMITED','RISK_BLOCKED']) assert.ok(content.includes(term),term);
+    if (platform==='win32') assert.ok(content.includes('& "'+node+'" "'+script+'" me'));
+    const minimal = await buildAutoLoadRule(real,dirs.extDir,node,{platform,minimal:true});
+    for (const term of ['--sql "<SELECT ...>"','--sql -','--sql-file <文件>','单条操作需传']) assert.ok(content.includes(term));
+    if (platform === 'win32') {
+      for (const rule of [minimal.content,content]) {
+        assert.ok(rule.includes('& "'+node+'" "'+path.join(dirs.extDir,'scripts/task-cli.mjs')+'" handoff'));
+        assert.match(rule,/PowerShell 保留开头 &，cmd 去掉 &/);
+      }
+    }
+    assert.match(minimal.content,/task-cli/);
+    assert.doesNotMatch(minimal.content,/collab-cli|bridge|amm_area/);
+  }
+});
+
+test('诊断商品串、店码限定、盘中 SKU 布尔值和查库行数遵循服务端协议',async t=>{
+  const {run,calls,responses} = cliFixture(t);
+  const args = ['diagnose','--format','json'];
+  const report = {run_id:'r1',report_json:{}};
+  responses.push(report,report,{}, {},{columns:['n'],rows:[[1],[2]]},{columns:['n'],rows:[[1]],row_count:20});
+  await run([...args,'--items','589210893246, 123456','--deep-items','jcd/589210893246']);
+  assert.deepEqual(calls.at(-1).body,{items:'589210893246,123456',deep_items:'jcd/589210893246'});
+  const json = {items:'589210893246',deep_items:'shop_1-a/589210893246,123456',shops:['shop_1-a']};
+  await run([...args,'--json',JSON.stringify(json)]);
+  assert.deepEqual(calls.at(-1).body,json);
+  const live = ['live','--shop','jcd','--module','items','--item','589210893246'];
+  await run([...live,'--sku']);
+  assert.deepEqual(calls.at(-1).body,{shop:'jcd',module:'items',item:'589210893246',sku:true});
+  await run([...live,'--json','{"sku":false}']);
+  assert.equal(calls.at(-1).body.sku,false);
+  assert.equal((await run(['query','--sql','select n from t'])).row_count,2);
+  assert.equal((await run(['query','--sql','select n from t'])).row_count,20);
+  for (const bad of [{items:[1]},{deep_items:[1]},{items:123},{items:'jcd/1'},{items:'0'},
+    {shops:'jcd'},{deep_items:'JCD/123'},{deep_items:'jcd/0'},{deep_items:'123,,456'}])
+    await run([...args,'--json',JSON.stringify(bad)],2);
+  await run([...live,'--json','{"sku":"true"}'],2);
+  assert.equal(calls.length,6);
+});
+
+test('创建和更新支持证据、老板决策、锁定和全部可编辑的快照关联字段',async t=>{
+  const {run,calls,responses}=cliFixture(t);
+  const create=['tasks','create','--kind','task','--title','核对','--owner','m'];
+  const update=['tasks','update','--task','T'];
+  const common=['--shop','jcd','--item','589210893246','--campaign','123456','--before-json','{"count":1}',
+    '--evidence-refs-json','["r1","r2"]','--due-date','2026-12-31','--boss-decision','通过','--boss-locked'];
+  const expected={shop_code:'jcd',item_id:589210893246,campaign_id:'123456',before_snapshot:{count:1},
+    evidence_refs:['r1','r2'],due_date:'2026-12-31',boss_decision:'通过',boss_locked:true};
+  for (const args of [create,update]) {
+    const base=args===create?{entry_kind:'task',title:'核对',owner_code:'m'}:{};
+    responses.push(row,row);
+    await run([...args,...common]);
+    assert.deepEqual(calls.at(-1).body,{...base,...expected});
+    const json={...expected,boss_locked:false};
+    await run([...args,'--json',JSON.stringify(json)]);
+    assert.deepEqual(calls.at(-1).body,{...base,...json});
+    await run([...args,'--evidence-refs-json','{}'],2);
+    await run([...args,'--json','{"evidence_refs":"r1"}'],2);
+    await run([...args,'--json','{"boss_locked":1}'],2);
+  }
+  assert.equal(calls.length,4);
+});
+
+test('四种账本写入 403 保持绑定，读接口 403 仍撤销',async t=>{
+  const {client,store,responses}=setup(t);
+  store.c=creds;
+  await client.restore();
+  const denied=()=>Response.json({code:'FORBIDDEN'},{status:403});
+  for (const write of [()=>client.createTask(row),()=>client.updateTask('T',{}),
+    ()=>client.addNote('T',{}),()=>client.archiveTask('T')]) {
+    responses.push(denied());
+    await assert.rejects(write(),{status:403,serverCode:'FORBIDDEN'});
+    assert.equal(client.state().status,'bound');
+  }
+  for (const read of [()=>client.me(),()=>client.getRulesManifest(),()=>client.getRulesBundle(),
+    ()=>client.listTasks(),()=>client.getTask('T'),()=>client.checkDuplicate({})]) {
+    await client.restore();
+    responses.push(denied());
+    await assert.rejects(read(),{status:403});
+    assert.equal(client.state().status,'revoked');
+  }
+});
+
+const handoffText = '索科泰 SK-01 Basic 款双Type-C快充线，Oreo Cookie & Game Token 礼盒，202612 run_id '+
+  'ab'.repeat(16)+' sha256 '+hash('商品');
+test('脱敏保留型号、普通英文和业务编号，交单和备注拒绝真实凭据及显式赋值',async t=>{
+  const {run,calls,responses}=cliFixture(t);
+  const client=createCollabClient({serverUrl,keystore:{}});
+  const words='token secret cookie password authorization';
+  assert.equal(client.sanitizePayload(words),words);
+  assert.equal(client.sanitizePayload(handoffText),handoffText);
+  for (const key of ['collab_key','device_secret','device_fingerprint','claim_token','pairing_code',
+    'x-collab-key','x-device-secret','x-device-fingerprint','x-claim-token','x-dc-live-token',
+    'x-device-id','x-pairing-id','proxy-authorization']) assert.notEqual(client.sanitizePayload(key),key);
+  responses.push({},row,{});
+  for (const [cmd,flag] of [['handoff','--summary'],['note','--content']]) {
+    const args=['tasks',cmd,'--task','T',flag];
+    await run([...args,handoffText]);
+    assert.equal(calls[cmd==='handoff'?0:2].body.content,(cmd==='handoff'?'待老板验收：':'')+handoffText);
+    for (const bad of [creds.collab_key,creds.device_secret,'Bearer eyJ123456789','Basic '+'z'.repeat(16),
+      'Token '+'z'.repeat(16),'sk-proj-'+'x'.repeat(20),'password=xxx','api_key: xxx','token=xxx',
+      'secret=xxx','authorization: xxx','set-cookie: session=xxx']) await run([...args,bad],2);
+  }
+  assert.equal(calls.length,3);
+});
+
+test('旧 task-cli 的交单和备注保留业务标识，敏感参数退出 2',t=>{
+  const {extDir}=workspace(t);
+  // 仅替换隔离副本中的密钥库和网络，直接运行原脚本。
+  const vault=path.join(extDir,'lib/hw-keystore.mjs');
+  fs.renameSync(vault,vault+'.real.mjs');
+  fs.writeFileSync(vault,[
+    "export {sanitizeError,validCredentials,validPending} from './hw-keystore.mjs.real.mjs';",
+    'export const createKeystore=()=>({loadCredentials:async()=>('+JSON.stringify(creds)+'),',
+    'loadPendingPairing:async()=>null,deviceInfo:async()=>('+JSON.stringify(device)+')});',
+    'globalThis.fetch=async(url,opts)=>{',
+    'if (url.pathname.endsWith("/notes") && !JSON.parse(opts.body).content.endsWith('+JSON.stringify(handoffText)+')) throw Error();',
+    'return Response.json({});};'
+  ].join('\n'));
+  for (const [cmd,flag] of [['handoff','--summary'],['note','--content']]) {
+    const invoke=value=>spawnSync(process.execPath,[path.join(extDir,'scripts/task-cli.mjs'),cmd,'--task','T',flag,value],{encoding:'utf8'});
+    const good=invoke(handoffText);
+    assert.equal(good.status,0,good.stderr);
+    assert.equal(JSON.parse(good.stdout).action,cmd);
+    for (const bad of [creds.device_secret,'password=xxx','Bearer eyJabcdefgh']) {
+      const result=invoke(bad);
+      assert.equal(result.status,2);
+      assert.equal(result.stdout,'');
+      assert.ok(!result.stderr.includes(bad));
+    }
+  }
+});
+
+test('图片文件头与规范化 MIME 必须一致，五种格式均按声明校验',async t=>{
+  const {client,store,responses}=setup(t);
+  store.c=creds;
+  await client.restore();
+  for (const [type,head] of [['jpeg','ffd8ff'],['png','89504e470d0a1a0a'],['gif','474946383761'],
+    ['gif','474946383961'],['webp','524946460400000057454250'],['avif','000000186674797061766966']]) {
+    const bytes=Buffer.from(head,'hex');
+    const mime='image/'+type;
+    responses.push(new Response(bytes,{headers:{'Content-Type':mime.toUpperCase()+'; charset=binary'}}),
+      new Response(bytes,{headers:{'Content-Type':type==='gif'?'image/png':'image/gif'}}));
+    assert.deepEqual(await client.getMedia('item',hash(bytes)),{buffer:bytes,contentType:mime});
+    await assert.rejects(client.getMedia('item',hash(bytes)),{message:sanitizeError()});
   }
 });
