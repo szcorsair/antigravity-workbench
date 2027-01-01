@@ -14,6 +14,7 @@ export const BASE_SPARSE_PATHS = Object.freeze([
   '/core/manifest.json',
   '/core/installer',
   '/core/daemon/paths.mjs',
+  '/core/daemon/pro-routing-guard.mjs',
   '/core/daemon/cdp-bridge.mjs',
   '/core/daemon/cdp-relaunch.mjs',
   '/core/styles/00-base.css',

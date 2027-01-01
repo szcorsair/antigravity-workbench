@@ -21,6 +21,7 @@
       metrics: true,
       projectOrganizer: true,
       usageAnalytics: true,
+      proRoutingGuard: true,
       promptSuggestions: false,
       deadlockHealer: true,
       cdpAutoRelaunch: true,

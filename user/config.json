@@ -12,6 +12,7 @@
     "turnMetrics": true,
     "projectOrganizer": true,
     "usageAnalytics": true,
+    "proRoutingGuard": true,
     "sshRemote": false,
     "promptSuggestions": false,
     "deadlockHealer": true,

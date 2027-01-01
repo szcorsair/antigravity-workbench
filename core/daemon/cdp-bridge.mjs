@@ -53,6 +53,9 @@ export function openAllowlistedExternalLink(key, { execFileFn = execFile, platfo
 }
 
 const __bridgeDir = path.dirname(fileURLToPath(import.meta.url));
+const proRoutingGuardMod = fs.existsSync(path.join(__bridgeDir, 'pro-routing-guard.mjs'))
+  ? await import('./pro-routing-guard.mjs')
+  : null;
 let getLsLogSig = () => '';
 let getDbSignature = () => null;
 let buildQuotaOnlySnapshot = (quota) => ({
@@ -466,6 +469,7 @@ export function createCdpManager({
   quotaClient = null,
   promptSuggester = null,
   usageAnalyticsReader = null,
+  proRoutingGuardCtrl: injectedProRoutingGuardCtrl = null,
   hasSqlite,
   runOnce = false,
   safeMode = false,
@@ -481,6 +485,9 @@ export function createCdpManager({
   const targetThemeModes = new Map();
   const cdpRelaunchCtrl = createCdpRelaunchController();
   const sshRemoteCtrl = createSshRemoteController();
+  const proRoutingGuardCtrl =
+    injectedProRoutingGuardCtrl ||
+    (proRoutingGuardMod?.createProRoutingGuardController ? proRoutingGuardMod.createProRoutingGuardController() : null);
   let isSyncing = false;
   let superseded = false;
   let syncTickCount = 0;
@@ -1664,6 +1671,15 @@ export function createCdpManager({
                       });
                     } catch {}
                   }
+                  if (proRoutingGuardCtrl && typeof proRoutingGuardCtrl.syncState === 'function') {
+                    try {
+                      const stCfg = bundleCtrl.getState().activeConfig;
+                      proRoutingGuardCtrl.syncState({
+                        enabled: Boolean(stCfg.enabled && stCfg.modules?.proRoutingGuard),
+                        safeMode
+                      });
+                    } catch {}
+                  }
                   for (const entry of attachedTargets.values()) {
                     if (!entry.hostConfirmed) continue;
                     try {
@@ -1725,6 +1741,12 @@ export function createCdpManager({
                     sshRemoteCtrl.syncState({
                       enabled: Boolean(activeConfig.enabled && activeConfig.modules?.sshRemote),
                       sshHosts: activeConfig.sshHosts
+                    });
+                  }
+                  if (proRoutingGuardCtrl && typeof proRoutingGuardCtrl.syncState === 'function') {
+                    proRoutingGuardCtrl.syncState({
+                      enabled: Boolean(activeConfig.enabled && activeConfig.modules?.proRoutingGuard),
+                      safeMode
                     });
                   }
                   if (!activeConfig.enabled) {
@@ -1890,6 +1912,12 @@ export function createCdpManager({
         sshRemoteCtrl.syncState({
           enabled: sshEnabled,
           sshHosts: activeConfig.sshHosts
+        });
+      }
+      if (proRoutingGuardCtrl && typeof proRoutingGuardCtrl.syncState === 'function') {
+        proRoutingGuardCtrl.syncState({
+          enabled: Boolean(activeConfig.enabled && activeConfig.modules?.proRoutingGuard),
+          safeMode
         });
       }
       if (usageAnalyticsReader && typeof usageAnalyticsReader.syncRemoteHosts === 'function') {

@@ -64,6 +64,7 @@ import {
   readGithubSyncSummary,
   syncWorkspaceFromGithub
 } from './core/installer/github-sync.mjs';
+import { reconcileProRoutingGuard } from './core/daemon/pro-routing-guard.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -550,6 +551,9 @@ async function runUninstall() {
 
   uninstallSystemService(targetDir);
   removeCdpLaunchers();
+  try {
+    reconcileProRoutingGuard({ enabled: false });
+  } catch {}
   try {
     fs.rmSync(path.join(os.homedir(), '.gemini', 'antigravity', 'cache', 'workbench-theme'), {
       recursive: true,

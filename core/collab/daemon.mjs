@@ -1,7 +1,16 @@
+import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { readCollabSyncRules, defaultUserDir, loadConfig, saveServerUrl } from './lib/config.mjs';
 import { createCollabClient } from './lib/collab-client.mjs';
 import { sanitizeError } from './lib/hw-keystore.mjs';
 import { syncRules, installedVersion, listInstalledAssets, previewRemoteAssets } from './lib/rules-sync.mjs';
+
+const proGuardPath = new URL('../daemon/pro-routing-guard.mjs', import.meta.url);
+const proGuardMod = fs.existsSync(fileURLToPath(proGuardPath))
+  ? await import(proGuardPath.href).catch(() => null)
+  : null;
+const PRO_ROUTING_GUARD_MODEL = proGuardMod?.PRO_ROUTING_GUARD_MODEL ?? 'gemini-4-neon-high';
+const PRO_ROUTING_GUARD_DEFAULT_ENABLED = proGuardMod?.PRO_ROUTING_GUARD_DEFAULT_ENABLED ?? true;
 
 const fail = message => ({ ok:false,message });
 
@@ -124,11 +133,19 @@ export function createExtension(hostCtx, { keystore = hostCtx.keystore, pluginsD
     const initialMessage = ['请开始公司任务 '+taskId+'，先核对范围与现状，遵守公司禁区，完成后提交验收小结。',
       ...[row.title,row.summary,row.detail,row.boss_decision].filter(v => typeof v === 'string' && v.trim()).map(client.safeText)].join('\n');
     const title = typeof row.title === 'string' && row.title.trim() ? client.safeText(row.title) : ('公司任务 ' + taskId);
-    const created = await hostCtx.callConversationService('CreateConversation', {
+    const hostCfg = typeof hostCtx.getConfig === 'function' ? hostCtx.getConfig() : null;
+    const lockModel = hostCfg && hostCfg.enabled === false
+      ? false
+      : typeof hostCfg?.modules?.proRoutingGuard === 'boolean'
+        ? hostCfg.modules.proRoutingGuard
+        : PRO_ROUTING_GUARD_DEFAULT_ENABLED;
+    const createPayload = {
       projectId,
       title,
-      prompt: [{ text: initialMessage }]
-    });
+      prompt: [{ text: initialMessage }],
+      ...(lockModel ? { model: PRO_ROUTING_GUARD_MODEL } : {})
+    };
+    const created = await hostCtx.callConversationService('CreateConversation', createPayload);
     const conversationId = created?.conversation?.id || created?.conversationId || '';
     if (!client.safeConversationId(conversationId)) throw new Error(sanitizeError());
     convToTask[conversationId] = taskId;

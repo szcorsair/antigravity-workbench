@@ -28,6 +28,16 @@ const __dirname = path.dirname(__filename);
 const extensionModule = fs.existsSync(path.join(__dirname, 'extensions.mjs'))
   ? await import('./extensions.mjs')
   : null;
+const proRoutingGuardModule = fs.existsSync(path.join(__dirname, 'pro-routing-guard.mjs'))
+  ? await import('./pro-routing-guard.mjs')
+  : null;
+const PRO_ROUTING_GUARD_DEFAULT_ENABLED =
+  proRoutingGuardModule?.PRO_ROUTING_GUARD_DEFAULT_ENABLED ?? true;
+const PRO_ROUTING_GUARD_POLICY_VERSION =
+  proRoutingGuardModule?.PRO_ROUTING_GUARD_POLICY_VERSION ?? '2027-01-enable';
+const migrateProRoutingGuardConfig =
+  proRoutingGuardModule?.migrateProRoutingGuardConfig ??
+  ((userCfg) => ({ changed: false, config: userCfg && typeof userCfg === 'object' ? userCfg : {} }));
 
 export const ROOT_DIR = path.resolve(__dirname, '../..');
 export const CORE_DIR = path.join(ROOT_DIR, 'core');
@@ -206,6 +216,9 @@ export function sanitizeConfigPatch(currentCfg, patch) {
     for (const [k, v] of Object.entries(patch.modules)) {
       if (EDITABLE_MODULE_SET.has(k) && typeof v === 'boolean') {
         nextModules[k] = v;
+        if (k === 'proRoutingGuard') {
+          base.proRoutingGuardPolicyVersion = PRO_ROUTING_GUARD_POLICY_VERSION;
+        }
       }
     }
     base.modules = nextModules;
@@ -274,6 +287,7 @@ export function createBundleController({ collabStarted = () => false, safeMode =
       turnMetrics: Boolean(hasSqlite || hasLsMetrics),
       projectOrganizer: true,
       usageAnalytics: true,
+      proRoutingGuard: PRO_ROUTING_GUARD_DEFAULT_ENABLED,
       sshRemote: false,
       promptSuggestions: false,
       deadlockHealer: true,
@@ -320,9 +334,10 @@ export function createBundleController({ collabStarted = () => false, safeMode =
       try {
         const parsed = JSON.parse(stripUtf8Bom(fs.readFileSync(cfgPath, 'utf8')));
         if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-          const migrated = migratePromptSuggestionModelConfig(parsed);
-          if (migrated.changed) {
-            const nextToWrite = migrated.config;
+          const migratedModel = migratePromptSuggestionModelConfig(parsed);
+          const migratedGuard = migrateProRoutingGuardConfig(migratedModel.config);
+          if (migratedModel.changed || migratedGuard.changed) {
+            const nextToWrite = migratedGuard.config;
             if (nextToWrite.projectOrganizer && nextToWrite.projectOrganizer.updatedAtMs === undefined) {
               nextToWrite.projectOrganizer = localOrganizer(nextToWrite.projectOrganizer);
             }
@@ -377,6 +392,7 @@ export function createBundleController({ collabStarted = () => false, safeMode =
         turnMetrics: true,
         projectOrganizer: true,
         usageAnalytics: true,
+        proRoutingGuard: PRO_ROUTING_GUARD_DEFAULT_ENABLED,
         sshRemote: false,
         promptSuggestions: false,
         deadlockHealer: true,

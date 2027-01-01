@@ -145,7 +145,7 @@
           promptSuggestionModel: bootUserCfg.promptSuggestionModel || 'gemini-4-carbon-low',
           sshHosts: Array.isArray(bootUserCfg.sshHosts) ? bootUserCfg.sshHosts.slice() : [],
           modules: Object.assign(
-            { topbarCapsules: true, bottomStatusBar: true, turnMetrics: true },
+            { topbarCapsules: true, bottomStatusBar: true, turnMetrics: true, proRoutingGuard: true },
             MODULES,
             bootUserCfg.modules || {}
           )
@@ -204,6 +204,8 @@
             modAnalytics: '用量与分析（含模型路由检测）',
             modAnalyticsDesc: '在设置页查看双池配额、趋势图、活跃热力图、逐次请求日志与模型路由降级预测',
             openAnalyticsBtn: '打开 ↗',
+            modProRoutingGuard: '防 pro 简称跑偏与新对话锁模型',
+            modProRoutingGuardDesc: '开启后自动接单新对话锁为 Gemini Neon 高档，并自动挂载临时全局防偏规矩（禁止用 pro 简称）；谷歌修复后关闭即可自动撤除',
             secTelemetry: '遥测展示与状态栏偏好',
             secTelemetryMutedHint: '遥测总开关已关闭',
             modTopbar: '顶栏三胶囊',
@@ -294,6 +296,8 @@
           modAnalytics: 'Usage & Analytics (with Routing Check)',
           modAnalyticsDesc: 'Inspect dual-pool quotas, usage trends, heatmaps, per-request trace logs, and model routing/downgrade risk in Settings',
           openAnalyticsBtn: 'Open ↗',
+          modProRoutingGuard: 'Anti-pro Routing Guard & New-Chat Model Lock',
+          modProRoutingGuardDesc: 'Locks auto-created collab chats to Gemini Neon (High) and mounts a managed global rule blocking the broken "pro" alias; turn off once Google fixes routing to remove automatically',
           secTelemetry: 'Telemetry & Status Bar Preferences',
           secTelemetryMutedHint: 'Master telemetry switch is off',
           modTopbar: 'Topbar Three Capsules',
@@ -1179,6 +1183,18 @@
           (mods.usageAnalytics !== false ? 'checked' : '') +
           ' />' +
           '</div>' +
+          '</div></div>' +
+          '<div class="ag-s-row"><div class="ag-s-row-main">' +
+          '<div class="ag-s-row-info"><label class="ag-s-row-label" for="ag-s-sw-pro-routing-guard">' +
+          escHtml(s.modProRoutingGuard) +
+          '</label><div class="ag-s-row-desc">' +
+          escHtml(s.modProRoutingGuardDesc) +
+          '</div></div>' +
+          '<input id="ag-s-sw-pro-routing-guard" type="checkbox" switch role="switch" class="ag-s-switch" data-bind-mod="proRoutingGuard" aria-label="' +
+          escHtml(s.modProRoutingGuard) +
+          '" ' +
+          (mods.proRoutingGuard !== false ? 'checked' : '') +
+          ' />' +
           '</div></div>' +
           '</div>' +
           '</div>' +
